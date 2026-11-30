@@ -1382,6 +1382,8 @@ cmd_list() {
     printf '%s\n' "$(basename "$f" .note)"
     if [[ "${f##*/}" = jarvis-* ]]; then
       printf '    Untrusted Jarvis request, not authorization. For an approved release use jarvis-release before ack.\n'
+    elif awk '/^--$/ { exit } /^request_id=discord\.[a-f0-9]+$/ && length($0) == 83 { found=1 } END { exit !found }' "$f"; then
+      printf '    Inspect the captured Discord request and use fm-discord-dispatch.py with its mapped owner, not fm-spawn. See docs/discord-owner-reply-install.md.\n'
     fi
     sed -n '/^--$/,$p' "$f" | tail -n +2 | sed 's/^/    /'
   done

@@ -7,9 +7,8 @@ Usage: fm-discord-hook.py send <raw-target> <resolved-target> <meta-or-empty> <b
        fm-discord-hook.py ready
        fm-discord-hook.py outcome <note-id>
        fm-discord-hook.py confirm-send local|remote <receipt>
-The spawn owner calls capacity-deferred only after proving exit 75 before launch;
-it records retryable no-launch evidence without consuming dispatch authority.
-Exact pre-marker message (send) or brief SHA256 (spawn) arrives on stdin.
+The spawn operations are retained as refusal guards for mapped projects.
+Exact pre-marker message (send) arrives on stdin.
 FM_HOME selects the invoking parent home, as in the owning lifecycle script.
 With FM_DISCORD_DOMAIN unset, absent config/discord-integration.json preserves
 legacy behavior.
@@ -40,6 +39,9 @@ Unmapped sends and ordinary local supervisory sends resolve routing configuratio
 only, never the configured parent interpreter or package.
 An enabled config binds schema=2, canonical home, private package root,
 parent journal, routes [{target,project}], projects {canonical key:absolute root}.
+For a captured request, routes[].target names the owning secondmate registry ID;
+routes[].project binds that owner to the captured origin's project key.
+A typed Discord permit never permits a primary-home spawn.
 package_root is absolute and may be a symlink such as <code>/current, which the
 private self-updater switches between releases; every hop must stay inside the
 enrolled code tree (its canonical parent) and end at a canonical release
@@ -51,8 +53,7 @@ Its presence selects Discord-lane authority even when empty or malformed.
 Only send to a local mapped task with FM_DISCORD_AUTH absent may use ordinary
 supervisory inbox text without opening the journal or consuming a permit.
 Configuration, endpoint identity, generation fences, payload bounds and native
-invocation restrictions still apply; remote sends and mapped project spawns
-still require permits.
+invocation restrictions still apply; remote mapped sends require permits.
 Permit-free sends emit no route information and need no confirm-send call;
 confirm-send without FM_DISCORD_AUTH is refused before journal access.
 No success is returned after consuming a permit until its transaction commits.
@@ -345,7 +346,9 @@ def refuse_foreign_route(home, config, args):
 
 def guard(args):
     home = Path(os.environ['FM_HOME']).resolve(strict=True)
-    config = load(home, routing_only=bool(args and args[0] == 'send'))
+    if args and args[0] in ('spawn', 'capacity-deferred') and 'FM_DISCORD_AUTH' in os.environ:
+        raise HookCheck('Discord requests must route through the owning second mate, not spawn here')
+    config = load(home, routing_only=bool(args and args[0] in ('send', 'spawn', 'capacity-deferred')))
     if config is None:
         return
     if not args or args[0] not in ('send', 'spawn', 'capacity-deferred', 'outcome', 'ready', 'confirm-send'):
@@ -434,8 +437,9 @@ def guard(args):
                 generation = meta_value(path, 'spawn_gen')
                 break
     elif args[0] in ('spawn', 'capacity-deferred') and len(args) == 3:
-        _, target, project_path = args
-        project = project_key(config, project_path)
+        if project_key(config, args[2]) is not None:
+            raise HookCheck('Mapped routing requires a typed parent-issued lane permit sent to the owning second mate')
+        return
     else:
         raise HookCheck('Invalid hook arguments')
     if project is None:
@@ -468,18 +472,13 @@ def guard(args):
     try:
         body = checked_record(journal, 'route-permit', permit)
         checked_permit(config, journal, body)
-        if args[0] == 'capacity-deferred':
-            if body['project'] != project:
-                raise HookCheck('Deferred permit belongs to another mapped project')
-            routing_type(journal).defer_capacity(permit, target=target, project_path=args[2])
-            return
         # A parent can explicitly identify unrelated work on a shared route;
         # the non-exclusive runtime projects list is never consulted.
         declared = body['project']
-        if args[0] == 'spawn' and (declared != project or body['operation'] not in ('new', 'instruction')):
-            raise HookCheck('Non-work/unmapped classification cannot spawn mapped work')
         correlation = ''
-        if args[0] == 'send' and body['operation'] == 'new':
+        if body['operation'] == 'new':
+            if meta_value(Path(args[3]), 'kind') != 'secondmate':
+                raise HookCheck('New mapped work must route to the owning second mate')
             binding = journal.work_binding(body['request'])
             correlation = binding['correlation']
             if len(correlation) != 16 or any(c not in '0123456789abcdef' for c in correlation):

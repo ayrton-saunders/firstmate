@@ -140,6 +140,15 @@ assert_not_contains "$(<"$TMP_ROOT/default-defer.err")" 'Traceback' 'default-hom
 [ ! -e "$DEFAULT_HOME/state/deferred-worker.meta" ] || fail 'deferred worker must not launch'
 pass 'Discord hook: unset FM_HOME preserves disabled default-home spawn and deferral'
 
+fm_test_spawn_brief "$DEFAULT_HOME" discord-worker
+if FM_DISCORD_AUTH=11111111111111111111111111111111 run_default_spawn discord-worker "$PROJECT" --scout --backend tmux \
+    >"$TMP_ROOT/discord-spawn" 2>"$TMP_ROOT/discord-spawn.err"; then
+  fail 'Discord authority must not start a worker in the parent home'
+fi
+[ ! -e "$DEFAULT_HOME/state/discord-worker.meta" ] || fail 'refused spawn must not register a worker'
+assert_contains "$(<"$TMP_ROOT/discord-spawn.err")" 'route through the owning second mate' 'Discord spawn redirects to route'
+pass 'Discord hook: a Discord permit never starts a parent-home worker'
+
 rm "$DEFAULT_HOME/config/discord-integration.json"
 mkdir -p "$DEFAULT_HOME/config/discord/pristine-valets"
 for mode in missing disabled; do
@@ -234,7 +243,7 @@ case "$1" in
 esac
 SH
 chmod +x "$TMP_ROOT/send-tools/tmux"
-fm_write_meta "$MAPPED_HOME/state/mapped.meta" 'window=sess:fm-mapped' 'backend=tmux' 'harness=pi' 'kind=ship' 'spawn_gen=fixture-gen'
+fm_write_meta "$MAPPED_HOME/state/mapped.meta" 'window=sess:fm-mapped' 'backend=tmux' 'harness=pi' 'kind=secondmate' 'spawn_gen=fixture-gen'
 run_mapped_send() {
   env -u FM_DISCORD_AUTH PATH="$TMP_ROOT/send-tools:$PATH" FM_HOME="$MAPPED_HOME" \
     FM_ROOT_OVERRIDE="$MAPPED_HOME" FM_SEND_SETTLE=0 \
@@ -246,7 +255,7 @@ assert_contains "$(<"$MAPPED_HOME/state/mapped.inbox/001.msg")" 'local superviso
 assert_not_contains "$(<"$TMP_ROOT/mapped.err")" 'reconcile its receipt' 'mapped local send must not report confirmation failure'
 [ ! -e "$MAPPED_HOME/journal" ] || fail 'local send must not open journal'
 [ ! -e "$MAPPED_HOME/journal.consumed" ] || fail 'local send must not consume a permit'
-pass 'Discord hook: mapped local supervisory send delivers without a journal or permit'
+pass 'Discord hook: mapped local secondmate steer delivers without a journal or permit'
 
 
 cp "$MAPPED_HOME/config/discord-integration.json" "$TMP_ROOT/current-config.json"
@@ -545,6 +554,12 @@ id=$(printf '%s' "$note" | python3 -c 'import json,sys; print(json.load(sys.stdi
 FM_DISCORD_DOMAIN=galagoa-new FM_HOME="$DOMAIN_HOME" bash "$ROOT/bin/fm-inbox.sh" reply "$id" 'ordinary answer' >"$TMP_ROOT/out" 2>"$TMP_ROOT/err"
 [ ! -s "$TMP_ROOT/err" ] || fail 'body marker and ambient reply binding must not turn an ordinary note into a domain outcome'
 pass 'Discord hook: body text and ambient reply binding cannot select a note domain'
+
+request_id=$(printf '%064d' 0)
+FM_HOME="$DOMAIN_HOME" bash "$ROOT/bin/fm-inbox.sh" note --request-id "discord.$request_id" --json 'captured request' >/dev/null
+listed=$(FM_HOME="$DOMAIN_HOME" bash "$ROOT/bin/fm-inbox.sh" list)
+assert_contains "$listed" 'use fm-discord-dispatch.py with its mapped owner, not fm-spawn' 'captured request points to the handoff'
+pass 'Discord hook: captured request listing points to owner dispatch'
 
 # Inert private-package fixture for the actual inbox note/reply lifecycle.
 # This records only a pending-final projection in its selected domain journal.

@@ -11,8 +11,9 @@ if [ -z "$PY314" ]; then
 fi
 fm_git_init_commit "$TMP_ROOT/source"
 mkdir -p "$TMP_ROOT/source/bin"
-cp "$ROOT/bin/fm-discord-dispatch.py" "$ROOT/bin/fm-discord-hook.py" \
-  "$ROOT/bin/fm-gate-refuse-lib.sh" "$TMP_ROOT/source/bin/"
+cp "$ROOT/bin/fm-discord-dispatch.py" "$ROOT/bin/fm-discord-hook.py" "$ROOT/bin/fm-discord-reply.py" \
+  "$ROOT/bin/fm-gate-refuse-lib.sh" "$ROOT/bin/fm-secondmate-registry-lib.sh" \
+  "$ROOT/bin/fm-herdr-session-lib.sh" "$TMP_ROOT/source/bin/"
 "$PY314" -I - "$TMP_ROOT" <<'PY'
 from contextlib import contextmanager
 import hashlib
@@ -43,8 +44,12 @@ def digest(value):
     return hashlib.sha256(json.dumps(value, sort_keys=True, separators=(',', ':'), ensure_ascii=False).encode()).hexdigest()
 
 
-JOURNAL = '''import json, sqlite3, time
+JOURNAL = '''import hashlib, json, sqlite3, time
 from pathlib import Path
+
+def digest(value):
+    return hashlib.sha256(json.dumps(value, sort_keys=True,separators=(',',':')).encode()).hexdigest()
+
 class Journal:
     def __init__(self,path):
         Path(path).with_suffix('.opened').touch()
@@ -74,7 +79,11 @@ class Journal:
             row=self.db.execute('SELECT phase FROM permits WHERE id=?',(ident,)).fetchone()
             return 1,dict(phase=row[0],evidence={'local_inbox_record':'001.msg'} if row[0]=='confirmed' else None)
         self.record(family,ident)
-        return 1,self.fixture()['state']
+        state = self.fixture()['state']
+        row = self.db.execute('SELECT body FROM bindings WHERE id=?',(ident,)).fetchone()
+        if row:
+            state['generation'] = json.loads(row[0])['generation']
+        return 1,state
     def work_binding(self,ident):
         row=self.db.execute('SELECT body FROM bindings WHERE id=?',(ident,)).fetchone()
         return json.loads(row[0])
@@ -94,7 +103,7 @@ class Parent:
         if f.get('reject_scope'):
             raise ValueError('fresh scope/order reconfirmation required')
         assert set(binding)=={'generation','work_id','correlation','scope_digest','kind'}
-        assert binding['kind']=='read-only'
+        assert binding['kind']==f.get('kind','read-only')
         assert binding['scope_digest']==f['state'].get('current_scope_digest',f['request']['scope_digest'])
         assert len(binding['generation'])==32 and len(binding['correlation'])==16
         assert binding['work_id']==f.get('target','domain')
@@ -126,10 +135,30 @@ class Routing:
         self.j.db.execute('INSERT INTO permits VALUES(?,?,?)',(permit,json.dumps(body),'issued'))
         self.j.db.commit()
         return permit
+    def consume(self,permit,**kwargs):
+        self.j.db.execute("UPDATE permits SET phase='consumed' WHERE id=?",(permit,))
+        self.j.db.commit()
 '''
 
 INTEGRATION = '''import hashlib, json, subprocess
+from pathlib import Path
+from .journal import digest
 class Integration:
+    def __init__(self,parent,ingress,egress,**kwargs):
+        self.j=parent.j
+        self.out=Path(egress.db.execute('PRAGMA database_list').fetchone()[2]).with_suffix('.published')
+    def approve_request_only(self,ident,*,request_digest,origin,scope_digest,revision,safe_text,approved):
+        request=self.j.record('request',ident)
+        assert (request_digest,origin,scope_digest,revision,approved)==(digest(request),request['origin'],request['scope_digest'],1,True)
+        assert not self.j.db.execute('SELECT * FROM intents').fetchone()
+        self.out.write_text(json.dumps({'origin':origin,'text':safe_text}))
+        return {'published':True}
+    def approve_update(self,ident,**kwargs):
+        assert kwargs['approved'] and kwargs['terminal'] and kwargs['kind']=='final'
+        binding=self.j.work_binding(ident)
+        assert (kwargs['generation'],kwargs['correlation'])==(binding['generation'],binding['correlation'])
+        self.out.write_text(json.dumps({'origin':self.j.record('request',ident)['origin'],'text':kwargs['safe_text']}))
+        return {'published':True}
     @staticmethod
     def identify_source(source):
         files={name:hashlib.sha256((source/name).read_bytes()).hexdigest() for name in
@@ -196,6 +225,12 @@ if not f.get('missing_receipt'):
     db.execute("UPDATE permits SET phase='confirmed' WHERE id=?",(permit,))
     db.commit()
 (home/'state'/(prefix+'delivered-words')).write_bytes(body['text'].encode())
+mate = pathlib.Path(next(line[5:] for line in (home/'state'/(body['target']+'.meta')).read_text().splitlines() if line.startswith('home=')))
+(mate/'received').write_bytes(body['text'].encode())
+if binding['kind']=='coding':
+    (mate/'worker').touch()
+    record=home/'state/pending-replies'/binding['correlation']
+    record.write_text(record.read_text().replace('phase=awaiting_report','phase=resolved'))
 OWNER
 '''
 
@@ -206,17 +241,24 @@ class Dispatch(unittest.TestCase):
         shutil.rmtree(self.world,ignore_errors=True)
         self.source=self.world/'source'
         shutil.copytree(root/'source',self.source)
-        for name in ('fm-inbox.sh','fm-spawn.sh'):
-            (self.source/'bin'/name).write_text('inert fixture\n')
+        (self.source/'bin/fm-inbox.sh').write_text('inert fixture\n')
+        (self.source/'bin/fm-spawn.sh').write_text('#!/bin/bash\ntouch "$FM_HOME/spawn-called"\n')
+        (self.source/'bin/fm-spawn.sh').chmod(0o755)
         # Production deliberately sanitizes PATH; fixture owners use the discovered
         # interpreter, including installations outside the production PATH.
         (self.source/'bin/fm-send.sh').write_text(SEND.replace('python3.14', shlex.quote(sys.executable)))
         (self.source/'bin/fm-pending-reply-lib.sh').write_text(CORRELATION.replace('python3.14', shlex.quote(sys.executable)))
-        (self.source/'bin/fm-backend.sh').write_text('fm_backend_target_matches_meta() { return 1; }\n')
+        (self.source/'bin/fm-backend.sh').write_text('''
+fm_backend_target_matches_meta() { return 1; }
+fm_backend_target_of_meta() { secondmate_registry_meta_field "$1" home; }
+fm_backend_of_meta() { printf 'tmux'; }
+fm_backend_agent_state() { if [ -e "$2/stopped" ]; then printf 'dead'; else printf 'alive'; fi; }
+''')
         self.home=self.world/'home'
         (self.home/'config').mkdir(parents=True)
         (self.home/'state').mkdir()
-        (self.home/'state/domain.meta').write_text('kind=secondmate\nspawn_gen=endpoint-gen\nharness=pi\nbackend=tmux\n')
+        (self.home/'data').mkdir()
+        self.mate = self.register_mate('domain')
         self.package=self.world/'package'
         package=self.package/'personal_discord'
         package.mkdir(parents=True)
@@ -230,12 +272,13 @@ class Dispatch(unittest.TestCase):
                          source_digest=digest(files),python_executable=str(Path(sys.executable).resolve()),
                          package_root=str(self.package),
                          journal=str(self.world/'parent.sqlite'),mapping={'fixture':True},
+                         ingress=str(self.world/'ingress.sqlite'),egress=str(self.world/'egress.sqlite'),
                          projects={'project':str(self.source)},routes=[dict(target='domain',project='project')])
         self.config_path=self.home/'config/discord-integration.json'
         self.save_config()
         self.ident='captured-request'
         import time
-        self.fixture=dict(id=self.ident,request=dict(origin=dict(project_key='project'),scope_digest='a'*64),
+        self.fixture=dict(id=self.ident,request=dict(origin=dict(project_key='project', parent_channel_id='1234'),scope_digest='a'*64),
                           state=dict(phase='captured'),expires=int(time.time())+300)
         with database(self.config['journal']) as db:
             db.executescript('CREATE TABLE fixture(body); CREATE TABLE lanes(project,request,phase); '
@@ -243,6 +286,14 @@ class Dispatch(unittest.TestCase):
                              'CREATE TABLE permits(id PRIMARY KEY,body,phase);')
             db.execute('INSERT INTO fixture VALUES(?)',(json.dumps(self.fixture),))
             db.execute('INSERT INTO lanes VALUES(?,?,?)',('project',self.ident,'queued'))
+
+    def register_mate(self, target):
+        mate = self.world/('mate-home-'+target)
+        mate.mkdir()
+        with (self.home/'data/secondmates.md').open('a') as registry:
+            registry.write(f'- {target} - Domain work (home: {mate}; scope: domain; projects: project; added 2026-01-01)\n')
+        (self.home/'state'/(target+'.meta')).write_text(f'kind=secondmate\nspawn_gen=endpoint-gen\nhome={mate}\n')
+        return mate
 
     def test_missing_bound_domain_never_falls_back_to_legacy(self):
         self.invoke('Bound domain configuration required', env={'FM_DISCORD_DOMAIN':'pristine-valets'})
@@ -268,7 +319,7 @@ class Dispatch(unittest.TestCase):
             path = self.home/'config/discord'/domain/'integration.json'
             path.parent.mkdir(parents=True)
             path.write_text(json.dumps(config))
-            (self.home/'state'/(target+'.meta')).write_text('kind=secondmate\nspawn_gen=endpoint-gen\n')
+            self.register_mate(target)
             shutil.copyfile(self.config['journal'], config['journal'])
             fixture = copy.deepcopy(self.fixture)
             fixture.update(mapping=config['mapping'], target=target)
@@ -457,12 +508,26 @@ class Dispatch(unittest.TestCase):
                     self.assertIn('Route belongs to another domain', result.stderr)
         self.assertFalse(Path(bound['journal']).with_suffix('.opened').exists())
 
-    def test_bound_spawn_shared_project_reaches_own_permit_guard(self):
+    def test_discord_spawn_cannot_use_the_primary_project(self):
+        config = self.config
+        with database(config['journal']) as db:
+            body = dict(project='project', target='worker', operation='new')
+            db.execute('INSERT INTO permits VALUES(?,?,?)', ('a'*32, json.dumps(body), 'issued'))
+        result = subprocess.run([sys.executable, '-I', str(self.source/'bin/fm-discord-hook.py'),
+                                 'spawn', 'worker', str(self.source)], input='b'*64,
+                                text=True, capture_output=True,
+                                env={**os.environ, 'FM_HOME':str(self.home), 'FM_DISCORD_AUTH':'a'*32})
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertIn('route through the owning second mate', result.stderr)
+        self.assertFalse(Path(config['journal']).with_suffix('.opened').exists())
+        self.assertEqual(self.rows('permits')[0][2], 'issued')
+
+    def test_bound_spawn_shared_project_refuses_with_or_without_authority(self):
         configs = self.domain_configs()  # Both domains and global map this source root.
         domain, config = next(iter(configs.items()))
         for operation in ('spawn', 'capacity-deferred'):
             for authority, message in (({}, 'Mapped routing requires a typed parent-issued lane permit'),
-                    ({'FM_DISCORD_AUTH':'0'*32}, 'Route permit lookup failed')):
+                    ({'FM_DISCORD_AUTH':'0'*32}, 'route through the owning second mate')):
                 result = subprocess.run([sys.executable, '-I', str(self.source/'bin/fm-discord-hook.py'),
                                          operation, config['routes'][0]['target'], str(self.source)],
                                         input='a'*64, text=True, capture_output=True,
@@ -507,9 +572,10 @@ class Dispatch(unittest.TestCase):
         with database(self.config['journal']) as db:
             return db.execute('SELECT * FROM '+table).fetchall()
 
-    def invoke(self,reason=None,words='Which option is available?',route='domain',ident=None,env=None,command=None):
+    def invoke(self,reason=None,words='Which option is available?',route='domain',ident=None,env=None,command=None,coding=False):
         result=subprocess.run([str(command or sys.executable),'-I',str(self.source/'bin/fm-discord-dispatch.py'),
-                               ident or self.ident,route,words],capture_output=True,text=True,timeout=15,
+                               *(['--coding'] if coding else []),ident or self.ident,route,words],
+                              capture_output=True,text=True,timeout=25,
                               env={**os.environ,'FM_HOME':str(self.home),**(env or {})})
         self.assertEqual(result.stdout,'')
         if reason is None:
@@ -541,6 +607,53 @@ class Dispatch(unittest.TestCase):
         self.assertEqual(self.rows('permits')[0][2],'confirmed')
         self.assertEqual(self.rows('intents')[0][1],'confirmed')
         self.assertEqual(len(list((self.home/'state/pending-replies').iterdir())),1)
+
+    def test_coding_reaches_owner_home_and_final_keeps_original_channel(self):
+        self.fixture['kind']='coding'
+        self.update()
+        self.invoke(words='Please make the approved change.',coding=True)
+        self.assertEqual((self.mate/'received').read_text(),'Please make the approved change.')
+        self.assertTrue((self.mate/'worker').exists())
+        self.assertFalse((self.home/'spawn-called').exists())
+        result = subprocess.run([sys.executable,'-I',str(self.source/'bin/fm-discord-reply.py'),
+                                 self.ident,'domain','The requested change is ready.'],
+                                capture_output=True,text=True,timeout=15,env={**os.environ,'FM_HOME':str(self.home)})
+        self.assertEqual(result.returncode,0,result.stderr)
+        self.assertEqual(json.loads((self.world/'egress.published').read_text()),
+                         {'origin':self.fixture['request']['origin'],'text':'The requested change is ready.'})
+
+    def test_offline_owner_gets_no_work_reply_in_original_channel(self):
+        (self.mate/'stopped').touch()
+        self.assert_unavailable()
+
+    def test_unregistered_owner_gets_no_work_reply_in_original_channel(self):
+        (self.home/'data/secondmates.md').unlink()  # Stale endpoint alone is not a route.
+        self.assert_unavailable()
+
+    def test_unreachable_remote_owner_gets_no_work_reply_in_original_channel(self):
+        registry = self.home/'data/secondmates.md'
+        registry.write_text(f'- domain - Domain work (host: remote; root: /remote/root; home: {self.mate}; '
+                            'scope: domain; projects: project; added 2026-01-01)\n')
+        meta = self.home/'state/domain.meta'
+        with meta.open('a') as record:
+            record.write('endpoint_task_id=domain\nremote_host=remote\nremote_root=/remote/root\n'
+                         'backend=rex\nremote_backend=rex\n')
+            record.write(f'worktree={self.mate}\n')
+        transport = self.source/'bin/fm-on.sh'
+        transport.write_text('#!/bin/bash\n[ "$*" = "domain fm-remote-secondmate-control.sh state domain" ] || exit 1\n'
+                             'touch "$FM_HOME/remote-probed"\nexit 255\n')
+        transport.chmod(0o755)
+        self.assert_unavailable()
+        self.assertTrue((self.home/'remote-probed').exists())
+
+    def assert_unavailable(self):
+        self.refuse('no-work answer published')
+        self.assertFalse((self.home/'spawn-called').exists())
+        self.assertFalse((self.mate/'received').exists())
+        self.assertFalse((self.home/'state/pending-replies').exists())
+        receipt=json.loads((self.world/'egress.published').read_text())
+        self.assertEqual(receipt['origin'],self.fixture['request']['origin'])
+        self.assertIn('no work was started',receipt['text'])
 
     def test_repeat_does_not_mint_replacement_authority(self):
         self.invoke()
@@ -623,7 +736,7 @@ class Dispatch(unittest.TestCase):
                 meta.write_text(body)
                 self.refuse('refused')
         meta.unlink()
-        self.refuse('regular mapped endpoint')
+        self.refuse('owning second mate unavailable')
 
     def test_parser_options_markers_and_size_refuse_before_journal(self):
         for words in ('', '  ', '/native', '$skill', '--key', '--resolve-key=answer',

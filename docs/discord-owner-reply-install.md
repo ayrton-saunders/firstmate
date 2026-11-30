@@ -40,6 +40,9 @@ Never derive that binding or `FM_HOME` from Discord input, and never replace the
 Fresh enrollment and runner environment propagation belong to the separate firstmate-discord installation work, not these commands.
 
 Each enabled domain needs separately reviewed bot/endpoint credential principals and reviewed model context for its distinct mapped mate.
+In `config/discord-integration.json` (or the selected domain's integration file), configure one owning `routes[].target` per `routes[].project`, for example `{"target":"galagoa","project":"galagoa"}` if the registered secondmate ID is `galagoa`.
+The `projects` entry identifies the project for the parent guard; it is not a launch directory for Discord requests.
+The owning mate does the work from its own home, including any worker launches, and returns the result through the existing parent correlation.
 If a captured domain note cannot reach its own journal, the existing durable-reply reconciliation warning preserves the reply without resending it.
 The local parent publishes only into the selected domain's egress; the separately enrolled transport must consume only that egress using its own bot principal.
 The commands forward the supplied reviewed question; they do not select or sanitize the trusted parent's model context.
@@ -127,10 +130,14 @@ Both commands are silent on success and select the configured pinned runtime the
 No lane, work binding, generation, correlation, scope digest or permit is supplied by a human.
 The reply must be one nonempty line of at most 400 UTF-8 bytes, without internal identifiers, status labels, private material or progress chatter.
 Local publication alone is not Discord delivery; preserve an ambiguous post for reviewed recovery rather than resending it.
+If the mate is unregistered, stopped, or unreachable at admission, dispatch sends a fixed no-work answer to the captured conversation through approved egress and refuses to start work.
+Do not substitute another mate or launch in the parent home.
 Dispatch is one-shot: any error or repeated invocation requires reconciliation, not replacement authority.
+If delivery becomes uncertain after admission, reconcile the existing send and use the private integration's approved failure reply when appropriate, never the pre-admission no-work answer.
 An identical approved reply can repair the same final event; changed words cannot overwrite its existing approval.
 Expired intake readiness blocks dispatch, but does not erase an already-owed final.
-Coding, visual input preparation, continuation and public follow-up authority are outside this read-only question-and-answer path.
+For separately approved coding, use `--coding` on the dispatch command and let the mate manage its own workers; the reply path is the same.
+Visual input preparation, continuation and public follow-up authority are outside this dispatch path.
 
 ## Optional contextual acknowledgement (inactive by default)
 
@@ -178,7 +185,7 @@ The scoped executable tests are:
 FM_LIVE=0 bash bin/fm-test-run.sh --jobs 1 tests/fm-discord-dispatch.test.sh tests/fm-discord-reply.test.sh tests/fm-discord-hook.test.sh
 ```
 
-The dispatch suite covers exact payloads and automatic bindings, expired readiness, inadmissible lanes, existing intents, escaping package root refusal, domain isolation and missing delivery receipts.
+The dispatch suite covers exact payloads, mapped-owner delivery and original-origin publication, unavailable-owner refusals, and retention of the authority, isolation and receipt checks.
 The reply suite covers authoritative returns, generation/scope/route mismatches, non-active lanes, fences, escaping package root refusal, incomplete publication and duplicate-safe approval.
 It also exercises the optional acknowledgement command with a fake cheap wording command and integration: slow versus imminent answers, inactive configuration, complete original origin/current bindings, silent closed-window and Conflict outcomes, and unsafe or oversized wording refusal.
 The hook suite covers source status fields present, stale or absent, optional legacy hashes, enrolled release switching, invalid package root refusal, retained home/schema protections, and domain-only lifecycle activation, including permit consumption/confirmation and missing/disabled binding checks.

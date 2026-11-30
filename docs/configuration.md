@@ -2705,18 +2705,18 @@ The hook's [header and help](../bin/fm-discord-hook.py) own the exact configurat
 The [owner install-and-test sheet](discord-owner-reply-install.md) coordinates both machines, owner approvals and the one-message round-trip proof.
 
 For domain-bound coordination limits, see the [hook's configuration contract](../bin/fm-discord-hook.py).
-Discord-lane sends, remote mapped sends, and mapped project spawns still require parent-issued permits rather than treating transport input as authorization.
+Discord-lane sends and remote mapped sends still require parent-issued permits rather than treating transport input as authorization.
+A Discord permit cannot authorize a spawn in the parent home.
 Mapped endpoint aliases cannot bypass the guard through direct terminal text, and mapped work cannot use parser-native invocations.
 Within the selected routing boundary, unmapped sends without Discord authority and ordinary local supervisory sends (including to mapped workers) retain their ordinary routing behavior after configuration validation and endpoint identity checks, without loading the configured Discord interpreter or package or consuming Discord permits.
 See the [hook's configuration contract](../bin/fm-discord-hook.py) for source status fields and the [owner cutover protections](discord-owner-reply-install.md#3-owner-action-preserve-the-domain-protections) for retained domain checks.
 A proven absent unrelated mapped endpoint does not block routing; an indeterminate identity lookup refuses delivery rather than risking a mapped terminal bypass.
-Capacity deferral remains a no-launch outcome and does not consume dispatch authority.
 Once a permit is consumed, reconcile lifecycle state before retrying; a failed command is not authority to reuse it.
 Inbox drain attempts to renew parent readiness, and durable inbox replies record private outcome digests rather than approving public finals.
 Readiness or outcome-recording failure warns without undoing the underlying inbox operation; receipt-recording failure after a delivered steer likewise warns against resending.
 [Portable regression coverage](../tests/fm-discord-hook.test.sh) checks inactive compatibility and, with CPython 3.14, fixture-backed local delivery and fail-closed lane separation without the private core.
 
-The [dispatch command's help](../bin/fm-discord-dispatch.py) owns assignment of a captured question to an existing mapped second mate, including scope limits, authority checks and retry refusals.
+The [dispatch command's help](../bin/fm-discord-dispatch.py) owns the mapped-owner handoff, including scope limits, unavailable-owner replies and retry refusals.
 [Dispatch regression coverage](../tests/fm-discord-dispatch.test.sh) uses inert local fixtures.
 
 The [approved-reply command's help](../bin/fm-discord-reply.py) owns the parent-facing final-answer interface, including return validation, gate-agent containment, replay and publication limits.

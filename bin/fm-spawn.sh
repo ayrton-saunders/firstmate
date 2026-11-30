@@ -807,6 +807,12 @@ resolve_directory_input() {
   printf '%s\n' "$resolved"
 }
 
+# Discord work is handed to its owning mate; a permit never starts a task here.
+if [ "${FM_DISCORD_AUTH+x}" = x ]; then
+  echo 'error: Discord requests must route through the owning second mate, not spawn here' >&2
+  exit 1
+fi
+
 FM_HOME=$(resolve_directory_input FM_HOME "$FM_HOME") || exit 1
 if [ -n "${FM_STATE_OVERRIDE:-}" ]; then
   FM_STATE_OVERRIDE=$(resolve_directory_input FM_STATE_OVERRIDE "$FM_STATE_OVERRIDE") || exit 1
@@ -4380,7 +4386,7 @@ fi
   echo "error: task $ID has no brief at inaccessible data path $BRIEF" >&2
   exit 1
 }
-# Capacity admission above must not consume a one-use Discord permit on exit 75.
+# Ordinary capacity admission above keeps its pre-launch exit-75 contract.
 # Bind the source instructions before rendering the current worker overlay.
 if [ "$KIND" != secondmate ] && { [ "${FM_DISCORD_DOMAIN+x}" = x ] || [ -e "$FM_HOME/config/discord-integration.json" ]; }; then
   DISCORD_BRIEF_DIGEST=$(shasum -a 256 "$BRIEF" | awk '{print $1}') || exit 1
