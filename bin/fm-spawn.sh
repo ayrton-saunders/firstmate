@@ -809,7 +809,7 @@ resolve_directory_input() {
 
 # Discord work is handed to its owning mate; a permit never starts a task here.
 if [ "${FM_DISCORD_AUTH+x}" = x ]; then
-  echo 'error: Discord requests must route through the owning second mate, not spawn here' >&2
+  echo 'error: Discord requests must route through the owning second mate via fm-discord-dispatch.py, not spawn here' >&2
   exit 1
 fi
 

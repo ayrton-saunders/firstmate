@@ -368,7 +368,7 @@ def refuse_foreign_route(home, config, args):
 def guard(args):
     home = Path(os.environ['FM_HOME']).resolve(strict=True)
     if args and args[0] == 'spawn' and 'FM_DISCORD_AUTH' in os.environ:
-        raise HookCheck('Discord requests must route through the owning second mate, not spawn here')
+        raise HookCheck('Discord requests must route through the owning second mate via fm-discord-dispatch.py, not spawn here')
     config = load(home, routing_only=bool(args and args[0] in ('send', 'spawn')))
     if config is None:
         return
@@ -457,7 +457,7 @@ def guard(args):
                 break
     elif args[0] == 'spawn' and len(args) == 3:
         if project_key(config, args[2]) is not None:
-            raise HookCheck('Mapped routing requires a typed parent-issued lane permit sent to the owning second mate')
+            raise HookCheck('Mapped work must route through the owning second mate via fm-discord-dispatch.py, not spawn here')
         return
     else:
         raise HookCheck('Invalid hook arguments')

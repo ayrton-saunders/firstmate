@@ -199,7 +199,7 @@ assert 'FM_PENDING_REPLY_EXISTING_CORR' not in os.environ
 corr=secrets.token_hex(8)
 p=pathlib.Path(state)/'pending-replies'/corr
 p.parent.mkdir(exist_ok=True)
-p.write_text('corr_id='+corr+'\\ntask_id='+target+'\\nparent_home='+home+'\\nphase=awaiting_report\\n')
+p.write_text('corr_id='+corr+'\\ntask_id='+target+'\\nparent_home='+home+'\\nphase=awaiting_report\\ndelivered_epoch=\\n')
 prefix=target+'-' if 'FM_DISCORD_DOMAIN' in os.environ else ''
 (pathlib.Path(state)/(prefix+'created-words')).write_bytes(words.encode())
 print(corr,end='')
@@ -274,7 +274,9 @@ class Dispatch(unittest.TestCase):
         # Production deliberately sanitizes PATH; fixture owners use the discovered
         # interpreter, including installations outside the production PATH.
         (self.source/'bin/fm-send.sh').write_text(SEND.replace('python3.14', shlex.quote(sys.executable)))
-        (self.source/'bin/fm-pending-reply-lib.sh').write_text(CORRELATION.replace('python3.14', shlex.quote(sys.executable)))
+        pending_lib = shlex.quote(str(production_bin/'fm-pending-reply-lib.sh'))
+        (self.source/'bin/fm-pending-reply-lib.sh').write_text(
+            f'. {pending_lib}\n' + CORRELATION.replace('python3.14', shlex.quote(sys.executable)))
         (self.source/'bin/fm-backend.sh').write_text('''
 fm_backend_target_matches_meta() { return 1; }
 ''')
@@ -549,14 +551,14 @@ fm_backend_target_matches_meta() { return 1; }
     def test_bound_spawn_shared_project_refuses_with_or_without_authority(self):
         configs = self.domain_configs()  # Both domains and global map this source root.
         domain, config = next(iter(configs.items()))
-        for authority, message in (({}, 'Mapped routing requires a typed parent-issued lane permit'),
-                ({'FM_DISCORD_AUTH':'0'*32}, 'route through the owning second mate')):
+        for authority in ({}, {'FM_DISCORD_AUTH':'0'*32}):
             result = subprocess.run([sys.executable, '-I', str(self.source/'bin/fm-discord-hook.py'),
                                      'spawn', config['routes'][0]['target'], str(self.source)],
                                     text=True, capture_output=True,
                                     env={**os.environ, 'FM_HOME':str(self.home), 'FM_DISCORD_DOMAIN':domain, **authority})
             self.assertEqual(result.returncode, 1)
-            self.assertIn(message, result.stderr)
+            self.assertIn('route through the owning second mate via fm-discord-dispatch.py, not spawn here', result.stderr)
+            self.assertNotIn('typed parent-issued lane permit', result.stderr)
             self.assertNotIn('Route belongs to another domain', result.stderr)
 
     def test_runner_cutover_document_shape_is_accepted(self):
@@ -656,9 +658,28 @@ fm_backend_target_matches_meta() { return 1; }
         self.assertEqual(self.rows('intents')[0][1],'confirmed')
         self.assertFalse((self.world/'egress.published').exists())
 
+    def test_legacy_local_owner_without_home_field_receives_request(self):
+        meta=self.home/'state/domain.meta'
+        meta.write_text(f'kind=secondmate\nworktree={self.mate}\nspawn_gen=endpoint-gen\n')
+        self.invoke()
+        self.assertEqual((self.home/'state/send-target').read_text(),'domain')
+        self.assertEqual(self.rows('intents')[0][1],'confirmed')
+
     def test_unregistered_owner_gets_no_work_reply_in_original_channel(self):
-        (self.home/'data/secondmates.md').unlink()  # Stale endpoint alone is not a route.
+        (self.home/'data/secondmates.md').write_text('# Registered second mates\n')
         self.assert_unavailable()
+
+    def test_registry_lookup_failure_stays_private(self):
+        registry=self.home/'data/secondmates.md'
+        original=registry.read_text()
+        for entries in (original*2, '- domain - malformed\n', '- other - malformed\n'):
+            with self.subTest(entries=entries):
+                registry.write_text(entries)
+                self.refuse('owner registration or identity could not be verified; reconcile privately')
+                self.assertFalse((self.world/'egress.published').exists())
+        registry.unlink()
+        self.refuse('owner registration or identity could not be verified; reconcile privately')
+        self.assertFalse((self.world/'egress.published').exists())
 
     def register_remote_owner(self):
         self.fixture['remote']=True
@@ -805,13 +826,17 @@ with (home/'ssh-attempts').open('a') as log:
 
     def test_route_requires_real_secondmate_generation(self):
         meta=self.home/'state/domain.meta'
-        for body in ('kind=ship\nspawn_gen=endpoint-gen\n','kind=secondmate\n',
-                     'kind=secondmate\nspawn_gen=one\nspawn_gen=two\n'):
-            with self.subTest(body=body):
-                meta.write_text(body)
-                self.refuse('refused')
+        for fields in ('', 'spawn_gen=one\nspawn_gen=two\n', 'spawn_gen=bad|generation\n'):
+            with self.subTest(fields=fields):
+                meta.write_text(f'kind=secondmate\nhome={self.mate}\n{fields}')
+                self.refuse('registered owner generation could not be verified')
+        for fields in (f'kind=ship\nhome={self.mate}\n', f'kind=secondmate\nhome={self.home}\nworktree={self.mate}\n',
+                       f'kind=secondmate\nhome={self.mate}\nhome={self.home}\nworktree={self.mate}\n'):
+            with self.subTest(fields=fields):
+                meta.write_text(fields+'spawn_gen=endpoint-gen\n')
+                self.refuse('owner registration or identity could not be verified')
         meta.unlink()
-        self.refuse('registered owner identity could not be verified')
+        self.refuse('owner registration or identity could not be verified')
         self.assertFalse((self.world/'egress.published').exists())
 
     def test_parser_options_markers_and_size_refuse_before_journal(self):
@@ -858,6 +883,8 @@ with (home/'ssh-attempts').open('a') as log:
         self.update()
         self.invoke('no-work answer published')
         self.assertEqual(self.rows('permits')[0][2],'issued')
+        correlation=json.loads(self.rows('bindings')[0][1])['correlation']
+        self.assertFalse((self.home/'state/pending-replies'/correlation).exists())
         self.assertFalse((self.home/'state/delivered-words').exists())
         self.assert_unavailable_reply()
 

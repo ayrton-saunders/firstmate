@@ -132,7 +132,7 @@ No lane, work binding, generation, correlation, scope digest or permit is suppli
 The reply must be one nonempty line of at most 400 UTF-8 bytes, without internal identifiers, status labels, private material or progress chatter.
 Local publication alone is not Discord delivery; preserve an ambiguous post for reviewed recovery rather than resending it.
 Dispatch validates the owner's registration and attempts delivery without a separate liveness probe.
-Dispatch sends a fixed no-work answer to the captured conversation through approved egress only if the owner is unregistered or the Discord hook refuses the local generation or remote route fence.
+Dispatch sends a fixed no-work answer to the captured conversation through approved egress only if a valid registry has no entry for the owner or the Discord hook refuses the local generation or remote route fence. A registry that cannot be validated requires private reconciliation.
 Do not substitute another mate or launch in the parent home.
 Dispatch is one-shot: any error or repeated invocation requires reconciliation, not replacement authority.
 All other send failures, including definite and uncertain delivery failures, stay private for Firstmate to reconcile; dispatch does not publish a channel reply for them.

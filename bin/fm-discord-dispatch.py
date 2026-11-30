@@ -69,31 +69,35 @@ def owner_identity(source, home, environment, target):
     metadata = home / 'state' / (target + '.meta')
     # The registry owns placement; metadata alone can outlive a stopped mate.
     result = subprocess.run(['/bin/bash', '-c', '''
-        . "$1/fm-secondmate-registry-lib.sh"
-        secondmate_registry_line_for_id "$FM_HOME/data/secondmates.md" "$2" || exit 2
+        . "$1/fm-secondmate-registry-lib.sh" || exit 1
+        if ! secondmate_registry_validate_bindings "$FM_HOME/data/secondmates.md" secondmate_registry_path_key "$2"; then
+            [ "$SECONDMATE_REGISTRY_ERROR" != "no registry binding for secondmate $2" ] || exit 2
+            exit 1
+        fi
         [ -f "$3" ] && [ ! -L "$3" ] || exit 1
         [ "$(wc -c < "$3")" -le 65536 ] || exit 1
         [ "$(secondmate_registry_meta_field "$3" kind)" = secondmate ] || exit 1
-        case "$SECONDMATE_REGISTRY_HOME" in /*) ;; *) exit 1 ;; esac
-        if [ "$SECONDMATE_REGISTRY_REMOTE" = 1 ]; then
-            secondmate_registry_parent_matches "$3" "$2" "$SECONDMATE_REGISTRY_HOST" \\
-                "$SECONDMATE_REGISTRY_ROOT" "$SECONDMATE_REGISTRY_HOME" "$SECONDMATE_REGISTRY_SESSION" || exit 1
+        if [ "$SECONDMATE_REGISTRY_MATCH_REMOTE" = 1 ]; then
+            secondmate_registry_parent_matches "$3" "$2" "$SECONDMATE_REGISTRY_MATCH_HOST" \\
+                "$SECONDMATE_REGISTRY_MATCH_ROOT" "$SECONDMATE_REGISTRY_MATCH_HOME" "$SECONDMATE_REGISTRY_MATCH_SESSION" || exit 1
             binding=$(secondmate_registry_parent_binding "$3") || exit 1
             printf 'remote:%s' "$binding"
             exit 0
         fi
         ! grep -q '^remote_host=.' "$3" || exit 1
-        registered_home=$(secondmate_registry_path_key "$SECONDMATE_REGISTRY_HOME") || exit 1
-        metadata_home=$(secondmate_registry_meta_field "$3" home) || exit 1
+        if ! metadata_home=$(secondmate_registry_meta_field "$3" home); then
+            ! grep -q '^home=' "$3" || exit 1
+            metadata_home=$(secondmate_registry_meta_field "$3" worktree) || exit 1
+        fi
         metadata_home=$(secondmate_registry_path_key "$metadata_home") || exit 1
-        [ "$registered_home" != "$FM_HOME" ] && [ "$registered_home" = "$metadata_home" ] || exit 1
-        generation=$(secondmate_registry_meta_field "$3" spawn_gen) || exit 1
+        [ "$metadata_home" != "$FM_HOME" ] && [ "local:$metadata_home" = "$SECONDMATE_REGISTRY_MATCH_HOME_KEY" ] || exit 1
+        generation=$(secondmate_registry_meta_field "$3" spawn_gen) || generation=
         printf 'local:%s' "$generation"
     ''', '_', str(source / 'bin'), target, str(metadata)], env=environment, cwd=home,
                             capture_output=True, text=True, timeout=20)
     if result.returncode == 2:
         return None
-    require(result.returncode == 0, 'registered owner identity could not be verified; reconcile privately')
+    require(result.returncode == 0, 'owner registration or identity could not be verified; reconcile privately')
     placement, _, identity = result.stdout.partition(':')
     if placement == 'remote':
         return HOOK['remote_generation'](identity), {'FM_REMOTE_EXPECTED_PARENT_BINDING': identity}
@@ -191,9 +195,10 @@ def dispatch(args):
             publish_unavailable(config, parent, request, ident, revision, home, environment)
         endpoint_generation, send_fence = owner
         # This is the lifecycle owner's API, not a fabricated custody file.
+        pending_lib = str(source / 'bin/fm-pending-reply-lib.sh')
+        pending_state = str(home / 'state')
         result = subprocess.run(['/bin/bash', '-c', '. "$1"; fm_pending_reply_create "$2" "$3" "$4" "$5"',
-                                 '_', str(source / 'bin/fm-pending-reply-lib.sh'), str(home),
-                                 str(home / 'state'), target, words], env=environment, cwd=home,
+                                 '_', pending_lib, str(home), pending_state, target, words], env=environment, cwd=home,
                                 capture_output=True, text=True, timeout=15)
         correlation = result.stdout
         require(result.returncode == 0 and re.fullmatch('[0-9a-f]{16}', correlation),
@@ -214,6 +219,10 @@ def dispatch(args):
         receipt = journal.state('route-permit', permit)[1]
         if (result.returncode != 0 and receipt.get('phase') == 'issued'
                 and HOOK['fence_refusal_marker'](permit).encode('ascii') in result.stderr.splitlines()):
+            discarded = subprocess.run(['/bin/bash', '-c', '. "$1" && fm_pending_reply_discard_undelivered "$2" "$3"',
+                                        '_', pending_lib, pending_state, correlation], env=environment, cwd=home,
+                                       capture_output=True, timeout=15)
+            require(discarded.returncode == 0, 'owning correlation retirement failed; reconcile before retry')
             revision, _ = journal.state('request', ident)
             publish_unavailable(config, parent, request, ident, revision, home, environment, binding=binding)
         require(result.returncode == 0, 'owning send did not confirm delivery; reconcile before retry')
