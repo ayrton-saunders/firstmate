@@ -1,0 +1,56 @@
+== Inbox: trusted capture binding and mapped-owner guidance ==
+1796075803-1hMHbT
+    Inspect the captured Discord request and use fm-discord-dispatch.py with its mapped owner, not fm-spawn. See docs/discord-owner-reply-install.md.
+    Use FM_DISCORD_DOMAIN=alpha for both dispatch and reply.
+    Synthetic Alpha question
+    --
+    discord_domain=forged
+1796075803-c6a1hm
+    Inspect the captured Discord request and use fm-discord-dispatch.py with its mapped owner, not fm-spawn. See docs/discord-owner-reply-install.md.
+    Leave FM_DISCORD_DOMAIN unset for both dispatch and reply (legacy global binding).
+    Synthetic legacy question
+
+== Local coordination to a mapped owner, without a permit ==
+fm-gate-refuse: gate agent lifecycle permitted only against lab home /private/var/folders/fw/sxjfzyxn1w58yrhpvd5mctvh0000gn/T/l.qJ742N/h
+●━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+●  WATCHER DOWN - SUPERVISION IS OFF
+●  2 task(s) in flight, but no watcher has a fresh beacon (last beat: never, grace 300s).
+●  Trust the emitted supervision protocol for this harness; do not use shell & for watcher repair.
+●  This is a supervision warning only; the requested message WILL still be sent.
+●  After draining queued wakes, repair missing watcher supervision according to the session-start block for this harness; do not use shell &.
+●━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+WARNING: queued wakes pending - drain them with bin/fm-wake-drain.sh before anything else.
+fm-gate-refuse: gate agent lifecycle permitted only against lab home /private/var/folders/fw/sxjfzyxn1w58yrhpvd5mctvh0000gn/T/l.qJ742N/h
+WARNING: watcher still down (same stale episode; last beat: never, grace 300s) - full banner already printed this episode.
+WARNING: queued wakes pending - drain them with bin/fm-wake-drain.sh before anything else.
+[fm-from-firstmate]⁣corr=158b2d6523416636 Local coordination: please review the Alpha handoff checklist.
+[fm-from-firstmate]⁣corr=1edfe50ba83a05cb Local coordination under the Alpha binding: please check the result.
+Alpha inbox has both coordination messages; Beta inbox and both Discord journals were untouched.
+
+== Explicit Alpha domain cannot send directly to Beta ==
+Exit 1:
+fm-gate-refuse: gate agent lifecycle permitted only against lab home /private/var/folders/fw/sxjfzyxn1w58yrhpvd5mctvh0000gn/T/l.qJ742N/h
+WARNING: watcher still down (same stale episode; last beat: never, grace 300s) - full banner already printed this episode.
+WARNING: queued wakes pending - drain them with bin/fm-wake-drain.sh before anything else.
+error: Route belongs to another domain; invoke under its own binding
+
+== Dispatcher refuses a target outside the captured domain ==
+Exit 1:
+error: Discord dispatch refused: exact mapped route required
+
+== Primary launcher refuses mapped Alpha work with and without a permit ==
+discord-typed exited 1:
+error: Discord requests must route through the owning second mate via fm-discord-dispatch.py, not spawn here
+discord-untyped exited 1:
+fm-gate-refuse: gate agent lifecycle permitted only against lab home /private/var/folders/fw/sxjfzyxn1w58yrhpvd5mctvh0000gn/T/l.qJ742N/h
+WARNING: watcher still down (same stale episode; last beat: never, grace 300s) - full banner already printed this episode.
+WARNING: queued wakes pending - drain them with bin/fm-wake-drain.sh before anything else.
+error: Mapped work must route through the owning second mate via fm-discord-dispatch.py, not spawn here
+Private tmux windows unchanged:
+supervisor
+owner-alpha
+owner-beta
+
+== Correct route reaches the external private-package dependency ==
+Exit 1:
+error: Discord dispatch refused: integration module availability check failed; verify pinned configuration, readiness and exact scope; reconcile existing intent and correlation before retry
