@@ -40,7 +40,7 @@ Never derive that binding or `FM_HOME` from Discord input, and never replace the
 Fresh enrollment and runner environment propagation belong to the separate firstmate-discord installation work, not these commands.
 
 Each enabled domain needs separately reviewed bot/endpoint credential principals and reviewed model context for its distinct mapped mate.
-In `config/discord-integration.json` (or the selected domain's integration file), configure one owning `routes[].target` per `routes[].project`, for example `{"target":"galagoa","project":"galagoa"}` if the registered secondmate ID is `galagoa`.
+In `config/discord-integration.json` (or the selected domain's integration file), configure a `routes[]` entry that names the owning mate as `target` and its project as `project`, for example `{"target":"galagoa","project":"galagoa"}` if the registered secondmate ID is `galagoa`.
 The `projects` entry identifies the project for the parent guard; it is not a launch directory for Discord requests.
 The owning mate does the work from its own home, including any worker launches, and returns the result through the existing parent correlation.
 If a captured domain note cannot reach its own journal, the existing durable-reply reconciliation warning preserves the reply without resending it.
@@ -132,10 +132,10 @@ No lane, work binding, generation, correlation, scope digest or permit is suppli
 The reply must be one nonempty line of at most 400 UTF-8 bytes, without internal identifiers, status labels, private material or progress chatter.
 Local publication alone is not Discord delivery; preserve an ambiguous post for reviewed recovery rather than resending it.
 Dispatch validates the owner's registration and attempts delivery without a separate liveness probe.
-If the owner is unregistered or delivery definitively failed before enqueue, dispatch sends a fixed no-work answer to the captured conversation through approved egress.
+Dispatch sends a fixed no-work answer to the captured conversation through approved egress only if the owner is unregistered or the Discord hook refuses the local generation or remote route fence.
 Do not substitute another mate or launch in the parent home.
 Dispatch is one-shot: any error or repeated invocation requires reconciliation, not replacement authority.
-If delivery becomes uncertain, reconcile the existing send and use the private integration's approved failure reply when appropriate; dispatch does not claim that no work started.
+All other send failures, including definite and uncertain delivery failures, stay private for Firstmate to reconcile; dispatch does not publish a channel reply for them.
 An identical approved reply can repair the same final event; changed words cannot overwrite its existing approval.
 Expired intake readiness blocks dispatch, but does not erase an already-owed final.
 For separately approved coding, use `--coding` on the dispatch command and let the mate manage its own workers; the reply path is the same.

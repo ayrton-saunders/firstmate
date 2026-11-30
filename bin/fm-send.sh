@@ -510,12 +510,7 @@ fm_send_resolve_target() { # <raw-target>
 }
 
 RAW_TARGET=$1
-fm_send_exit_known_undelivered() {
-  if [ "${FM_DISCORD_AUTH+x}" = x ]; then exit 76; fi
-  exit 1
-}
-
-fm_send_resolve_target "$RAW_TARGET" || fm_send_exit_known_undelivered
+fm_send_resolve_target "$RAW_TARGET" || exit 1
 T=$RESOLVED_TARGET
 fm_send_detect_kiro_from_live_target
 # The recorded harness, or kiro detected from a meta-less explicit target's
@@ -599,7 +594,7 @@ while :; do
 done
 
 if [ "$TARGET_BACKEND" != remote ]; then
-  fm_backend_validate "$TARGET_BACKEND" || fm_send_exit_known_undelivered
+  fm_backend_validate "$TARGET_BACKEND" || exit 1
 fi
 
 # Classify a from-firstmate -> secondmate request. Only a task selector resolved
@@ -967,16 +962,9 @@ else
       "$RAW_TARGET" "$T" "$TARGET_META" "$TARGET_BACKEND") || exit 1
     if [ -n "$DISCORD_ROUTE_INFO" ]; then
       DISCORD_ROUTE_CORR=${DISCORD_ROUTE_INFO%%|*}
-      DISCORD_ROUTE_IDENTITY=${DISCORD_ROUTE_INFO#*|}
+      DISCORD_ROUTE_GEN=${DISCORD_ROUTE_INFO#*|}
       [ -z "$DISCORD_ROUTE_CORR" ] || export FM_PENDING_REPLY_EXISTING_CORR="$DISCORD_ROUTE_CORR"
-      if [ "$TARGET_BACKEND" = remote ]; then
-        if [ "$DISCORD_ROUTE_IDENTITY" != "$TARGET_REMOTE_BINDING" ]; then
-          echo 'error: mapped remote binding changed during target resolution; refusing delivery' >&2
-          exit 1
-        fi
-      else
-        export FM_SEND_EXPECTED_SPAWN_GEN="$DISCORD_ROUTE_IDENTITY"
-      fi
+      [ -z "$DISCORD_ROUTE_GEN" ] || export FM_SEND_EXPECTED_SPAWN_GEN="$DISCORD_ROUTE_GEN"
     fi
   fi
   if [ "$TARGET_BACKEND" = remote ]; then
@@ -1082,13 +1070,13 @@ else
     # (default 30, overridable) so a busy remote queue cannot hold this send
     # open indefinitely; a bound hit exits through the same
     # unconfirmed-delivery contract.
-    REMOTE_META_LOCK=$(fm_meta_lock_path "$TARGET_META") || fm_send_exit_known_undelivered
+    REMOTE_META_LOCK=$(fm_meta_lock_path "$TARGET_META") || exit 1
     if ! fm_task_inbox_lock_acquire "$REMOTE_META_LOCK"; then
       if [ "$PENDING_REPLY_CREATED" = 1 ] && [ -n "$PENDING_REPLY_CORR" ]; then
         fm_pending_reply_discard_undelivered "$STATE" "$PENDING_REPLY_CORR" || true
       fi
       echo "error: steer not sent to remote secondmate $TARGET_REMOTE_ID: its parent task metadata could not be locked for final delivery validation" >&2
-      fm_send_exit_known_undelivered
+      exit 1
     fi
     CURRENT_REMOTE_ID=
     CURRENT_REMOTE_HOST=
@@ -1112,7 +1100,7 @@ else
         fm_pending_reply_discard_undelivered "$STATE" "$PENDING_REPLY_CORR" || true
       fi
       echo "error: steer not sent to remote secondmate $TARGET_REMOTE_ID: its parent task retired or changed route during target resolution" >&2
-      fm_send_exit_known_undelivered
+      exit 1
     fi
     export FM_REMOTE_EXPECTED_PARENT_BINDING="$TARGET_REMOTE_BINDING"
     export FM_REMOTE_EXPECTED_ROUTE_LINE="$TARGET_REMOTE_ROUTE_LINE"
@@ -1139,8 +1127,7 @@ else
         "$TARGET_REMOTE_ID" fm-remote-secondmate-control.sh send-stdin "${REMOTE_SEND_ARGS[@]}" || remote_rc=$?
     fi
     fm_lock_release "$REMOTE_META_LOCK"
-    if [ "$remote_rc" -ne 0 ] && { [ "$remote_completion_unknown" -eq 1 ] ||
-      { [ "${FM_DISCORD_AUTH+x}" = x ] && [ "$remote_rc" -ne 1 ]; }; }; then
+    if [ "$remote_rc" -ne 0 ] && [ "$remote_completion_unknown" -eq 1 ]; then
       if [ -n "$FIRE_AND_FORGET_ID" ]; then
         echo "error: fire-and-forget steer to remote secondmate $TARGET_REMOTE_ID is unconfirmed (delivery-id=$FIRE_AND_FORGET_ID); retry only with the same delivery id" >&2
         exit 3
@@ -1152,10 +1139,8 @@ else
         echo "error: steer to remote secondmate $TARGET_REMOTE_ID is unconfirmed (transport lost twice; remote completion unknown). Only the correlation-reusing resend below is idempotent and lands on the same remote inbox record:" >&2
       elif [ "$remote_rc" -eq 124 ]; then
         echo "error: steer to remote secondmate $TARGET_REMOTE_ID is unconfirmed (the remote transport did not complete within its ${FM_SEND_REMOTE_BUDGET}s budget; remote completion unknown). Only the correlation-reusing resend below is idempotent and lands on the same remote inbox record:" >&2
-      elif [ "$remote_completion_unknown" -eq 1 ]; then
-        echo "error: steer to remote secondmate $TARGET_REMOTE_ID is unconfirmed (the first transport attempt had unknown completion and the retry failed). Only the correlation-reusing resend below is idempotent and lands on the same remote inbox record:" >&2
       else
-        echo "error: steer to remote secondmate $TARGET_REMOTE_ID is unconfirmed (remote completion unknown). Only the correlation-reusing resend below is idempotent and lands on the same remote inbox record:" >&2
+        echo "error: steer to remote secondmate $TARGET_REMOTE_ID is unconfirmed (the first transport attempt had unknown completion and the retry failed). Only the correlation-reusing resend below is idempotent and lands on the same remote inbox record:" >&2
       fi
       printf '%s' "$(fm_send_resend_env)" >&2
       printf 'FM_PENDING_REPLY_EXISTING_CORR=%q %s' \
@@ -1170,7 +1155,7 @@ else
       fm_send_known_undelivered_cleanup ||
         echo "error: known-undelivered pending-reply state could not be reset for $TARGET_TASK_ID" >&2
       echo "error: steer not sent to remote secondmate $TARGET_REMOTE_ID (the remote steering-inbox record could not be written; the remote leg's stderr above has the reason)" >&2
-      fm_send_exit_known_undelivered
+      exit 1
     fi
     # The remote record is durable delivery, exactly as a local enqueue is.
     if [ -n "${DISCORD_ROUTE_INFO:-}" ]; then
@@ -1204,11 +1189,11 @@ else
         fm_pending_reply_discard_undelivered "$STATE" "$PENDING_REPLY_CORR" || true
       fi
       echo "error: steer not sent to $INBOX_TASK_ID: its inbox delivery lock could not be acquired" >&2
-      fm_send_exit_known_undelivered
+      exit 1
     fi
     INBOX_META_LOCK=$(fm_meta_lock_path "$TARGET_META") || {
       fm_lock_release "$INBOX_DELIVERY_LOCK"
-      fm_send_exit_known_undelivered
+      exit 1
     }
     if ! fm_task_inbox_lock_acquire "$INBOX_META_LOCK"; then
       fm_lock_release "$INBOX_DELIVERY_LOCK"
@@ -1216,7 +1201,7 @@ else
         fm_pending_reply_discard_undelivered "$STATE" "$PENDING_REPLY_CORR" || true
       fi
       echo "error: steer not sent to $INBOX_TASK_ID: its task metadata could not be locked for final delivery validation" >&2
-      fm_send_exit_known_undelivered
+      exit 1
     fi
     CURRENT_INBOX_TARGET=
     CURRENT_INBOX_BACKEND=
@@ -1237,7 +1222,7 @@ else
         fm_pending_reply_discard_undelivered "$STATE" "$PENDING_REPLY_CORR" || true
       fi
       echo "error: steer not sent to $INBOX_TASK_ID: the task retired or changed endpoint during target resolution" >&2
-      fm_send_exit_known_undelivered
+      exit 1
     fi
     if [ "${FM_SEND_IDEMPOTENT:-0}" = 1 ]; then
       INBOX_RECORD=$(fm_task_inbox_write_idempotent "$STATE" "$INBOX_TASK_ID" "$MESSAGE" \
@@ -1253,7 +1238,6 @@ else
         fm_pending_reply_discard_undelivered "$STATE" "$PENDING_REPLY_CORR" || true
       fi
       echo "error: steer not sent to $INBOX_TASK_ID: its inbox record could not be written under $STATE/$INBOX_TASK_ID.inbox" >&2
-      if [ "$inbox_write_rc" -eq 1 ]; then fm_send_exit_known_undelivered; fi
       exit 1
     fi
     fm_lock_release "$INBOX_META_LOCK"

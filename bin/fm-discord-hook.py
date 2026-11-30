@@ -295,6 +295,14 @@ def meta_value(path, key):
     return values[0] if values else ''
 
 
+class EndpointFenceRefusal(HookCheck):
+    pass
+
+
+def fence_refusal_marker(permit):
+    return 'discord-endpoint-fence-refused:' + hashlib.sha256(permit.encode()).hexdigest()
+
+
 def remote_generation(binding):
     return 'remote-' + hashlib.sha256(binding.encode('ascii')).hexdigest()
 
@@ -304,7 +312,7 @@ def remote_parent_binding(path):
     result = subprocess.run(['/bin/bash', '-c', '. "$1"; secondmate_registry_parent_binding "$2"',
                              '_', str(registry), str(path)], text=True, capture_output=True, timeout=5)
     if result.returncode != 0 or not result.stdout:
-        raise HookCheck('Enabled mapped remote endpoint requires a recorded parent binding')
+        raise EndpointFenceRefusal('Enabled mapped remote endpoint requires a recorded parent binding')
     return result.stdout
 
 
@@ -465,24 +473,25 @@ def guard(args):
     if remote:
         endpoint_identity = remote_parent_binding(metadata)
         expected = os.environ.get('FM_REMOTE_EXPECTED_PARENT_BINDING', '')
-        if expected and expected != endpoint_identity:
-            raise HookCheck('Sampled remote binding changed; refusing delivery')
+        if os.environ.get('FM_SEND_EXPECTED_SPAWN_GEN') or expected and expected != endpoint_identity:
+            raise EndpointFenceRefusal('Sampled remote binding changed; refusing delivery')
         generation = remote_generation(endpoint_identity)
     else:
         if os.environ.get('FM_REMOTE_EXPECTED_PARENT_BINDING'):
-            raise HookCheck('Sampled remote binding changed; refusing delivery')
+            raise EndpointFenceRefusal('Sampled remote binding changed; refusing delivery')
+        expected = os.environ.get('FM_SEND_EXPECTED_SPAWN_GEN', '')
         generation = meta_value(metadata, 'spawn_gen')
+        if expected and expected != generation:
+            raise EndpointFenceRefusal('Existing caller generation fence conflicts with the typed permit')
         if not generation:
             raise HookCheck('Enabled mapped endpoint requires a recorded lifecycle generation')
-        expected = os.environ.get('FM_SEND_EXPECTED_SPAWN_GEN', '')
-        if expected and expected != generation:
-            raise HookCheck('Existing caller generation fence conflicts with the typed permit')
         if '|' in generation or len(generation) > 96:
             raise HookCheck('Malformed endpoint generation')
-        endpoint_identity = generation
     permit = os.environ.get('FM_DISCORD_AUTH', '')
     if not local_send and (len(permit) != 32 or any(c not in '0123456789abcdef' for c in permit)):
         raise HookCheck('Mapped routing requires a typed parent-issued lane permit')
+    if remote and not expected:
+        raise HookCheck('Mapped remote delivery requires a sampled parent binding')
     text = sys.stdin.buffer.read(24577)
     if len(text) > 24576:
         raise HookCheck('Mapped route payload exceeds bounded authority envelope')
@@ -514,7 +523,7 @@ def guard(args):
         routing_type(journal).consume(permit, project=declared, target=target,
                                      text=text.decode('utf-8'), endpoint_generation=generation,
                                      mapped=declared == project)
-        print(correlation + '|' + endpoint_identity, end='')
+        print(correlation + '|' + ('' if remote else generation), end='')
     finally:
         journal.close()
 
@@ -527,6 +536,9 @@ if __name__ == '__main__':
         guard(sys.argv[1:])
     except HookCheck as error:
         print('error: ' + str(error), file=sys.stderr)
+        permit = os.environ.get('FM_DISCORD_AUTH', '')
+        if isinstance(error, EndpointFenceRefusal) and re.fullmatch('[0-9a-f]{32}', permit):
+            print(fence_refusal_marker(permit), file=sys.stderr)
         sys.exit(1)
     except (ValueError, KeyError, TypeError, ImportError, OSError, RuntimeError, sqlite3.Error, subprocess.SubprocessError) as error:
         # Fixed categories only: never echo message, private paths or tokens.

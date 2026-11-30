@@ -8,8 +8,8 @@ Only the trusted parent invokes this after reviewing the captured request and
 its exact scope. The default is read-only; use --coding only for separately
 approved coding work that the mate will manage in its own home. This does not
 approve coding, continuation, maintenance or public follow-up by itself.
-If the owner is not registered or delivery proves no enqueue, publish a fixed
-no-work answer to the captured origin instead of launching elsewhere.
+If the owner is not registered or the Discord hook refuses its endpoint fence,
+publish a fixed no-work answer to the captured origin instead of launching elsewhere.
 The private release owns lane admission, readiness and scope checks. The real
 pending-reply owner creates the correlation; the command derives the remaining
 binding and mints a one-use, payload-bound permit before invoking fm-send once.
@@ -66,19 +66,14 @@ def configuration(home):
 
 
 def owner_identity(source, home, environment, target):
-    meta_value = HOOK['meta_value']
     metadata = home / 'state' / (target + '.meta')
-    if (not metadata.is_file() or metadata.is_symlink() or metadata.stat().st_size > 65536
-            or meta_value(metadata, 'kind') != 'secondmate'):
-        return None
-    remote = bool(meta_value(metadata, 'remote_host'))
-    generation = '' if remote else meta_value(metadata, 'spawn_gen')
-    if not remote and not re.fullmatch('[A-Za-z0-9._-]{1,96}', generation):
-        return None
     # The registry owns placement; metadata alone can outlive a stopped mate.
     result = subprocess.run(['/bin/bash', '-c', '''
         . "$1/fm-secondmate-registry-lib.sh"
-        secondmate_registry_line_for_id "$FM_HOME/data/secondmates.md" "$2" || exit 1
+        secondmate_registry_line_for_id "$FM_HOME/data/secondmates.md" "$2" || exit 2
+        [ -f "$3" ] && [ ! -L "$3" ] || exit 1
+        [ "$(wc -c < "$3")" -le 65536 ] || exit 1
+        [ "$(secondmate_registry_meta_field "$3" kind)" = secondmate ] || exit 1
         case "$SECONDMATE_REGISTRY_HOME" in /*) ;; *) exit 1 ;; esac
         if [ "$SECONDMATE_REGISTRY_REMOTE" = 1 ]; then
             secondmate_registry_parent_matches "$3" "$2" "$SECONDMATE_REGISTRY_HOST" \\
@@ -87,22 +82,24 @@ def owner_identity(source, home, environment, target):
             printf 'remote:%s' "$binding"
             exit 0
         fi
-        [ -z "$(secondmate_registry_meta_field "$3" remote_host)" ] || exit 1
+        ! grep -q '^remote_host=.' "$3" || exit 1
         registered_home=$(secondmate_registry_path_key "$SECONDMATE_REGISTRY_HOME") || exit 1
         metadata_home=$(secondmate_registry_meta_field "$3" home) || exit 1
         metadata_home=$(secondmate_registry_path_key "$metadata_home") || exit 1
         [ "$registered_home" != "$FM_HOME" ] && [ "$registered_home" = "$metadata_home" ] || exit 1
-        printf 'local'
+        generation=$(secondmate_registry_meta_field "$3" spawn_gen) || exit 1
+        printf 'local:%s' "$generation"
     ''', '_', str(source / 'bin'), target, str(metadata)], env=environment, cwd=home,
                             capture_output=True, text=True, timeout=20)
-    if result.returncode != 0:
+    if result.returncode == 2:
         return None
-    if remote and result.stdout.startswith('remote:'):
-        binding = result.stdout.removeprefix('remote:')
-        return HOOK['remote_generation'](binding), {'FM_REMOTE_EXPECTED_PARENT_BINDING': binding}
-    if not remote and result.stdout == 'local':
-        return generation, {'FM_SEND_EXPECTED_SPAWN_GEN': generation}
-    return None
+    require(result.returncode == 0, 'registered owner identity could not be verified; reconcile privately')
+    placement, _, identity = result.stdout.partition(':')
+    if placement == 'remote':
+        return HOOK['remote_generation'](identity), {'FM_REMOTE_EXPECTED_PARENT_BINDING': identity}
+    require(placement == 'local' and re.fullmatch('[A-Za-z0-9._-]{1,96}', identity),
+            'registered owner generation could not be verified; reconcile privately')
+    return identity, {'FM_SEND_EXPECTED_SPAWN_GEN': identity}
 
 
 def publish_unavailable(config, parent, request, ident, revision, home, environment, *, binding=None):
@@ -157,8 +154,6 @@ def dispatch(args):
     routes = [route for route in config['routes'] if route['target'] == target]
     require(len(routes) == 1, 'exact mapped route required')
     project = routes[0]['project']
-    require(sum(route['project'] == project for route in config['routes']) == 1,
-            'exactly one owning second mate required for the mapped project')
     environment = {'PATH': '/usr/bin:/bin:/usr/sbin:/sbin:/opt/homebrew/bin',
                    'HOME': str(home), 'FM_HOME': str(home), 'FM_ROOT_OVERRIDE': str(source),
                    'FM_STATE_OVERRIDE': str(home / 'state'), 'FM_DATA_OVERRIDE': str(home / 'data'),
@@ -217,7 +212,8 @@ def dispatch(args):
         result = subprocess.run(['/bin/bash', str(source / 'bin/fm-send.sh'), target, words],
                                 env=send_environment, cwd=home, capture_output=True, timeout=60)
         receipt = journal.state('route-permit', permit)[1]
-        if result.returncode == 76 and receipt.get('phase') != 'confirmed':
+        if (result.returncode != 0 and receipt.get('phase') == 'issued'
+                and HOOK['fence_refusal_marker'](permit).encode('ascii') in result.stderr.splitlines()):
             revision, _ = journal.state('request', ident)
             publish_unavailable(config, parent, request, ident, revision, home, environment, binding=binding)
         require(result.returncode == 0, 'owning send did not confirm delivery; reconcile before retry')
