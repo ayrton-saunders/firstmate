@@ -188,7 +188,7 @@ The shared no-mistakes gate lifecycle boundary is summarized in [architecture.md
 | `fm-public-followup-emit.sh` | Validate and report one typed terminal work result into its owning home, or stage it when that home is remote |
 | `fm-public-followup-collect.sh` | Read and retire the typed terminal results a remote work home staged for the home that owes the public reply |
 | `fm-discord-hook.py`     | Optional private Discord parent lane guard ([configuration](configuration.md#private-discord-parent-integration)) |
-| `fm-discord-dispatch.py` | Assign one captured owner question to a mapped second mate ([configuration](configuration.md#private-discord-parent-integration)) |
+| `fm-discord-dispatch.py` | Hand a captured Discord request to the second mate that owns its project ([configuration](configuration.md#private-discord-parent-integration)) |
 | `fm-discord-reply.py` | Parent-approved one-line final from an authoritative correlated return ([configuration](configuration.md#private-discord-parent-integration)) |
 | `fm-discord-acknowledge.py` | Optional contextual acknowledgement, gated by off-by-default `config/discord-acknowledgement.json` ([configuration](configuration.md#private-discord-parent-integration)) |
 | `fm-inbox.sh`            | The captain's out-of-band capture surface: queue a note (optionally idempotent by request id), announce or repair its wake, record a durable primary reply, wait boundedly for completion, and emit receipts and primary-readiness JSON ([trusted caller flow](voice-relay.md#outside-callers-submit-and-wait-for-completion), [restricted Jarvis adapter](voice-relay.md#restricted-jarvis-channel)) |

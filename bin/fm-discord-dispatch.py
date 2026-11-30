@@ -1,17 +1,24 @@
 #!/usr/bin/env python3
-"""Assign a captured Discord question to a mapped second mate and send exact words.
+"""Route a captured Discord request to its owning second mate and send exact words.
 
-Usage: FM_HOME=/absolute/parent-home python3 -I bin/fm-discord-dispatch.py REQUEST ROUTE 'Question'
+Usage: FM_HOME=/absolute/parent-home python3 -I bin/fm-discord-dispatch.py [--coding] REQUEST ROUTE 'Approved request'
 
 Trusted local domain binding follows fm-discord-hook.py --help, never message input.
 Only the trusted parent invokes this after reviewing the captured request and
-its exact scope. This surface reserves read-only question/decision work, not
-coding approval, continuation, maintenance or public follow-up authority.
-The route must be an existing mapped second mate with a recorded generation.
+its exact scope. The default is read-only; use --coding only for separately
+approved coding work that the mate will manage in its own home. This does not
+approve coding, continuation, maintenance or public follow-up by itself.
+Dispatch attempts a fixed no-work final for the captured origin only if the
+validated parent registry has no entry for the owner or the Discord hook
+refuses the local generation or remote parent binding before consuming the
+permit. In the hook-refusal case it retires the undelivered correlation before
+publication. Even successful no-work publication returns nonzero; publication to
+local egress is not Discord delivery. Unverifiable registration or identity and
+all other send failures stay private for reconciliation.
 The private release owns lane admission, readiness and scope checks. The real
 pending-reply owner creates the correlation; the command derives the remaining
 binding and mints a one-use, payload-bound permit before invoking fm-send once.
-No readiness renewal, launch, credential read or direct network call is made.
+No availability probe, readiness renewal or launch is done here.
 Successful dispatch is silent and requires the owning send's confirmed receipt.
 Every repeat refuses: after any error reconcile the existing intent, permit and
 correlation privately, never rerun blindly or mint replacement authority.
@@ -60,10 +67,82 @@ def configuration(home):
         os.execv(str(interpreter), [str(interpreter), '-I', str(Path(__file__).resolve()), *sys.argv[1:]])
     config = HOOK['load'](home)
     require(config is not None and 'mapping' in config, 'pinned parent mapping required')
-    return config, HOOK['meta_value']
+    return config
+
+
+def owner_identity(source, home, environment, target):
+    metadata = home / 'state' / (target + '.meta')
+    # The registry owns placement; metadata alone can outlive a stopped mate.
+    result = subprocess.run(['/bin/bash', '-c', '''
+        . "$1/fm-secondmate-registry-lib.sh" || exit 1
+        if ! secondmate_registry_validate_bindings "$FM_HOME/data/secondmates.md" secondmate_registry_path_key "$2"; then
+            [ "$SECONDMATE_REGISTRY_ERROR" != "no registry binding for secondmate $2" ] || exit 2
+            exit 1
+        fi
+        [ -f "$3" ] && [ ! -L "$3" ] || exit 1
+        snapshot=$(mktemp "$TMPDIR/fm-discord-owner.XXXXXX") || exit 1
+        trap 'rm -f -- "$snapshot"' EXIT
+        head -c 65537 "$3" > "$snapshot" || exit 1
+        [ "$(wc -c < "$snapshot")" -le 65536 ] || exit 1
+        [ "$(secondmate_registry_meta_field "$snapshot" kind)" = secondmate ] || exit 1
+        if [ "$SECONDMATE_REGISTRY_MATCH_REMOTE" = 1 ]; then
+            secondmate_registry_parent_matches "$snapshot" "$2" "$SECONDMATE_REGISTRY_MATCH_HOST" \\
+                "$SECONDMATE_REGISTRY_MATCH_ROOT" "$SECONDMATE_REGISTRY_MATCH_HOME" "$SECONDMATE_REGISTRY_MATCH_SESSION" || exit 1
+            binding=$(secondmate_registry_parent_binding "$snapshot") || exit 1
+            printf 'remote:%s' "$binding"
+            exit 0
+        fi
+        ! grep -q '^remote_host=.' "$snapshot" || exit 1
+        if ! metadata_home=$(secondmate_registry_meta_field "$snapshot" home); then
+            ! grep -q '^home=' "$snapshot" || exit 1
+            metadata_home=$(secondmate_registry_meta_field "$snapshot" worktree) || exit 1
+        fi
+        metadata_home=$(secondmate_registry_path_key "$metadata_home") || exit 1
+        [ "$metadata_home" != "$FM_HOME" ] && [ "local:$metadata_home" = "$SECONDMATE_REGISTRY_MATCH_HOME_KEY" ] || exit 1
+        generation=$(secondmate_registry_meta_field "$snapshot" spawn_gen) || generation=
+        printf 'local:%s' "$generation"
+    ''', '_', str(source / 'bin'), target, str(metadata)], env=environment, cwd=home,
+                            capture_output=True, text=True, timeout=20)
+    if result.returncode == 2:
+        return None
+    require(result.returncode == 0, 'owner registration or identity could not be verified; reconcile privately')
+    placement, _, identity = result.stdout.partition(':')
+    if placement == 'remote':
+        return HOOK['remote_generation'](identity), {'FM_REMOTE_EXPECTED_PARENT_BINDING': identity}
+    require(placement == 'local' and re.fullmatch('[A-Za-z0-9._-]{1,96}', identity),
+            'registered owner generation could not be verified; reconcile privately')
+    return identity, {'FM_SEND_EXPECTED_SPAWN_GEN': identity}
+
+
+def publish_unavailable(config, parent, request, ident, revision, home, environment, *, binding=None):
+    integration_type = importlib.import_module('personal_discord.integration').Integration
+    digest = importlib.import_module('personal_discord.journal').digest
+    require('ingress' in config and 'egress' in config, 'parent publication mapping required for unavailable owner')
+    egress = type(parent.j)(config['egress'])
+    try:
+        integration = integration_type(parent, config['ingress'], egress,
+                                       source=config['source'], home=home, environment=environment)
+        words = 'I could not reach the team for this project, so no work was started.'
+        if binding is None:
+            result = integration.approve_request_only(
+                ident, request_digest=digest(request), origin=request['origin'], scope_digest=request['scope_digest'],
+                revision=revision, safe_text=words, approved=True)
+        else:
+            generation, correlation = binding['generation'], binding['correlation']
+            event_id = 'final.' + digest({'request': ident, 'generation': generation, 'correlation': correlation})
+            result = integration.approve_update(ident, event_id=event_id, generation=generation,
+                                                correlation=correlation, revision=revision,
+                                                safe_text=words, kind='final', terminal=True, approved=True)
+        require(result.get('published') is True, 'unavailable-owner reply not yet published; reconcile before retry')
+    finally:
+        egress.close()
+    raise Refusal('owning second mate unavailable; no-work answer published to Discord egress')
 
 
 def dispatch(args):
+    kind = 'read-only'
+    if args[:1] == ['--coding']:
+        kind, args = 'coding', args[1:]
     require(len(args) == 3, 'supply only the request, mapped route and exact words')
     ident, target, words = args
     require(all(re.fullmatch('[A-Za-z0-9._-]{1,96}', value) and not value.startswith('-')
@@ -83,16 +162,10 @@ def dispatch(args):
                             str(source / 'bin/fm-gate-refuse-lib.sh')],
                            capture_output=True, timeout=10)
     require(guard.returncode == 0, 'parent lifecycle authority required')
-    config, meta_value = configuration(home)
+    config = configuration(home)
     routes = [route for route in config['routes'] if route['target'] == target]
     require(len(routes) == 1, 'exact mapped route required')
     project = routes[0]['project']
-    metadata = home / 'state' / (target + '.meta')
-    require(metadata.is_file() and not metadata.is_symlink() and metadata.stat().st_size <= 65536,
-            'existing regular mapped endpoint required')
-    require(meta_value(metadata, 'kind') == 'secondmate', 'mapped second mate required for a correlated return')
-    endpoint_generation = meta_value(metadata, 'spawn_gen')
-    require(re.fullmatch('[A-Za-z0-9._-]{1,96}', endpoint_generation), 'recorded endpoint generation required')
     environment = {'PATH': '/usr/bin:/bin:/usr/sbin:/sbin:/opt/homebrew/bin',
                    'HOME': str(home), 'FM_HOME': str(home), 'FM_ROOT_OVERRIDE': str(source),
                    'FM_STATE_OVERRIDE': str(home / 'state'), 'FM_DATA_OVERRIDE': str(home / 'data'),
@@ -116,7 +189,7 @@ def dispatch(args):
         parent = parent_type(journal, config['mapping'])
         request = HOOK['checked_record'](journal, 'request', ident)
         HOOK['checked_origin'](config, request)
-        _, state = journal.state('request', ident)
+        revision, state = journal.state('request', ident)
         require(request['origin']['project_key'] == project, 'request belongs to another mapped project')
         require(not journal.db.execute('SELECT 1 FROM intents WHERE request=?', (ident,)).fetchone(),
                 'existing dispatch intent requires reconciliation')
@@ -125,26 +198,42 @@ def dispatch(args):
                 'captured request must have its queued lane before admission')
         require(timestamp(parent.readiness()['expires']) > journal.clock(), 'parent readiness expired')
         require(not request.get('assets_required'), 'visual work requires its existing supported input procedure')
+        owner = owner_identity(source, home, environment, target)
+        if owner is None:
+            publish_unavailable(config, parent, request, ident, revision, home, environment)
+        endpoint_generation, send_fence = owner
         # This is the lifecycle owner's API, not a fabricated custody file.
+        pending_lib = str(source / 'bin/fm-pending-reply-lib.sh')
+        pending_state = str(home / 'state')
         result = subprocess.run(['/bin/bash', '-c', '. "$1"; fm_pending_reply_create "$2" "$3" "$4" "$5"',
-                                 '_', str(source / 'bin/fm-pending-reply-lib.sh'), str(home),
-                                 str(home / 'state'), target, words], env=environment, cwd=home,
+                                 '_', pending_lib, str(home), pending_state, target, words], env=environment, cwd=home,
                                 capture_output=True, text=True, timeout=15)
         correlation = result.stdout
         require(result.returncode == 0 and re.fullmatch('[0-9a-f]{16}', correlation),
                 'owning correlation creation failed; reconcile before retry')
         binding = {'generation': secrets.token_hex(16), 'work_id': target, 'correlation': correlation,
-                   'scope_digest': state.get('current_scope_digest', request['scope_digest']), 'kind': 'read-only'}
+                   'scope_digest': state.get('current_scope_digest', request['scope_digest']), 'kind': kind}
         intent = parent.prepare_dispatch(ident, binding=binding)
         permit = routing_type(journal).issue(project=project, target=target, operation='new', text=words,
                                              request=ident, generation=binding['generation'],
                                              endpoint_generation=endpoint_generation)
-        environment.update(FM_DISCORD_AUTH=permit, FM_SEND_EXPECTED_SPAWN_GEN=endpoint_generation,
-                           FM_PENDING_REPLY_EXISTING_CORR=correlation)
+        send_environment = dict(environment, **send_fence, FM_DISCORD_AUTH=permit,
+                                FM_PENDING_REPLY_EXISTING_CORR=correlation)
+        for key in ('HOME', 'SSH_AUTH_SOCK', 'REX_BIN_DIR'):
+            if key in os.environ:
+                send_environment[key] = os.environ[key]
         result = subprocess.run(['/bin/bash', str(source / 'bin/fm-send.sh'), target, words],
-                                env=environment, cwd=home, capture_output=True, timeout=60)
-        require(result.returncode == 0, 'owning send did not confirm delivery; reconcile before retry')
+                                env=send_environment, cwd=home, capture_output=True, timeout=60)
         receipt = journal.state('route-permit', permit)[1]
+        if (result.returncode != 0 and receipt.get('phase') == 'issued'
+                and HOOK['fence_refusal_marker'](permit).encode('ascii') in result.stderr.splitlines()):
+            discarded = subprocess.run(['/bin/bash', '-c', '. "$1" && fm_pending_reply_discard_undelivered "$2" "$3"',
+                                        '_', pending_lib, pending_state, correlation], env=environment, cwd=home,
+                                       capture_output=True, timeout=15)
+            require(discarded.returncode == 0, 'owning correlation retirement failed; reconcile before retry')
+            revision, _ = journal.state('request', ident)
+            publish_unavailable(config, parent, request, ident, revision, home, environment, binding=binding)
+        require(result.returncode == 0, 'owning send did not confirm delivery; reconcile before retry')
         require(receipt.get('phase') == 'confirmed' and receipt.get('evidence'),
                 'owning delivery receipt absent; reconcile before retry')
         parent.reconcile_intent(intent, phase='confirmed',
