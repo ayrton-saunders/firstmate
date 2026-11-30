@@ -6,7 +6,7 @@ Usage: fm-discord-hook.py send <raw-target> <resolved-target> <meta-or-empty> <b
        fm-discord-hook.py ready
        fm-discord-hook.py outcome <note-id>
        fm-discord-hook.py confirm-send local|remote <receipt>
-The spawn operation refuses mapped projects.
+The spawn operation refuses project roots mapped by the selected configuration.
 Exact pre-marker message (send) arrives on stdin.
 FM_HOME selects the invoking parent home, as in the owning lifecycle script.
 With FM_DISCORD_DOMAIN unset, absent config/discord-integration.json preserves
@@ -27,7 +27,7 @@ Deployment prerequisites: docs/discord-owner-reply-install.md#trusted-local-doma
 This hook neither provisions credentials nor grants model-context isolation.
 Bound lifecycle calls refuse global/sibling mapped targets (including backend
 aliases) and foreign-only project roots before local or permit authorization.
-Shared projects still require the bound domain's own permit.
+A shared project root does not let a bound domain use another domain's route.
 The runner-only capabilities and peer_capabilities fields are accepted and ignored
 in bound documents, like legacy hashes; they grant no lifecycle authority.
 Inbox notes captured under a trusted binding retain it in their header; replies
@@ -40,7 +40,7 @@ An enabled config binds schema=2, canonical home, private package root,
 parent journal, routes [{target,project}], projects {canonical key:absolute root}.
 For a captured request, routes[].target names the owning secondmate registry ID;
 routes[].project binds that owner to the captured origin's project key.
-A typed Discord permit never permits a primary-home spawn.
+fm-spawn.sh refuses FM_DISCORD_AUTH; see fm-discord-dispatch.py for new work.
 package_root is absolute and may be a symlink such as <code>/current, which the
 private self-updater switches between releases; every hop must stay inside the
 enrolled code tree (its canonical parent) and end at a canonical release
@@ -51,8 +51,9 @@ FM_DISCORD_AUTH names a parent-issued one-use permit, never a transport claim.
 Its presence selects Discord-lane authority even when empty or malformed.
 Only send to a local mapped task with FM_DISCORD_AUTH absent may use ordinary
 supervisory inbox text without opening the journal or consuming a permit.
-Configuration, endpoint identity, generation fences, payload bounds and native
-invocation restrictions still apply; remote mapped sends require permits.
+Configuration, endpoint identity, generation fences and payload bounds still
+apply. Direct terminal aliases and parser-native invocations cannot bypass the
+mapped inbox route. Remote mapped sends require permits.
 Permit-free sends emit no route information and need no confirm-send call;
 confirm-send without FM_DISCORD_AUTH is refused before journal access.
 No success is returned after consuming a permit until its transaction commits.

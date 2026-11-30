@@ -2704,11 +2704,7 @@ Leave the integration configuration absent for ordinary operation.
 The hook's [header and help](../bin/fm-discord-hook.py) own the exact configuration, enrolled release requirements, permit interface, and invocation mechanics; this is not a standalone bot setup path.
 The [owner install-and-test sheet](discord-owner-reply-install.md) coordinates both machines, owner approvals and the one-message round-trip proof.
 
-For domain-bound coordination limits, see the [hook's configuration contract](../bin/fm-discord-hook.py).
-Discord-lane sends and remote mapped sends still require parent-issued permits rather than treating transport input as authorization.
-A Discord permit cannot authorize a spawn in the parent home.
-Mapped endpoint aliases cannot bypass the guard through direct terminal text, and mapped work cannot use parser-native invocations.
-Within the selected routing boundary, unmapped sends without Discord authority and ordinary local supervisory sends (including to mapped workers) retain their ordinary routing behavior after configuration validation and endpoint identity checks, without loading the configured Discord interpreter or package or consuming Discord permits.
+Ordinary local coordination with a mapped second mate remains available without a Discord permit; see the [hook's configuration contract](../bin/fm-discord-hook.py) for routing and authorization limits.
 See the [hook's configuration contract](../bin/fm-discord-hook.py) for source status fields and the [owner cutover protections](discord-owner-reply-install.md#3-owner-action-preserve-the-domain-protections) for retained domain checks.
 A proven absent unrelated mapped endpoint does not block routing; an indeterminate identity lookup refuses delivery rather than risking a mapped terminal bypass.
 Once a permit is consumed, reconcile lifecycle state before retrying; a failed command is not authority to reuse it.

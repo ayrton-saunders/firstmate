@@ -8,8 +8,13 @@ Only the trusted parent invokes this after reviewing the captured request and
 its exact scope. The default is read-only; use --coding only for separately
 approved coding work that the mate will manage in its own home. This does not
 approve coding, continuation, maintenance or public follow-up by itself.
-If the owner is not registered or the Discord hook refuses its endpoint fence,
-publish a fixed no-work answer to the captured origin instead of launching elsewhere.
+Dispatch attempts a fixed no-work final for the captured origin only if the
+validated parent registry has no entry for the owner or the Discord hook
+refuses the local generation or remote parent binding before consuming the
+permit. In the hook-refusal case it retires the undelivered correlation before
+publication. Even successful no-work publication returns nonzero; publication to
+local egress is not Discord delivery. Unverifiable registration or identity and
+all other send failures stay private for reconciliation.
 The private release owns lane admission, readiness and scope checks. The real
 pending-reply owner creates the correlation; the command derives the remaining
 binding and mints a one-use, payload-bound permit before invoking fm-send once.
