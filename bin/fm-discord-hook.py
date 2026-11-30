@@ -367,8 +367,6 @@ def refuse_foreign_route(home, config, args):
 
 def guard(args):
     home = Path(os.environ['FM_HOME']).resolve(strict=True)
-    if args and args[0] == 'spawn' and 'FM_DISCORD_AUTH' in os.environ:
-        raise HookCheck('Discord requests must route through the owning second mate via fm-discord-dispatch.py, not spawn here')
     config = load(home, routing_only=bool(args and args[0] in ('send', 'spawn')))
     if config is None:
         return

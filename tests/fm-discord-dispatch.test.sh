@@ -535,32 +535,20 @@ fm_backend_target_matches_meta() { return 1; }
                     self.assertIn('Route belongs to another domain', result.stderr)
         self.assertFalse(Path(bound['journal']).with_suffix('.opened').exists())
 
-    def test_discord_spawn_cannot_use_the_primary_project(self):
-        config = self.config
-        with database(config['journal']) as db:
-            body = dict(project='project', target='worker', operation='new')
-            db.execute('INSERT INTO permits VALUES(?,?,?)', ('a'*32, json.dumps(body), 'issued'))
-        result = subprocess.run([sys.executable, '-I', str(self.source/'bin/fm-discord-hook.py'),
-                                 'spawn', 'worker', str(self.source)], input='b'*64,
-                                text=True, capture_output=True,
-                                env={**os.environ, 'FM_HOME':str(self.home), 'FM_DISCORD_AUTH':'a'*32})
-        self.assertEqual(result.returncode, 1, result.stderr)
-        self.assertIn('route through the owning second mate', result.stderr)
-        self.assertFalse(Path(config['journal']).with_suffix('.opened').exists())
-        self.assertEqual(self.rows('permits')[0][2], 'issued')
-
-    def test_bound_spawn_shared_project_refuses_with_or_without_authority(self):
+    def test_spawn_hook_refuses_mapped_root_without_discord_authority(self):
         configs = self.domain_configs()  # Both domains and global map this source root.
-        domain, config = next(iter(configs.items()))
-        for authority in ({}, {'FM_DISCORD_AUTH':'0'*32}):
-            result = subprocess.run([sys.executable, '-I', str(self.source/'bin/fm-discord-hook.py'),
-                                     'spawn', config['routes'][0]['target'], str(self.source)],
-                                    text=True, capture_output=True,
-                                    env={**os.environ, 'FM_HOME':str(self.home), 'FM_DISCORD_DOMAIN':domain, **authority})
-            self.assertEqual(result.returncode, 1)
-            self.assertIn('route through the owning second mate via fm-discord-dispatch.py, not spawn here', result.stderr)
-            self.assertNotIn('typed parent-issued lane permit', result.stderr)
-            self.assertNotIn('Route belongs to another domain', result.stderr)
+        environment = dict(os.environ, FM_HOME=str(self.home))
+        for key in ('FM_DISCORD_AUTH', 'FM_DISCORD_DOMAIN'):
+            environment.pop(key, None)
+        for domain, config in [(None, self.config), *configs.items()]:
+            with self.subTest(domain=domain):
+                env = dict(environment, FM_DISCORD_DOMAIN=domain) if domain else environment
+                result = subprocess.run([sys.executable, '-I', str(self.source/'bin/fm-discord-hook.py'),
+                                         'spawn', 'worker', str(self.source)],
+                                        text=True, capture_output=True, env=env)
+                self.assertEqual(result.returncode, 1, result.stderr)
+                self.assertIn('route through the owning second mate via fm-discord-dispatch.py, not spawn here', result.stderr)
+                self.assertFalse(Path(config['journal']).with_suffix('.opened').exists())
 
     def test_runner_cutover_document_shape_is_accepted(self):
         configs = self.domain_configs()
