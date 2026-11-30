@@ -171,6 +171,15 @@ class Integration:
         assert not self.j.db.execute('SELECT * FROM intents').fetchone()
         self.out.write_text(json.dumps({'origin':origin,'text':safe_text}))
         return {'published':True}
+    def approve_update(self,ident,*,event_id,generation,correlation,revision,safe_text,kind,terminal,approved):
+        binding=self.j.work_binding(ident)
+        current_revision,_=self.j.state('request',ident)
+        assert (generation,correlation)==(binding['generation'],binding['correlation'])
+        assert event_id=='final.'+digest(dict(request=ident,generation=generation,correlation=correlation))
+        assert (revision,kind,terminal,approved)==(current_revision,'final',True,True)
+        assert self.j.db.execute('SELECT phase FROM lanes WHERE request=?',(ident,)).fetchone()[0]=='active'
+        self.out.write_text(json.dumps({'origin':self.j.record('request',ident)['origin'],'text':safe_text}))
+        return {'published':True}
     @staticmethod
     def identify_source(source):
         files={name:hashlib.sha256((source/name).read_bytes()).hexdigest() for name in
@@ -203,7 +212,6 @@ set -eu
 exec python3.14 -I - "$@" <<'OWNER'
 import json, os, pathlib, sqlite3, sys
 home=pathlib.Path(os.environ['FM_HOME'])
-assert os.environ['HOME']==str(home)
 for key,child in [('FM_STATE_OVERRIDE','state'),('FM_DATA_OVERRIDE','data'),('FM_CONFIG_OVERRIDE','config'),('FM_PROJECTS_OVERRIDE','projects')]:
     assert os.environ[key]==str(home/child)
 path=home/'config/discord'/os.environ['FM_DISCORD_DOMAIN']/'integration.json' if 'FM_DISCORD_DOMAIN' in os.environ else home/'config/discord-integration.json'
@@ -257,13 +265,6 @@ class Dispatch(unittest.TestCase):
         (self.source/'bin/fm-pending-reply-lib.sh').write_text(CORRELATION.replace('python3.14', shlex.quote(sys.executable)))
         (self.source/'bin/fm-backend.sh').write_text('''
 fm_backend_target_matches_meta() { return 1; }
-fm_backend_target_of_meta() { secondmate_registry_meta_field "$1" home; }
-fm_backend_of_meta() { printf 'tmux'; }
-fm_backend_agent_state() {
-    if [ -e "$2/stopped" ]; then printf 'dead'
-    elif [ -e "$2/unverified" ]; then printf 'unverified'
-    else printf 'alive'; fi
-}
 ''')
         self.home=self.world/'home'
         (self.home/'config').mkdir(parents=True)
@@ -631,86 +632,119 @@ fm_backend_agent_state() {
         self.assertFalse((self.home/'spawn-called').exists())
         self.assertFalse((self.world/'egress.published').exists())
 
-    def test_unverified_live_owner_is_sent_the_request(self):
-        (self.mate/'unverified').touch()
-        self.invoke(words='Which option is available?')
+    def test_local_owner_registered_through_path_alias_receives_request(self):
+        alias=self.world/'mate-alias'
+        alias.symlink_to(self.mate, target_is_directory=True)
+        registry=self.home/'data/secondmates.md'
+        registry.write_text(registry.read_text().replace(str(self.mate),str(alias)))
+        words='Question for the local owner.'
+        self.invoke(words=words)
         self.assertEqual((self.home/'state/send-target').read_text(),'domain')
+        self.assertEqual((self.home/'state/delivered-words').read_text(),words)
         self.assertEqual(self.rows('intents')[0][1],'confirmed')
         self.assertFalse((self.world/'egress.published').exists())
-
-    def test_offline_owner_gets_no_work_reply_in_original_channel(self):
-        (self.mate/'stopped').touch()
-        self.assert_unavailable()
 
     def test_unregistered_owner_gets_no_work_reply_in_original_channel(self):
         (self.home/'data/secondmates.md').unlink()  # Stale endpoint alone is not a route.
         self.assert_unavailable()
 
-    def setup_remote_owner(self, probe, *, change_binding=False):
+    def setup_remote_owner(self, ssh_status=0, *, change_binding=False):
         self.fixture['remote']=True
         self.update()
         registry = self.home/'data/secondmates.md'
-        registry.write_text(f'- domain - Domain work (host: remote; root: /remote/root; home: {self.mate}; '
-                            'scope: domain; projects: project; added 2026-01-01)\n')
+        registry.write_text(f'- domain - Domain work (host: remote; root: /remote/root; home: {self.home}; '
+                            'session: Fleet.A; scope: domain; projects: project; added 2026-01-01)\n')
         (self.home/'state/domain.meta').write_text(
             f'kind=secondmate\nendpoint_task_id=domain\nremote_host=remote\nremote_root=/remote/root\n'
-            f'backend=rex\nremote_backend=rex\nhome={self.mate}\nworktree={self.mate}\n')
+            f'backend=rex\nremote_backend=rex\nremote_herdr_session=Fleet.A\nremote_target=session:ABCD:block:EFGH\n'
+            f'home={self.home}\nworktree={self.home}\n')
         fixture_bin = self.source/'bin'
-        for name in ('fm-send.sh','fm-pending-reply-lib.sh','fm-backend.sh'):
-            shutil.copyfile(production_bin/name,fixture_bin/name)
+        for name in ('fm-pending-reply-lib.sh','fm-backend.sh','fm-remote-secondmate-control.sh'):
+            shutil.copy2(production_bin/name,fixture_bin/name)
+        subprocess.run(['git','-C',str(self.source),'add','bin/fm-remote-secondmate-control.sh'],check=True)
         for path in production_bin.glob('fm-*.sh'):
-            if not (fixture_bin/path.name).exists() and path.name != 'fm-on.sh':
+            if not (fixture_bin/path.name).exists():
                 (fixture_bin/path.name).symlink_to(path)
-        (fixture_bin/'fm-send.sh').rename(fixture_bin/'fm-send-real.sh')
-        (fixture_bin/'fm-send.sh').write_text('''#!/bin/bash
-FM_GATE_REFUSE_BYPASS=1 exec /bin/bash "${0%/*}/fm-send-real.sh" "$@" 2>"$FM_HOME/send-stderr"
-''')
-        transport = fixture_bin/'fm-on.sh'
-        transport.write_text(f'''#!/bin/bash
+        (fixture_bin/'fm-send-real.sh').symlink_to(production_bin/'fm-send.sh')
+        change = '''printf 'remote_target=changed\\n' > "$FM_HOME/replacement"
+awk '$0 !~ /^remote_target=/' "$FM_HOME/state/domain.meta" >> "$FM_HOME/replacement"
+mv "$FM_HOME/replacement" "$FM_HOME/state/domain.meta"
+''' if change_binding else ''
+        (fixture_bin/'fm-send.sh').write_text(f'''#!/bin/bash
 set -eu
-case "$*" in
-  "domain fm-remote-secondmate-control.sh state domain")
-    test -n "$FM_REMOTE_EXPECTED_PARENT_BINDING"
-    printf '%s' "$FM_REMOTE_EXPECTED_PARENT_BINDING" > "$FM_HOME/remote-probed"
-    {"printf 'remote_target=changed\\n' >> \"$FM_HOME/state/domain.meta\"" if change_binding else ':'}
-    {probe} ;;
-  "--stdin domain fm-remote-secondmate-control.sh send-stdin domain")
-    test "$FM_REMOTE_EXPECTED_PARENT_BINDING" = "$(<"$FM_HOME/remote-probed")"
-    test -z "${{FM_SEND_EXPECTED_SPAWN_GEN:-}}"
-    cat > "$FM_HOME/remote-send" ;;
-  *) exit 1 ;;
-esac
+{change}FM_GATE_REFUSE_BYPASS=1 FM_SSH_BIN="${{0%/*}}/fake-ssh" \\
+  exec /bin/bash "${{0%/*}}/fm-send-real.sh" "$@" 2>"$FM_HOME/send-stderr"
 ''')
+        transport = fixture_bin/'fake-ssh'
+        transport.write_text(f'#!{sys.executable}\n'+'''import base64, os, sys
+from pathlib import Path
+args = sys.argv[1:]
+i = args.index('--')
+assert args[i+1:i+4] == ['remote', 'fm-remote-entrypoint.sh', '1']
+assert 'ForwardAgent=no' in args[:i] and 'SendEnv=-*' in args[:i]
+home = Path(os.environ['FM_HOME'])
+assert os.environ['HOME'] == str(home.parent/'operator')
+assert os.environ['SSH_AUTH_SOCK'] == str(home.parent/'agent.sock')
+root, remote_home, payload = (base64.b64decode(arg) for arg in args[i+4:])
+assert (root, remote_home) == (b'/remote/root', os.fsencode(home))
+assert payload.split(b'\\0')[:-1] == [b'fm-remote-secondmate-control.sh', b'--herdr-session', b'Fleet.A',
+    b'--expected-backend', b'rex', b'--expected-target', b'session:ABCD:block:EFGH', b'send-stdin', b'domain']
+with (home/'ssh-attempts').open('a') as log:
+    log.write('send\\n')
+'''+(f'sys.exit({ssh_status})\n' if ssh_status else "(home/'remote-send').write_bytes(sys.stdin.buffer.read())\n"))
         transport.chmod(0o755)
+        return {'HOME':str(self.world/'operator'),'SSH_AUTH_SOCK':str(self.world/'agent.sock')}
 
-    def test_remote_owner_without_spawn_generation_receives_marked_request(self):
-        self.setup_remote_owner('echo alive')
+    def test_same_path_remote_owner_without_spawn_generation_receives_marked_request(self):
+        env=self.setup_remote_owner()
         words='Approved remote question.\n\n'
-        self.invoke(words=words)
+        self.invoke(words=words,env=env)
         binding=json.loads(self.rows('bindings')[0][1])
         expected=f"[fm-from-firstmate]\u2063corr={binding['correlation']} {words}"
         self.assertEqual((self.home/'remote-send').read_bytes(),expected.encode())
+        self.assertEqual((self.home/'ssh-attempts').read_text(),'send\n')
         self.assertEqual(self.rows('intents')[0][1],'confirmed')
         self.assertFalse((self.world/'egress.published').exists())
 
     def test_remote_owner_binding_change_blocks_delivery(self):
-        self.setup_remote_owner('echo alive',change_binding=True)
-        self.invoke('send did not confirm delivery')
+        env=self.setup_remote_owner(change_binding=True)
+        self.invoke('no-work answer published',env=env)
         self.assertIn('sampled remote binding changed', (self.home/'send-stderr').read_text())
         self.assertEqual(self.rows('permits')[0][2],'issued')
+        self.assertFalse((self.home/'ssh-attempts').exists())
+        self.assert_unavailable_reply()
+
+    def test_remote_rejected_before_enqueue_gets_no_work_reply_in_original_channel(self):
+        env=self.setup_remote_owner(1)
+        self.invoke('no-work answer published',env=env)
+        self.assertEqual((self.home/'ssh-attempts').read_text(),'send\n')
         self.assertFalse((self.home/'remote-send').exists())
+        self.assert_unavailable_reply()
+        self.invoke('existing dispatch intent',env=env)
+        self.assertEqual((self.home/'ssh-attempts').read_text(),'send\n')
+
+    def test_remote_job_wait_failure_does_not_claim_no_enqueue(self):
+        env=self.setup_remote_owner(70)
+        self.invoke('send did not confirm delivery',env=env)
+        self.assertEqual((self.home/'ssh-attempts').read_text(),'send\n')
+        self.assertEqual(self.rows('permits')[0][2],'consumed')
         self.assertFalse((self.world/'egress.published').exists())
 
-    def test_unreachable_remote_owner_gets_no_work_reply_in_original_channel(self):
-        self.setup_remote_owner('exit 255')
-        self.assert_unavailable()
-        self.assertTrue((self.home/'remote-probed').exists())
-        self.assertFalse((self.home/'remote-send').exists())
+    def test_remote_transport_loss_preserves_reconciliation_without_channel_reply(self):
+        env=self.setup_remote_owner(255)
+        self.invoke('send did not confirm delivery',env=env)
+        self.assertEqual((self.home/'ssh-attempts').read_text(),'send\nsend\n')
+        self.assertEqual(self.rows('permits')[0][2],'consumed')
+        self.assertFalse((self.world/'egress.published').exists())
+        self.invoke('existing dispatch intent',env=env)
 
     def assert_unavailable(self):
         self.refuse('no-work answer published')
-        self.assertFalse((self.home/'spawn-called').exists())
         self.assertFalse((self.home/'state/pending-replies').exists())
+        self.assert_unavailable_reply()
+
+    def assert_unavailable_reply(self):
+        self.assertFalse((self.home/'spawn-called').exists())
         receipt=json.loads((self.world/'egress.published').read_text())
         self.assertEqual(receipt['origin'],self.fixture['request']['origin'])
         self.assertIn('no work was started',receipt['text'])

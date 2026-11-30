@@ -8,12 +8,12 @@ Only the trusted parent invokes this after reviewing the captured request and
 its exact scope. The default is read-only; use --coding only for separately
 approved coding work that the mate will manage in its own home. This does not
 approve coding, continuation, maintenance or public follow-up by itself.
-If the configured owner cannot be reached before admission, publish a fixed
+If the owner is not registered or delivery proves no enqueue, publish a fixed
 no-work answer to the captured origin instead of launching elsewhere.
 The private release owns lane admission, readiness and scope checks. The real
 pending-reply owner creates the correlation; the command derives the remaining
 binding and mints a one-use, payload-bound permit before invoking fm-send once.
-No readiness renewal or launch is done here. Remote reachability uses fm-on.
+No availability probe, readiness renewal or launch is done here.
 Successful dispatch is silent and requires the owning send's confirmed receipt.
 Every repeat refuses: after any error reconcile the existing intent, permit and
 correlation privately, never rerun blindly or mint replacement authority.
@@ -79,26 +79,19 @@ def owner_identity(source, home, environment, target):
     result = subprocess.run(['/bin/bash', '-c', '''
         . "$1/fm-secondmate-registry-lib.sh"
         secondmate_registry_line_for_id "$FM_HOME/data/secondmates.md" "$2" || exit 1
-        [ "$SECONDMATE_REGISTRY_HOME" = "$(secondmate_registry_meta_field "$3" home)" ] || exit 1
         case "$SECONDMATE_REGISTRY_HOME" in /*) ;; *) exit 1 ;; esac
-        [ "$SECONDMATE_REGISTRY_HOME" != "$FM_HOME" ] || exit 1
         if [ "$SECONDMATE_REGISTRY_REMOTE" = 1 ]; then
             secondmate_registry_parent_matches "$3" "$2" "$SECONDMATE_REGISTRY_HOST" \\
                 "$SECONDMATE_REGISTRY_ROOT" "$SECONDMATE_REGISTRY_HOME" "$SECONDMATE_REGISTRY_SESSION" || exit 1
-            FM_REMOTE_EXPECTED_PARENT_BINDING=$(secondmate_registry_parent_binding "$3") || exit 1
-            export FM_REMOTE_EXPECTED_PARENT_BINDING
-            state=$("$1/fm-on.sh" "$2" fm-remote-secondmate-control.sh state "$2") || exit 1
-            case "$state" in dead|missing) exit 1 ;; esac
-            printf 'remote:%s' "$FM_REMOTE_EXPECTED_PARENT_BINDING"
+            binding=$(secondmate_registry_parent_binding "$3") || exit 1
+            printf 'remote:%s' "$binding"
             exit 0
         fi
         [ -z "$(secondmate_registry_meta_field "$3" remote_host)" ] || exit 1
-        [ "$SECONDMATE_REGISTRY_HOME" = "$(secondmate_registry_path_key "$SECONDMATE_REGISTRY_HOME")" ] || exit 1
-        . "$1/fm-backend.sh"
-        endpoint=$(fm_backend_target_of_meta "$3") || exit 1
-        [ -n "$endpoint" ] || exit 1
-        state=$(fm_backend_agent_state "$(fm_backend_of_meta "$3")" "$endpoint") || state=unverified
-        case "$state" in dead|missing) exit 1 ;; esac
+        registered_home=$(secondmate_registry_path_key "$SECONDMATE_REGISTRY_HOME") || exit 1
+        metadata_home=$(secondmate_registry_meta_field "$3" home) || exit 1
+        metadata_home=$(secondmate_registry_path_key "$metadata_home") || exit 1
+        [ "$registered_home" != "$FM_HOME" ] && [ "$registered_home" = "$metadata_home" ] || exit 1
         printf 'local'
     ''', '_', str(source / 'bin'), target, str(metadata)], env=environment, cwd=home,
                             capture_output=True, text=True, timeout=20)
@@ -112,7 +105,7 @@ def owner_identity(source, home, environment, target):
     return None
 
 
-def publish_unavailable(config, parent, request, ident, revision, home, environment):
+def publish_unavailable(config, parent, request, ident, revision, home, environment, *, binding=None):
     integration_type = importlib.import_module('personal_discord.integration').Integration
     digest = importlib.import_module('personal_discord.journal').digest
     require('ingress' in config and 'egress' in config, 'parent publication mapping required for unavailable owner')
@@ -120,10 +113,17 @@ def publish_unavailable(config, parent, request, ident, revision, home, environm
     try:
         integration = integration_type(parent, config['ingress'], egress,
                                        source=config['source'], home=home, environment=environment)
-        result = integration.approve_request_only(
-            ident, request_digest=digest(request), origin=request['origin'], scope_digest=request['scope_digest'],
-            revision=revision, safe_text='I could not reach the team for this project, so no work was started.',
-            approved=True)
+        words = 'I could not reach the team for this project, so no work was started.'
+        if binding is None:
+            result = integration.approve_request_only(
+                ident, request_digest=digest(request), origin=request['origin'], scope_digest=request['scope_digest'],
+                revision=revision, safe_text=words, approved=True)
+        else:
+            generation, correlation = binding['generation'], binding['correlation']
+            event_id = 'final.' + digest({'request': ident, 'generation': generation, 'correlation': correlation})
+            result = integration.approve_update(ident, event_id=event_id, generation=generation,
+                                                correlation=correlation, revision=revision,
+                                                safe_text=words, kind='final', terminal=True, approved=True)
         require(result.get('published') is True, 'unavailable-owner reply not yet published; reconcile before retry')
     finally:
         egress.close()
@@ -191,10 +191,7 @@ def dispatch(args):
                 'captured request must have its queued lane before admission')
         require(timestamp(parent.readiness()['expires']) > journal.clock(), 'parent readiness expired')
         require(not request.get('assets_required'), 'visual work requires its existing supported input procedure')
-        try:
-            owner = owner_identity(source, home, environment, target)
-        except subprocess.TimeoutExpired:
-            owner = None
+        owner = owner_identity(source, home, environment, target)
         if owner is None:
             publish_unavailable(config, parent, request, ident, revision, home, environment)
         endpoint_generation, send_fence = owner
@@ -212,11 +209,18 @@ def dispatch(args):
         permit = routing_type(journal).issue(project=project, target=target, operation='new', text=words,
                                              request=ident, generation=binding['generation'],
                                              endpoint_generation=endpoint_generation)
-        environment.update(send_fence, FM_DISCORD_AUTH=permit, FM_PENDING_REPLY_EXISTING_CORR=correlation)
+        send_environment = dict(environment, **send_fence, FM_DISCORD_AUTH=permit,
+                                FM_PENDING_REPLY_EXISTING_CORR=correlation)
+        for key in ('HOME', 'SSH_AUTH_SOCK', 'REX_BIN_DIR'):
+            if key in os.environ:
+                send_environment[key] = os.environ[key]
         result = subprocess.run(['/bin/bash', str(source / 'bin/fm-send.sh'), target, words],
-                                env=environment, cwd=home, capture_output=True, timeout=60)
-        require(result.returncode == 0, 'owning send did not confirm delivery; reconcile before retry')
+                                env=send_environment, cwd=home, capture_output=True, timeout=60)
         receipt = journal.state('route-permit', permit)[1]
+        if result.returncode == 76 and receipt.get('phase') != 'confirmed':
+            revision, _ = journal.state('request', ident)
+            publish_unavailable(config, parent, request, ident, revision, home, environment, binding=binding)
+        require(result.returncode == 0, 'owning send did not confirm delivery; reconcile before retry')
         require(receipt.get('phase') == 'confirmed' and receipt.get('evidence'),
                 'owning delivery receipt absent; reconcile before retry')
         parent.reconcile_intent(intent, phase='confirmed',

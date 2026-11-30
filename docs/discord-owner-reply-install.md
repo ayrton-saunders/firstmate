@@ -131,11 +131,11 @@ Both commands are silent on success and select the configured pinned runtime the
 No lane, work binding, generation, correlation, scope digest or permit is supplied by a human.
 The reply must be one nonempty line of at most 400 UTF-8 bytes, without internal identifiers, status labels, private material or progress chatter.
 Local publication alone is not Discord delivery; preserve an ambiguous post for reviewed recovery rather than resending it.
-If the mate is unregistered, stopped, or unreachable at admission, dispatch sends a fixed no-work answer to the captured conversation through approved egress and refuses to start work.
-An inconclusive liveness probe alone does not prevent sending to the registered owner.
+Dispatch validates the owner's registration and attempts delivery without a separate liveness probe.
+If the owner is unregistered or delivery definitively failed before enqueue, dispatch sends a fixed no-work answer to the captured conversation through approved egress.
 Do not substitute another mate or launch in the parent home.
 Dispatch is one-shot: any error or repeated invocation requires reconciliation, not replacement authority.
-If delivery becomes uncertain after admission, reconcile the existing send and use the private integration's approved failure reply when appropriate, never the pre-admission no-work answer.
+If delivery becomes uncertain, reconcile the existing send and use the private integration's approved failure reply when appropriate; dispatch does not claim that no work started.
 An identical approved reply can repair the same final event; changed words cannot overwrite its existing approval.
 Expired intake readiness blocks dispatch, but does not erase an already-owed final.
 For separately approved coding, use `--coding` on the dispatch command and let the mate manage its own workers; the reply path is the same.
