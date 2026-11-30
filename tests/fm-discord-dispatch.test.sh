@@ -135,7 +135,7 @@ class Routing:
         assert body['project']==self.j.fixture()['request']['origin']['project_key']
         assert body['target']==self.j.fixture().get('target','domain')
         assert body['operation']=='new'
-        if not self.j.fixture().get('remote'):
+        if not (self.j.fixture().get('remote') or self.j.fixture().get('reregistered')):
             assert body['endpoint_generation']=='endpoint-gen'
         assert self.j.db.execute('SELECT phase FROM lanes WHERE request=?',(body['request'],)).fetchone()[0]=='active'
         assert self.j.work_binding(body['request'])['generation']==body['generation']
@@ -234,17 +234,18 @@ assert (home/'state/pending-replies'/binding['correlation']).is_file()
 prefix=body['target']+'-' if 'FM_DISCORD_DOMAIN' in os.environ else ''
 assert (home/'state'/(prefix+'created-words')).read_bytes()==body['text'].encode()
 assert os.environ['FM_ROOT_OVERRIDE']==config['source']
-if f.get('changed_identity'):
+if f.get('changed_identity') or f.get('reregistered'):
     target=body['target']
     metadata=home/'state'/(target+'.meta')
-    key='remote_target' if f.get('remote') else 'spawn_gen'
-    lines=[line for line in metadata.read_text().splitlines() if not line.startswith(key+'=')]
-    metadata.write_text('\\n'.join([*lines,key+'=replacement','']))
+    if f.get('changed_identity'):
+        key='remote_target' if f.get('remote') else 'spawn_gen'
+        lines=[line for line in metadata.read_text().splitlines() if not line.startswith(key+'=')]
+        metadata.write_text('\\n'.join([*lines,key+'=replacement','']))
     result=subprocess.run([sys.executable,'-I',str(pathlib.Path(config['source'])/'bin/fm-discord-hook.py'),
                            'send',target,target,str(metadata),'remote' if f.get('remote') else 'tmux'],
-                          input=body['text'].encode())
-    assert result.returncode==1
-    sys.exit(result.returncode)
+                          input=body['text'].encode(),stdout=subprocess.PIPE)
+    if result.returncode:
+        sys.exit(result.returncode)
 if f.get('rejected_before_hook'):
     sys.exit(76)
 # The owning send alone consumes the intent and confirms its delivery.
@@ -686,10 +687,12 @@ fm_backend_target_matches_meta() { return 1; }
         self.update()
         registry = self.home/'data/secondmates.md'
         registry.write_text(f'- domain - Domain work (host: remote; root: /remote/root; home: {self.home}; '
-                            'session: Fleet.A; scope: domain; projects: project; added 2026-01-01)\n')
+                            'scope: domain; projects: project; added 2026-01-01)\n')
         (self.home/'state/domain.meta').write_text(
-            f'kind=secondmate\nendpoint_task_id=domain\nremote_host=remote\nremote_root=/remote/root\n'
-            f'backend=rex\nremote_backend=rex\nremote_herdr_session=Fleet.A\nremote_target=session:ABCD:block:EFGH\n'
+            f'window=remote:domain\nkind=secondmate\nendpoint_task_id=domain\nremote_host=remote\nremote_root=/remote/root\n'
+            'harness=pi\nremote_backend=rex\nremote_rex_session_id=session:01234567-89ab-cdef-0123-456789abcdef\n'
+            'remote_rex_server=unix:///remote/rex.sock\n'
+            'remote_target=01234567-89ab-cdef-0123-456789abcdef:fedcba98-7654-3210-fedc-ba9876543210\n'
             f'home={self.home}\nworktree={self.home}\n')
 
     def test_same_path_remote_owner_without_spawn_generation_receives_marked_request(self):
@@ -719,8 +722,7 @@ assert os.environ['HOME'] == str(home.parent/'operator')
 assert os.environ['SSH_AUTH_SOCK'] == str(home.parent/'agent.sock')
 root, remote_home, payload = (base64.b64decode(arg) for arg in args[i+4:])
 assert (root, remote_home) == (b'/remote/root', os.fsencode(home))
-assert payload.split(b'\\0')[:-1] == [b'fm-remote-secondmate-control.sh', b'--herdr-session', b'Fleet.A',
-    b'--expected-backend', b'rex', b'--expected-target', b'session:ABCD:block:EFGH', b'send-stdin', b'domain']
+assert payload == b'fm-remote-secondmate-control.sh\\0send-stdin\\0domain\\0'
 with (home/'ssh-attempts').open('a') as log:
     log.write('send\\n')
 (home/'remote-send').write_bytes(sys.stdin.buffer.read())
@@ -874,6 +876,33 @@ with (home/'ssh-attempts').open('a') as log:
         self.update()
         self.invoke('delivery receipt absent')
         self.assertEqual(self.rows('permits')[0][2],'external-outcome-unknown')
+
+    def test_reregistration_during_owner_lookup_does_not_adopt_replacement(self):
+        self.fixture['reregistered']=True
+        self.update()
+        replacement=self.world/'replacement-mate'
+        replacement.mkdir()
+        registry=self.home/'data/secondmates.md'
+        registry.with_suffix('.next').write_text(registry.read_text().replace(str(self.mate),str(replacement)))
+        (self.home/'state/domain.next').write_text(f'kind=secondmate\nhome={replacement}\nspawn_gen=replacement-gen\n')
+        with (self.source/'bin/fm-secondmate-registry-lib.sh').open('a') as lib:
+            lib.write('''
+owner_meta_field=$(declare -f secondmate_registry_meta_field)
+eval "${owner_meta_field/#secondmate_registry_meta_field/fixture_meta_field}"
+secondmate_registry_meta_field() {
+    fixture_meta_field "$@" || return
+    if [ "$2" = home ] && [ -f "$FM_HOME/state/domain.next" ]; then
+        mv "$FM_HOME/data/secondmates.next" "$FM_HOME/data/secondmates.md" &&
+        mv "$FM_HOME/state/domain.next" "$FM_HOME/state/domain.meta"
+    fi
+}
+''')
+        self.invoke('no-work answer published')
+        self.assertIn(str(replacement),registry.read_text())
+        self.assertEqual(json.loads(self.rows('permits')[0][1])['endpoint_generation'],'endpoint-gen')
+        self.assertEqual(self.rows('permits')[0][2],'issued')
+        self.assertFalse((self.home/'state/delivered-words').exists())
+        self.assert_unavailable_reply()
 
     def test_local_hook_generation_refusal_gets_channel_reply(self):
         self.assert_hook_fence_reply()

@@ -75,23 +75,26 @@ def owner_identity(source, home, environment, target):
             exit 1
         fi
         [ -f "$3" ] && [ ! -L "$3" ] || exit 1
-        [ "$(wc -c < "$3")" -le 65536 ] || exit 1
-        [ "$(secondmate_registry_meta_field "$3" kind)" = secondmate ] || exit 1
+        snapshot=$(mktemp "$TMPDIR/fm-discord-owner.XXXXXX") || exit 1
+        trap 'rm -f -- "$snapshot"' EXIT
+        head -c 65537 "$3" > "$snapshot" || exit 1
+        [ "$(wc -c < "$snapshot")" -le 65536 ] || exit 1
+        [ "$(secondmate_registry_meta_field "$snapshot" kind)" = secondmate ] || exit 1
         if [ "$SECONDMATE_REGISTRY_MATCH_REMOTE" = 1 ]; then
-            secondmate_registry_parent_matches "$3" "$2" "$SECONDMATE_REGISTRY_MATCH_HOST" \\
+            secondmate_registry_parent_matches "$snapshot" "$2" "$SECONDMATE_REGISTRY_MATCH_HOST" \\
                 "$SECONDMATE_REGISTRY_MATCH_ROOT" "$SECONDMATE_REGISTRY_MATCH_HOME" "$SECONDMATE_REGISTRY_MATCH_SESSION" || exit 1
-            binding=$(secondmate_registry_parent_binding "$3") || exit 1
+            binding=$(secondmate_registry_parent_binding "$snapshot") || exit 1
             printf 'remote:%s' "$binding"
             exit 0
         fi
-        ! grep -q '^remote_host=.' "$3" || exit 1
-        if ! metadata_home=$(secondmate_registry_meta_field "$3" home); then
-            ! grep -q '^home=' "$3" || exit 1
-            metadata_home=$(secondmate_registry_meta_field "$3" worktree) || exit 1
+        ! grep -q '^remote_host=.' "$snapshot" || exit 1
+        if ! metadata_home=$(secondmate_registry_meta_field "$snapshot" home); then
+            ! grep -q '^home=' "$snapshot" || exit 1
+            metadata_home=$(secondmate_registry_meta_field "$snapshot" worktree) || exit 1
         fi
         metadata_home=$(secondmate_registry_path_key "$metadata_home") || exit 1
         [ "$metadata_home" != "$FM_HOME" ] && [ "local:$metadata_home" = "$SECONDMATE_REGISTRY_MATCH_HOME_KEY" ] || exit 1
-        generation=$(secondmate_registry_meta_field "$3" spawn_gen) || generation=
+        generation=$(secondmate_registry_meta_field "$snapshot" spawn_gen) || generation=
         printf 'local:%s' "$generation"
     ''', '_', str(source / 'bin'), target, str(metadata)], env=environment, cwd=home,
                             capture_output=True, text=True, timeout=20)
