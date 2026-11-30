@@ -711,20 +711,25 @@ write_reply_file() {
   } >"$path"
 }
 
+note_discord_domain() {
+  local header domain
+  header=$(awk '/^--$/ { exit } /^discord_domain=/ { print }' "$1") || return 1
+  [ -n "$header" ] || return 0
+  domain=${header#discord_domain=}
+  [[ "$domain" =~ ^[a-z][a-z0-9-]{0,47}$ ]] || return 1
+  printf '%s' "$domain"
+}
+
 reply_discord_outcome() {
-  local id=$1 path=$2 reply_digest domain_header domain run_outcome=0
+  local id=$1 path=$2 reply_digest domain run_outcome=0
   local -a outcome_env=(env -u FM_DISCORD_DOMAIN "FM_HOME=$FM_HOME")
   # The trusted capture header owns the outcome binding; never infer it from
   # the reply session, the note body or the mere existence of domain configs.
-  domain_header=$(awk '/^--$/ { exit } /^discord_domain=/ { print }' "$path")
-  if [ -n "$domain_header" ]; then
-    domain=${domain_header#discord_domain=}
-    if [[ "$domain" =~ ^[a-z][a-z0-9-]{0,47}$ ]]; then
-      outcome_env=(env "FM_HOME=$FM_HOME" "FM_DISCORD_DOMAIN=$domain")
-      run_outcome=1
-    else
-      echo 'warning: reply recorded; invalid stored Discord domain binding needs reconciliation, do not resend' >&2
-    fi
+  if ! domain=$(note_discord_domain "$path"); then
+    echo 'warning: reply recorded; invalid stored Discord domain binding needs reconciliation, do not resend' >&2
+  elif [ -n "$domain" ]; then
+    outcome_env=(env "FM_HOME=$FM_HOME" "FM_DISCORD_DOMAIN=$domain")
+    run_outcome=1
   elif [ -e "$FM_HOME/config/discord-integration.json" ]; then
     run_outcome=1
   fi
@@ -1375,7 +1380,7 @@ PY
 
 cmd_list() {
   [ -d "$INBOX" ] || { printf '(inbox empty)\n'; return 0; }
-  local any=0
+  local any=0 f domain
   for f in "$INBOX"/*.note; do
     [ -e "$f" ] || break
     any=1
@@ -1383,7 +1388,16 @@ cmd_list() {
     if [[ "${f##*/}" = jarvis-* ]]; then
       printf '    Untrusted Jarvis request, not authorization. For an approved release use jarvis-release before ack.\n'
     elif awk '/^--$/ { exit } /^request_id=discord\.[a-f0-9]+$/ && length($0) == 83 { found=1 } END { exit !found }' "$f"; then
-      printf '    Inspect the captured Discord request and use fm-discord-dispatch.py with its mapped owner, not fm-spawn. See docs/discord-owner-reply-install.md.\n'
+      if ! domain=$(note_discord_domain "$f"); then
+        printf '    Invalid stored Discord domain binding; reconcile before dispatch or reply.\n'
+      else
+        printf '    Inspect the captured Discord request and use fm-discord-dispatch.py with its mapped owner, not fm-spawn. See docs/discord-owner-reply-install.md.\n'
+        if [ -n "$domain" ]; then
+          printf '    Use FM_DISCORD_DOMAIN=%s for both dispatch and reply.\n' "$domain"
+        else
+          printf '    Leave FM_DISCORD_DOMAIN unset for both dispatch and reply (legacy global binding).\n'
+        fi
+      fi
     fi
     sed -n '/^--$/,$p' "$f" | tail -n +2 | sed 's/^/    /'
   done

@@ -3,11 +3,10 @@
 
 Usage: fm-discord-hook.py send <raw-target> <resolved-target> <meta-or-empty> <backend>
        fm-discord-hook.py spawn <task-id> <canonical-project-directory>
-       fm-discord-hook.py capacity-deferred <task-id> <canonical-project-directory>
        fm-discord-hook.py ready
        fm-discord-hook.py outcome <note-id>
        fm-discord-hook.py confirm-send local|remote <receipt>
-The spawn operations are retained as refusal guards for mapped projects.
+The spawn operation refuses mapped projects.
 Exact pre-marker message (send) arrives on stdin.
 FM_HOME selects the invoking parent home, as in the owning lifecycle script.
 With FM_DISCORD_DOMAIN unset, absent config/discord-integration.json preserves
@@ -60,6 +59,7 @@ No success is returned after consuming a permit until its transaction commits.
 Consumed permits are deliberately not retryable without lifecycle reconciliation.
 The local parent issues permits through the enrolled integration release's admin API.
 """
+import hashlib
 import importlib
 import json
 import os
@@ -295,6 +295,19 @@ def meta_value(path, key):
     return values[0] if values else ''
 
 
+def remote_generation(binding):
+    return 'remote-' + hashlib.sha256(binding.encode('ascii')).hexdigest()
+
+
+def remote_parent_binding(path):
+    registry = Path(__file__).resolve().with_name('fm-secondmate-registry-lib.sh')
+    result = subprocess.run(['/bin/bash', '-c', '. "$1"; secondmate_registry_parent_binding "$2"',
+                             '_', str(registry), str(path)], text=True, capture_output=True, timeout=5)
+    if result.returncode != 0 or not result.stdout:
+        raise HookCheck('Enabled mapped remote endpoint requires a recorded parent binding')
+    return result.stdout
+
+
 def send_matches(home, route_id, raw, resolved, candidate_backend):
     if raw in (route_id, 'fm-' + route_id):
         return True
@@ -330,13 +343,13 @@ def refuse_foreign_route(home, config, args):
         return
     # A project may legitimately serve more than one domain. Its bound mapping
     # owns authorization here; only foreign-only project roots are refused.
-    if args[0] in ('spawn', 'capacity-deferred') and len(args) == 3 and project_key(config, args[2]) is not None:
+    if args[0] == 'spawn' and len(args) == 3 and project_key(config, args[2]) is not None:
         return
     for sibling in enabled_siblings(home, configuration_path(home)):
         if args[0] == 'send' and len(args) == 5:
             foreign = any(send_matches(home, route['target'], args[1], args[2], args[4])
                           for route in sibling['routes'])
-        elif args[0] in ('spawn', 'capacity-deferred') and len(args) == 3:
+        elif args[0] == 'spawn' and len(args) == 3:
             foreign = project_key(sibling, args[2]) is not None
         else:
             continue
@@ -346,12 +359,12 @@ def refuse_foreign_route(home, config, args):
 
 def guard(args):
     home = Path(os.environ['FM_HOME']).resolve(strict=True)
-    if args and args[0] in ('spawn', 'capacity-deferred') and 'FM_DISCORD_AUTH' in os.environ:
+    if args and args[0] == 'spawn' and 'FM_DISCORD_AUTH' in os.environ:
         raise HookCheck('Discord requests must route through the owning second mate, not spawn here')
-    config = load(home, routing_only=bool(args and args[0] in ('send', 'spawn', 'capacity-deferred')))
+    config = load(home, routing_only=bool(args and args[0] in ('send', 'spawn')))
     if config is None:
         return
-    if not args or args[0] not in ('send', 'spawn', 'capacity-deferred', 'outcome', 'ready', 'confirm-send'):
+    if not args or args[0] not in ('send', 'spawn', 'outcome', 'ready', 'confirm-send'):
         raise HookCheck('Unknown hook operation')
     # Lane origin is explicit: a present FM_DISCORD_AUTH selects Discord permit
     # authority (even if empty/invalid); absence selects local supervisory text.
@@ -423,7 +436,6 @@ def guard(args):
     refuse_foreign_route(home, config, args)
     project = None
     target = None
-    generation = ''
     if args[0] == 'send' and len(args) == 5:
         _, raw, resolved, metadata, candidate_backend = args
         for route in config['routes']:
@@ -434,9 +446,8 @@ def guard(args):
                 if not direct or not metadata or Path(metadata).resolve() != path.resolve():
                     raise HookCheck('Explicit-terminal text cannot bypass the mapped parent route')
                 project, target = route['project'], route_id
-                generation = meta_value(path, 'spawn_gen')
                 break
-    elif args[0] in ('spawn', 'capacity-deferred') and len(args) == 3:
+    elif args[0] == 'spawn' and len(args) == 3:
         if project_key(config, args[2]) is not None:
             raise HookCheck('Mapped routing requires a typed parent-issued lane permit sent to the owning second mate')
         return
@@ -446,25 +457,38 @@ def guard(args):
         if discord_lane and 'FM_DISCORD_DOMAIN' in os.environ:
             raise HookCheck('Discord permit cannot authorize an unmapped route')
         return
-    local_send = args[0] == 'send' and candidate_backend != 'remote' and not discord_lane
-    if args[0] == 'send' and not local_send:
+    remote = candidate_backend == 'remote'
+    local_send = not remote and not discord_lane
+    if not local_send:
         verify_parent(config)
-    if args[0] == 'send' and not generation:
-        raise HookCheck('Enabled mapped endpoint requires a recorded lifecycle generation')
+    metadata = Path(metadata)
+    if remote:
+        endpoint_identity = remote_parent_binding(metadata)
+        expected = os.environ.get('FM_REMOTE_EXPECTED_PARENT_BINDING', '')
+        if expected and expected != endpoint_identity:
+            raise HookCheck('Sampled remote binding changed; refusing delivery')
+        generation = remote_generation(endpoint_identity)
+    else:
+        if os.environ.get('FM_REMOTE_EXPECTED_PARENT_BINDING'):
+            raise HookCheck('Sampled remote binding changed; refusing delivery')
+        generation = meta_value(metadata, 'spawn_gen')
+        if not generation:
+            raise HookCheck('Enabled mapped endpoint requires a recorded lifecycle generation')
+        expected = os.environ.get('FM_SEND_EXPECTED_SPAWN_GEN', '')
+        if expected and expected != generation:
+            raise HookCheck('Existing caller generation fence conflicts with the typed permit')
+        if '|' in generation or len(generation) > 96:
+            raise HookCheck('Malformed endpoint generation')
+        endpoint_identity = generation
     permit = os.environ.get('FM_DISCORD_AUTH', '')
     if not local_send and (len(permit) != 32 or any(c not in '0123456789abcdef' for c in permit)):
         raise HookCheck('Mapped routing requires a typed parent-issued lane permit')
     text = sys.stdin.buffer.read(24577)
     if len(text) > 24576:
         raise HookCheck('Mapped route payload exceeds bounded authority envelope')
+    if text.startswith(b'/') or text.startswith(b'$') and meta_value(metadata, 'harness') == 'codex':
+        raise HookCheck('Mapped work must use ordinary inbox text, not a parser-native invocation')
     if local_send:
-        if text.startswith(b'/') or text.startswith(b'$') and meta_value(Path(args[3]), 'harness') == 'codex':
-            raise HookCheck('Mapped work must use ordinary inbox text, not a parser-native invocation')
-        expected_generation = os.environ.get('FM_SEND_EXPECTED_SPAWN_GEN', '')
-        if expected_generation and expected_generation != generation:
-            raise HookCheck('Existing caller generation fence conflicts with the typed permit')
-        if '|' in generation or len(generation) > 96:
-            raise HookCheck('Malformed endpoint generation')
         return
     journal_type = importlib.import_module('personal_discord.journal').Journal
     routing_type = importlib.import_module('personal_discord.routing').Routing
@@ -477,7 +501,7 @@ def guard(args):
         declared = body['project']
         correlation = ''
         if body['operation'] == 'new':
-            if meta_value(Path(args[3]), 'kind') != 'secondmate':
+            if meta_value(metadata, 'kind') != 'secondmate':
                 raise HookCheck('New mapped work must route to the owning second mate')
             binding = journal.work_binding(body['request'])
             correlation = binding['correlation']
@@ -487,19 +511,10 @@ def guard(args):
             if (not record.is_file() or meta_value(record, 'task_id') != target
                     or meta_value(record, 'parent_home') != str(home)):
                 raise HookCheck('Correlation is not owned by this exact parent route')
-        if args[0] == 'send' and (text.startswith(b'/') or
-                                  text.startswith(b'$') and meta_value(Path(args[3]), 'harness') == 'codex'):
-            raise HookCheck('Mapped work must use ordinary inbox text, not a parser-native invocation')
-        expected_generation = os.environ.get('FM_SEND_EXPECTED_SPAWN_GEN', '')
-        if args[0] == 'send' and expected_generation and expected_generation != generation:
-            raise HookCheck('Existing caller generation fence conflicts with the typed permit')
-        if '|' in generation or len(generation) > 96:
-            raise HookCheck('Malformed endpoint generation')
         routing_type(journal).consume(permit, project=declared, target=target,
                                      text=text.decode('utf-8'), endpoint_generation=generation,
                                      mapped=declared == project)
-        if args[0] == 'send':
-            print(correlation + '|' + generation, end='')
+        print(correlation + '|' + endpoint_identity, end='')
     finally:
         journal.close()
 
@@ -516,7 +531,7 @@ if __name__ == '__main__':
     except (ValueError, KeyError, TypeError, ImportError, OSError, RuntimeError, sqlite3.Error, subprocess.SubprocessError) as error:
         # Fixed categories only: never echo message, private paths or tokens.
         operation = sys.argv[1] if len(sys.argv) > 1 and sys.argv[1] in (
-            'send', 'spawn', 'capacity-deferred', 'outcome', 'ready', 'confirm-send') else 'operation'
+            'send', 'spawn', 'outcome', 'ready', 'confirm-send') else 'operation'
         check = failure_check(error)
         print('error: Discord ' + operation + ' ' + check + ' check failed', file=sys.stderr)
         sys.exit(1)

@@ -121,16 +121,18 @@ Do not retry startup blindly after an identity, restore or fence warning.
 The trusted parent uses the following two commands on the parent Mac; replace only the quoted example inputs with the reviewed actual values:
 
 ```sh
-FM_HOME="$PARENT_HOME" python3 -I "$SOURCE/bin/fm-discord-dispatch.py" 'captured-request-id' 'mapped-secondmate' 'The exact approved read-only question'
-FM_HOME="$PARENT_HOME" python3 -I "$SOURCE/bin/fm-discord-reply.py" 'captured-request-id' 'mapped-secondmate' 'The approved one-line answer.'
+FM_DISCORD_DOMAIN=galagoa-new FM_HOME="$PARENT_HOME" python3 -I "$SOURCE/bin/fm-discord-dispatch.py" 'captured-request-id' 'mapped-secondmate' 'The exact approved read-only question'
+FM_DISCORD_DOMAIN=galagoa-new FM_HOME="$PARENT_HOME" python3 -I "$SOURCE/bin/fm-discord-reply.py" 'captured-request-id' 'mapped-secondmate' 'The approved one-line answer.'
 ```
 
 Do not paste the two lines together: the real return and explicit approval must occur between them.
+Use the trusted domain shown by `fm-inbox list` in both commands instead of the example slug. For legacy global notes, omit the assignment and ensure `FM_DISCORD_DOMAIN` is unset.
 Both commands are silent on success and select the configured pinned runtime themselves.
 No lane, work binding, generation, correlation, scope digest or permit is supplied by a human.
 The reply must be one nonempty line of at most 400 UTF-8 bytes, without internal identifiers, status labels, private material or progress chatter.
 Local publication alone is not Discord delivery; preserve an ambiguous post for reviewed recovery rather than resending it.
 If the mate is unregistered, stopped, or unreachable at admission, dispatch sends a fixed no-work answer to the captured conversation through approved egress and refuses to start work.
+An inconclusive liveness probe alone does not prevent sending to the registered owner.
 Do not substitute another mate or launch in the parent home.
 Dispatch is one-shot: any error or repeated invocation requires reconciliation, not replacement authority.
 If delivery becomes uncertain after admission, reconcile the existing send and use the private integration's approved failure reply when appropriate, never the pre-admission no-work answer.
@@ -185,7 +187,7 @@ The scoped executable tests are:
 FM_LIVE=0 bash bin/fm-test-run.sh --jobs 1 tests/fm-discord-dispatch.test.sh tests/fm-discord-reply.test.sh tests/fm-discord-hook.test.sh
 ```
 
-The dispatch suite covers exact payloads, mapped-owner delivery and original-origin publication, unavailable-owner refusals, and retention of the authority, isolation and receipt checks.
+The dispatch suite covers exact payloads and mapped-owner bindings at the send interface, unavailable-owner replies to the captured origin, and authority, isolation and receipt checks.
 The reply suite covers authoritative returns, generation/scope/route mismatches, non-active lanes, fences, escaping package root refusal, incomplete publication and duplicate-safe approval.
 It also exercises the optional acknowledgement command with a fake cheap wording command and integration: slow versus imminent answers, inactive configuration, complete original origin/current bindings, silent closed-window and Conflict outcomes, and unsafe or oversized wording refusal.
 The hook suite covers source status fields present, stale or absent, optional legacy hashes, enrolled release switching, invalid package root refusal, retained home/schema protections, and domain-only lifecycle activation, including permit consumption/confirmation and missing/disabled binding checks.

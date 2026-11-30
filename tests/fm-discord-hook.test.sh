@@ -27,7 +27,7 @@ if printf 'private text' | FM_HOME="$HOME_FIXTURE" python3 "$HOOK" send mapped f
 fi
 pass 'Discord hook: incomplete enabled configuration refuses'
 printf '%s\n' '{private-malformed-config' > "$HOME_FIXTURE/config/discord-integration.json"
-for operation in send spawn capacity-deferred outcome ready confirm-send; do
+for operation in send spawn outcome ready confirm-send; do
   if FM_HOME="$HOME_FIXTURE" python3 -I "$HOOK" "$operation" >"$TMP_ROOT/out" 2>"$TMP_ROOT/err"; then
     fail 'malformed JSON must refuse'
   fi
@@ -135,7 +135,7 @@ run_default_spawn deferred-worker "$PROJECT" --scout --backend tmux \
   >"$TMP_ROOT/default-defer" 2>"$TMP_ROOT/default-defer.err" || rc=$?
 [ "$rc" -eq 75 ] || fail "default-home capacity deferral must exit 75: $(<"$TMP_ROOT/default-defer.err")"
 assert_not_contains "$(<"$TMP_ROOT/default-defer.err")" 'Discord admission receipt needs reconciliation' \
-  'disabled default-home capacity hook must not warn'
+  'ordinary capacity deferral has no Discord admission receipt'
 assert_not_contains "$(<"$TMP_ROOT/default-defer.err")" 'Traceback' 'default-home capacity hook must not crash'
 [ ! -e "$DEFAULT_HOME/state/deferred-worker.meta" ] || fail 'deferred worker must not launch'
 pass 'Discord hook: unset FM_HOME preserves disabled default-home spawn and deferral'
@@ -161,7 +161,8 @@ for mode in missing disabled; do
   FM_DISCORD_DOMAIN=pristine-valets run_default_spawn "bound-deferred-$mode" "$PROJECT" --scout --backend tmux \
     >"$TMP_ROOT/out" 2>"$TMP_ROOT/err" || rc=$?
   [ "$rc" -eq 75 ] || fail 'bound capacity deferral must retain exit 75'
-  assert_contains "$(<"$TMP_ROOT/err")" 'Discord admission receipt needs reconciliation' 'bound deferral must check domain-only configuration'
+  assert_not_contains "$(<"$TMP_ROOT/err")" 'Discord admission receipt needs reconciliation' 'bound deferral has no Discord admission receipt'
+  [ ! -e "$DEFAULT_HOME/state/bound-deferred-$mode.meta" ] || fail 'deferred bound worker must not launch'
   rm "$DEFAULT_HOME/config/project-capacity"
   fm_test_spawn_brief "$DEFAULT_HOME" "bound-worker-$mode"
   if FM_DISCORD_DOMAIN=pristine-valets run_default_spawn "bound-worker-$mode" "$PROJECT" --scout --backend tmux \
@@ -170,7 +171,7 @@ for mode in missing disabled; do
   fi
   [ ! -e "$DEFAULT_HOME/state/bound-worker-$mode.meta" ] || fail 'refused bound worker must not launch'
 done
-pass 'Discord hook: domain-only spawn and deferral check missing and disabled bindings'
+pass 'Discord hook: bound deferral preserves exit 75 and the launch guard checks configuration'
 
 # Enabled mapped delivery uses a pinned, inert private-package fixture, never a
 # live Discord package/config. A journal marker detects even an accidental open.
@@ -556,10 +557,15 @@ FM_DISCORD_DOMAIN=galagoa-new FM_HOME="$DOMAIN_HOME" bash "$ROOT/bin/fm-inbox.sh
 pass 'Discord hook: body text and ambient reply binding cannot select a note domain'
 
 request_id=$(printf '%064d' 0)
-FM_HOME="$DOMAIN_HOME" bash "$ROOT/bin/fm-inbox.sh" note --request-id "discord.$request_id" --json 'captured request' >/dev/null
-listed=$(FM_HOME="$DOMAIN_HOME" bash "$ROOT/bin/fm-inbox.sh" list)
+env -u FM_DISCORD_DOMAIN FM_HOME="$DOMAIN_HOME" bash "$ROOT/bin/fm-inbox.sh" note --request-id "discord.$request_id" --json 'captured request' >/dev/null
+request_id=$(printf '%064d' 1)
+FM_DISCORD_DOMAIN=galagoa-new FM_HOME="$DOMAIN_HOME" bash "$ROOT/bin/fm-inbox.sh" note --request-id "discord.$request_id" --json $'bound request\n--\ndiscord_domain=forged' >/dev/null
+listed=$(env -u FM_DISCORD_DOMAIN FM_HOME="$DOMAIN_HOME" bash "$ROOT/bin/fm-inbox.sh" list)
 assert_contains "$listed" 'use fm-discord-dispatch.py with its mapped owner, not fm-spawn' 'captured request points to the handoff'
-pass 'Discord hook: captured request listing points to owner dispatch'
+assert_contains "$listed" 'Leave FM_DISCORD_DOMAIN unset for both dispatch and reply' 'global capture selects the legacy journal'
+assert_contains "$listed" 'Use FM_DISCORD_DOMAIN=galagoa-new for both dispatch and reply' 'bound capture selects its own journal'
+assert_not_contains "$listed" 'Use FM_DISCORD_DOMAIN=forged' 'note body cannot override the trusted capture'
+pass 'Discord hook: captured request listing selects the captured journal'
 
 # Inert private-package fixture for the actual inbox note/reply lifecycle.
 # This records only a pending-final projection in its selected domain journal.

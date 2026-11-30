@@ -62,16 +62,18 @@ def configuration(home):
         os.execv(str(interpreter), [str(interpreter), '-I', str(Path(__file__).resolve()), *sys.argv[1:]])
     config = HOOK['load'](home)
     require(config is not None and 'mapping' in config, 'pinned parent mapping required')
-    return config, HOOK['meta_value']
+    return config
 
 
-def owner_generation(source, home, environment, target, meta_value):
+def owner_identity(source, home, environment, target):
+    meta_value = HOOK['meta_value']
     metadata = home / 'state' / (target + '.meta')
     if (not metadata.is_file() or metadata.is_symlink() or metadata.stat().st_size > 65536
             or meta_value(metadata, 'kind') != 'secondmate'):
         return None
-    generation = meta_value(metadata, 'spawn_gen')
-    if not re.fullmatch('[A-Za-z0-9._-]{1,96}', generation):
+    remote = bool(meta_value(metadata, 'remote_host'))
+    generation = '' if remote else meta_value(metadata, 'spawn_gen')
+    if not remote and not re.fullmatch('[A-Za-z0-9._-]{1,96}', generation):
         return None
     # The registry owns placement; metadata alone can outlive a stopped mate.
     result = subprocess.run(['/bin/bash', '-c', '''
@@ -85,17 +87,29 @@ def owner_generation(source, home, environment, target, meta_value):
                 "$SECONDMATE_REGISTRY_ROOT" "$SECONDMATE_REGISTRY_HOME" "$SECONDMATE_REGISTRY_SESSION" || exit 1
             FM_REMOTE_EXPECTED_PARENT_BINDING=$(secondmate_registry_parent_binding "$3") || exit 1
             export FM_REMOTE_EXPECTED_PARENT_BINDING
-            exec "$1/fm-on.sh" "$2" fm-remote-secondmate-control.sh state "$2"
+            state=$("$1/fm-on.sh" "$2" fm-remote-secondmate-control.sh state "$2") || exit 1
+            case "$state" in dead|missing) exit 1 ;; esac
+            printf 'remote:%s' "$FM_REMOTE_EXPECTED_PARENT_BINDING"
+            exit 0
         fi
         [ -z "$(secondmate_registry_meta_field "$3" remote_host)" ] || exit 1
         [ "$SECONDMATE_REGISTRY_HOME" = "$(secondmate_registry_path_key "$SECONDMATE_REGISTRY_HOME")" ] || exit 1
         . "$1/fm-backend.sh"
         endpoint=$(fm_backend_target_of_meta "$3") || exit 1
         [ -n "$endpoint" ] || exit 1
-        fm_backend_agent_state "$(fm_backend_of_meta "$3")" "$endpoint"
+        state=$(fm_backend_agent_state "$(fm_backend_of_meta "$3")" "$endpoint") || state=unverified
+        case "$state" in dead|missing) exit 1 ;; esac
+        printf 'local'
     ''', '_', str(source / 'bin'), target, str(metadata)], env=environment, cwd=home,
                             capture_output=True, text=True, timeout=20)
-    return generation if result.returncode == 0 and result.stdout.strip() == 'alive' else None
+    if result.returncode != 0:
+        return None
+    if remote and result.stdout.startswith('remote:'):
+        binding = result.stdout.removeprefix('remote:')
+        return HOOK['remote_generation'](binding), {'FM_REMOTE_EXPECTED_PARENT_BINDING': binding}
+    if not remote and result.stdout == 'local':
+        return generation, {'FM_SEND_EXPECTED_SPAWN_GEN': generation}
+    return None
 
 
 def publish_unavailable(config, parent, request, ident, revision, home, environment):
@@ -139,7 +153,7 @@ def dispatch(args):
                             str(source / 'bin/fm-gate-refuse-lib.sh')],
                            capture_output=True, timeout=10)
     require(guard.returncode == 0, 'parent lifecycle authority required')
-    config, meta_value = configuration(home)
+    config = configuration(home)
     routes = [route for route in config['routes'] if route['target'] == target]
     require(len(routes) == 1, 'exact mapped route required')
     project = routes[0]['project']
@@ -178,11 +192,12 @@ def dispatch(args):
         require(timestamp(parent.readiness()['expires']) > journal.clock(), 'parent readiness expired')
         require(not request.get('assets_required'), 'visual work requires its existing supported input procedure')
         try:
-            endpoint_generation = owner_generation(source, home, environment, target, meta_value)
+            owner = owner_identity(source, home, environment, target)
         except subprocess.TimeoutExpired:
-            endpoint_generation = None
-        if endpoint_generation is None:
+            owner = None
+        if owner is None:
             publish_unavailable(config, parent, request, ident, revision, home, environment)
+        endpoint_generation, send_fence = owner
         # This is the lifecycle owner's API, not a fabricated custody file.
         result = subprocess.run(['/bin/bash', '-c', '. "$1"; fm_pending_reply_create "$2" "$3" "$4" "$5"',
                                  '_', str(source / 'bin/fm-pending-reply-lib.sh'), str(home),
@@ -197,8 +212,7 @@ def dispatch(args):
         permit = routing_type(journal).issue(project=project, target=target, operation='new', text=words,
                                              request=ident, generation=binding['generation'],
                                              endpoint_generation=endpoint_generation)
-        environment.update(FM_DISCORD_AUTH=permit, FM_SEND_EXPECTED_SPAWN_GEN=endpoint_generation,
-                           FM_PENDING_REPLY_EXISTING_CORR=correlation)
+        environment.update(send_fence, FM_DISCORD_AUTH=permit, FM_PENDING_REPLY_EXISTING_CORR=correlation)
         result = subprocess.run(['/bin/bash', str(source / 'bin/fm-send.sh'), target, words],
                                 env=environment, cwd=home, capture_output=True, timeout=60)
         require(result.returncode == 0, 'owning send did not confirm delivery; reconcile before retry')

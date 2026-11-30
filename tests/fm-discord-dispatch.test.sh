@@ -11,10 +11,10 @@ if [ -z "$PY314" ]; then
 fi
 fm_git_init_commit "$TMP_ROOT/source"
 mkdir -p "$TMP_ROOT/source/bin"
-cp "$ROOT/bin/fm-discord-dispatch.py" "$ROOT/bin/fm-discord-hook.py" "$ROOT/bin/fm-discord-reply.py" \
+cp "$ROOT/bin/fm-discord-dispatch.py" "$ROOT/bin/fm-discord-hook.py" \
   "$ROOT/bin/fm-gate-refuse-lib.sh" "$ROOT/bin/fm-secondmate-registry-lib.sh" \
   "$ROOT/bin/fm-herdr-session-lib.sh" "$TMP_ROOT/source/bin/"
-"$PY314" -I - "$TMP_ROOT" <<'PY'
+"$PY314" -I - "$TMP_ROOT" "$ROOT/bin" <<'PY'
 from contextlib import contextmanager
 import hashlib
 import json
@@ -28,6 +28,7 @@ import sys
 import unittest
 
 root = Path(sys.argv[1]).resolve()
+production_bin = Path(sys.argv[2])
 
 
 @contextmanager
@@ -76,8 +77,11 @@ class Journal:
         raise KeyError('unknown')
     def state(self,family,ident):
         if family=='route-permit':
-            row=self.db.execute('SELECT phase FROM permits WHERE id=?',(ident,)).fetchone()
-            return 1,dict(phase=row[0],evidence={'local_inbox_record':'001.msg'} if row[0]=='confirmed' else None)
+            body,phase=self.db.execute('SELECT body,phase FROM permits WHERE id=?',(ident,)).fetchone()
+            evidence=None
+            if phase=='confirmed':
+                evidence=json.loads(body).get('evidence',{'local_inbox_record':'001.msg'})
+            return 1,dict(phase=phase,evidence=evidence)
         self.record(family,ident)
         state = self.fixture()['state']
         row = self.db.execute('SELECT body FROM bindings WHERE id=?',(ident,)).fetchone()
@@ -114,8 +118,11 @@ class Parent:
         self.j.db.commit()
         return ident
     def reconcile_intent(self,intent,*,phase,evidence):
-        assert phase=='confirmed' and evidence['route_receipt']=={'local_inbox_record':'001.msg'}
-        assert evidence['correlation']==self.j.work_binding(intent)['correlation']
+        assert phase=='confirmed'
+        corr=self.j.work_binding(intent)['correlation']
+        expected=({'remote_enqueue_confirmed':True,'delivery_identity':corr} if self.j.fixture().get('remote')
+                  else {'local_inbox_record':'001.msg'})
+        assert evidence=={'route_receipt':expected,'correlation':corr}
         self.j.db.execute('UPDATE intents SET phase=? WHERE request=?',(phase,intent))
         self.j.db.commit()
 '''
@@ -127,7 +134,9 @@ class Routing:
     def issue(self,**body):
         assert body['project']==self.j.fixture()['request']['origin']['project_key']
         assert body['target']==self.j.fixture().get('target','domain')
-        assert body['operation']=='new' and body['endpoint_generation']=='endpoint-gen'
+        assert body['operation']=='new'
+        if not self.j.fixture().get('remote'):
+            assert body['endpoint_generation']=='endpoint-gen'
         assert self.j.db.execute('SELECT phase FROM lanes WHERE request=?',(body['request'],)).fetchone()[0]=='active'
         assert self.j.work_binding(body['request'])['generation']==body['generation']
         assert self.j.db.execute('SELECT phase FROM intents WHERE request=?',(body['request'],)).fetchone()[0]=='prepared'
@@ -135,8 +144,17 @@ class Routing:
         self.j.db.execute('INSERT INTO permits VALUES(?,?,?)',(permit,json.dumps(body),'issued'))
         self.j.db.commit()
         return permit
-    def consume(self,permit,**kwargs):
+    def consume(self,permit,*,mapped,**kwargs):
+        body=self.j.record('route-permit',permit)
+        assert mapped and kwargs=={key:body[key] for key in ('project','target','text','endpoint_generation')}
+        assert self.j.state('route-permit',permit)[1]['phase']=='issued'
         self.j.db.execute("UPDATE permits SET phase='consumed' WHERE id=?",(permit,))
+        self.j.db.commit()
+    def confirm(self,permit,*,evidence):
+        body=self.j.record('route-permit',permit)
+        assert self.j.state('route-permit',permit)[1]['phase']=='consumed'
+        body['evidence']=evidence
+        self.j.db.execute("UPDATE permits SET body=?,phase='confirmed' WHERE id=?",(json.dumps(body),permit))
         self.j.db.commit()
 '''
 
@@ -152,12 +170,6 @@ class Integration:
         assert (request_digest,origin,scope_digest,revision,approved)==(digest(request),request['origin'],request['scope_digest'],1,True)
         assert not self.j.db.execute('SELECT * FROM intents').fetchone()
         self.out.write_text(json.dumps({'origin':origin,'text':safe_text}))
-        return {'published':True}
-    def approve_update(self,ident,**kwargs):
-        assert kwargs['approved'] and kwargs['terminal'] and kwargs['kind']=='final'
-        binding=self.j.work_binding(ident)
-        assert (kwargs['generation'],kwargs['correlation'])==(binding['generation'],binding['correlation'])
-        self.out.write_text(json.dumps({'origin':self.j.record('request',ident)['origin'],'text':kwargs['safe_text']}))
         return {'published':True}
     @staticmethod
     def identify_source(source):
@@ -224,13 +236,8 @@ if f.get('send_failed'):
 if not f.get('missing_receipt'):
     db.execute("UPDATE permits SET phase='confirmed' WHERE id=?",(permit,))
     db.commit()
-(home/'state'/(prefix+'delivered-words')).write_bytes(body['text'].encode())
-mate = pathlib.Path(next(line[5:] for line in (home/'state'/(body['target']+'.meta')).read_text().splitlines() if line.startswith('home=')))
-(mate/'received').write_bytes(body['text'].encode())
-if binding['kind']=='coding':
-    (mate/'worker').touch()
-    record=home/'state/pending-replies'/binding['correlation']
-    record.write_text(record.read_text().replace('phase=awaiting_report','phase=resolved'))
+(home/'state'/(prefix+'delivered-words')).write_bytes(sys.argv[2].encode())
+(home/'state'/(prefix+'send-target')).write_text(sys.argv[1])
 OWNER
 '''
 
@@ -252,7 +259,11 @@ class Dispatch(unittest.TestCase):
 fm_backend_target_matches_meta() { return 1; }
 fm_backend_target_of_meta() { secondmate_registry_meta_field "$1" home; }
 fm_backend_of_meta() { printf 'tmux'; }
-fm_backend_agent_state() { if [ -e "$2/stopped" ]; then printf 'dead'; else printf 'alive'; fi; }
+fm_backend_agent_state() {
+    if [ -e "$2/stopped" ]; then printf 'dead'
+    elif [ -e "$2/unverified" ]; then printf 'unverified'
+    else printf 'alive'; fi
+}
 ''')
         self.home=self.world/'home'
         (self.home/'config').mkdir(parents=True)
@@ -525,16 +536,15 @@ fm_backend_agent_state() { if [ -e "$2/stopped" ]; then printf 'dead'; else prin
     def test_bound_spawn_shared_project_refuses_with_or_without_authority(self):
         configs = self.domain_configs()  # Both domains and global map this source root.
         domain, config = next(iter(configs.items()))
-        for operation in ('spawn', 'capacity-deferred'):
-            for authority, message in (({}, 'Mapped routing requires a typed parent-issued lane permit'),
-                    ({'FM_DISCORD_AUTH':'0'*32}, 'route through the owning second mate')):
-                result = subprocess.run([sys.executable, '-I', str(self.source/'bin/fm-discord-hook.py'),
-                                         operation, config['routes'][0]['target'], str(self.source)],
-                                        input='a'*64, text=True, capture_output=True,
-                                        env={**os.environ, 'FM_HOME':str(self.home), 'FM_DISCORD_DOMAIN':domain, **authority})
-                self.assertEqual(result.returncode, 1)
-                self.assertIn(message, result.stderr)
-                self.assertNotIn('Route belongs to another domain', result.stderr)
+        for authority, message in (({}, 'Mapped routing requires a typed parent-issued lane permit'),
+                ({'FM_DISCORD_AUTH':'0'*32}, 'route through the owning second mate')):
+            result = subprocess.run([sys.executable, '-I', str(self.source/'bin/fm-discord-hook.py'),
+                                     'spawn', config['routes'][0]['target'], str(self.source)],
+                                    text=True, capture_output=True,
+                                    env={**os.environ, 'FM_HOME':str(self.home), 'FM_DISCORD_DOMAIN':domain, **authority})
+            self.assertEqual(result.returncode, 1)
+            self.assertIn(message, result.stderr)
+            self.assertNotIn('Route belongs to another domain', result.stderr)
 
     def test_runner_cutover_document_shape_is_accepted(self):
         configs = self.domain_configs()
@@ -579,7 +589,8 @@ fm_backend_agent_state() { if [ -e "$2/stopped" ]; then printf 'dead'; else prin
                               env={**os.environ,'FM_HOME':str(self.home),**(env or {})})
         self.assertEqual(result.stdout,'')
         if reason is None:
-            self.assertEqual(result.returncode,0,result.stderr)
+            send_stderr=self.home/'send-stderr'
+            self.assertEqual(result.returncode,0,result.stderr+(send_stderr.read_text() if send_stderr.exists() else ''))
             self.assertEqual(result.stderr,'')
         else:
             self.assertEqual(result.returncode,1,result.stderr)
@@ -608,19 +619,24 @@ fm_backend_agent_state() { if [ -e "$2/stopped" ]; then printf 'dead'; else prin
         self.assertEqual(self.rows('intents')[0][1],'confirmed')
         self.assertEqual(len(list((self.home/'state/pending-replies').iterdir())),1)
 
-    def test_coding_reaches_owner_home_and_final_keeps_original_channel(self):
+    def test_coding_dispatch_binds_exact_words_to_mapped_owner(self):
         self.fixture['kind']='coding'
         self.update()
-        self.invoke(words='Please make the approved change.',coding=True)
-        self.assertEqual((self.mate/'received').read_text(),'Please make the approved change.')
-        self.assertTrue((self.mate/'worker').exists())
+        words='Please make the approved change.\n'
+        self.invoke(words=words,coding=True)
+        self.assertEqual((self.home/'state/send-target').read_text(),'domain')
+        self.assertEqual((self.home/'state/delivered-words').read_bytes(),words.encode())
+        binding=json.loads(self.rows('bindings')[0][1])
+        self.assertEqual((binding['work_id'],binding['kind'],binding['scope_digest']),('domain','coding','a'*64))
         self.assertFalse((self.home/'spawn-called').exists())
-        result = subprocess.run([sys.executable,'-I',str(self.source/'bin/fm-discord-reply.py'),
-                                 self.ident,'domain','The requested change is ready.'],
-                                capture_output=True,text=True,timeout=15,env={**os.environ,'FM_HOME':str(self.home)})
-        self.assertEqual(result.returncode,0,result.stderr)
-        self.assertEqual(json.loads((self.world/'egress.published').read_text()),
-                         {'origin':self.fixture['request']['origin'],'text':'The requested change is ready.'})
+        self.assertFalse((self.world/'egress.published').exists())
+
+    def test_unverified_live_owner_is_sent_the_request(self):
+        (self.mate/'unverified').touch()
+        self.invoke(words='Which option is available?')
+        self.assertEqual((self.home/'state/send-target').read_text(),'domain')
+        self.assertEqual(self.rows('intents')[0][1],'confirmed')
+        self.assertFalse((self.world/'egress.published').exists())
 
     def test_offline_owner_gets_no_work_reply_in_original_channel(self):
         (self.mate/'stopped').touch()
@@ -630,26 +646,70 @@ fm_backend_agent_state() { if [ -e "$2/stopped" ]; then printf 'dead'; else prin
         (self.home/'data/secondmates.md').unlink()  # Stale endpoint alone is not a route.
         self.assert_unavailable()
 
-    def test_unreachable_remote_owner_gets_no_work_reply_in_original_channel(self):
+    def setup_remote_owner(self, probe, *, change_binding=False):
+        self.fixture['remote']=True
+        self.update()
         registry = self.home/'data/secondmates.md'
         registry.write_text(f'- domain - Domain work (host: remote; root: /remote/root; home: {self.mate}; '
                             'scope: domain; projects: project; added 2026-01-01)\n')
-        meta = self.home/'state/domain.meta'
-        with meta.open('a') as record:
-            record.write('endpoint_task_id=domain\nremote_host=remote\nremote_root=/remote/root\n'
-                         'backend=rex\nremote_backend=rex\n')
-            record.write(f'worktree={self.mate}\n')
-        transport = self.source/'bin/fm-on.sh'
-        transport.write_text('#!/bin/bash\n[ "$*" = "domain fm-remote-secondmate-control.sh state domain" ] || exit 1\n'
-                             'touch "$FM_HOME/remote-probed"\nexit 255\n')
+        (self.home/'state/domain.meta').write_text(
+            f'kind=secondmate\nendpoint_task_id=domain\nremote_host=remote\nremote_root=/remote/root\n'
+            f'backend=rex\nremote_backend=rex\nhome={self.mate}\nworktree={self.mate}\n')
+        fixture_bin = self.source/'bin'
+        for name in ('fm-send.sh','fm-pending-reply-lib.sh','fm-backend.sh'):
+            shutil.copyfile(production_bin/name,fixture_bin/name)
+        for path in production_bin.glob('fm-*.sh'):
+            if not (fixture_bin/path.name).exists() and path.name != 'fm-on.sh':
+                (fixture_bin/path.name).symlink_to(path)
+        (fixture_bin/'fm-send.sh').rename(fixture_bin/'fm-send-real.sh')
+        (fixture_bin/'fm-send.sh').write_text('''#!/bin/bash
+FM_GATE_REFUSE_BYPASS=1 exec /bin/bash "${0%/*}/fm-send-real.sh" "$@" 2>"$FM_HOME/send-stderr"
+''')
+        transport = fixture_bin/'fm-on.sh'
+        transport.write_text(f'''#!/bin/bash
+set -eu
+case "$*" in
+  "domain fm-remote-secondmate-control.sh state domain")
+    test -n "$FM_REMOTE_EXPECTED_PARENT_BINDING"
+    printf '%s' "$FM_REMOTE_EXPECTED_PARENT_BINDING" > "$FM_HOME/remote-probed"
+    {"printf 'remote_target=changed\\n' >> \"$FM_HOME/state/domain.meta\"" if change_binding else ':'}
+    {probe} ;;
+  "--stdin domain fm-remote-secondmate-control.sh send-stdin domain")
+    test "$FM_REMOTE_EXPECTED_PARENT_BINDING" = "$(<"$FM_HOME/remote-probed")"
+    test -z "${{FM_SEND_EXPECTED_SPAWN_GEN:-}}"
+    cat > "$FM_HOME/remote-send" ;;
+  *) exit 1 ;;
+esac
+''')
         transport.chmod(0o755)
+
+    def test_remote_owner_without_spawn_generation_receives_marked_request(self):
+        self.setup_remote_owner('echo alive')
+        words='Approved remote question.\n\n'
+        self.invoke(words=words)
+        binding=json.loads(self.rows('bindings')[0][1])
+        expected=f"[fm-from-firstmate]\u2063corr={binding['correlation']} {words}"
+        self.assertEqual((self.home/'remote-send').read_bytes(),expected.encode())
+        self.assertEqual(self.rows('intents')[0][1],'confirmed')
+        self.assertFalse((self.world/'egress.published').exists())
+
+    def test_remote_owner_binding_change_blocks_delivery(self):
+        self.setup_remote_owner('echo alive',change_binding=True)
+        self.invoke('send did not confirm delivery')
+        self.assertIn('sampled remote binding changed', (self.home/'send-stderr').read_text())
+        self.assertEqual(self.rows('permits')[0][2],'issued')
+        self.assertFalse((self.home/'remote-send').exists())
+        self.assertFalse((self.world/'egress.published').exists())
+
+    def test_unreachable_remote_owner_gets_no_work_reply_in_original_channel(self):
+        self.setup_remote_owner('exit 255')
         self.assert_unavailable()
         self.assertTrue((self.home/'remote-probed').exists())
+        self.assertFalse((self.home/'remote-send').exists())
 
     def assert_unavailable(self):
         self.refuse('no-work answer published')
         self.assertFalse((self.home/'spawn-called').exists())
-        self.assertFalse((self.mate/'received').exists())
         self.assertFalse((self.home/'state/pending-replies').exists())
         receipt=json.loads((self.world/'egress.published').read_text())
         self.assertEqual(receipt['origin'],self.fixture['request']['origin'])
@@ -761,6 +821,7 @@ fm_backend_agent_state() { if [ -e "$2/stopped" ]; then printf 'dead'; else prin
         self.fixture['send_failed']=True
         self.update()
         self.invoke('send did not confirm delivery')
+        self.assertFalse((self.world/'egress.published').exists())
         before=self.rows('permits')
         self.assertEqual(before[0][2],'external-outcome-unknown')
         self.invoke('existing dispatch intent')

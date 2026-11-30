@@ -962,9 +962,16 @@ else
       "$RAW_TARGET" "$T" "$TARGET_META" "$TARGET_BACKEND") || exit 1
     if [ -n "$DISCORD_ROUTE_INFO" ]; then
       DISCORD_ROUTE_CORR=${DISCORD_ROUTE_INFO%%|*}
-      DISCORD_ROUTE_GEN=${DISCORD_ROUTE_INFO#*|}
+      DISCORD_ROUTE_IDENTITY=${DISCORD_ROUTE_INFO#*|}
       [ -z "$DISCORD_ROUTE_CORR" ] || export FM_PENDING_REPLY_EXISTING_CORR="$DISCORD_ROUTE_CORR"
-      [ -z "$DISCORD_ROUTE_GEN" ] || export FM_SEND_EXPECTED_SPAWN_GEN="$DISCORD_ROUTE_GEN"
+      if [ "$TARGET_BACKEND" = remote ]; then
+        if [ "$DISCORD_ROUTE_IDENTITY" != "$TARGET_REMOTE_BINDING" ]; then
+          echo 'error: mapped remote binding changed during target resolution; refusing delivery' >&2
+          exit 1
+        fi
+      else
+        export FM_SEND_EXPECTED_SPAWN_GEN="$DISCORD_ROUTE_IDENTITY"
+      fi
     fi
   fi
   if [ "$TARGET_BACKEND" = remote ]; then
