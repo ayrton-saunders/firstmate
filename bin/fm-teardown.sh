@@ -3110,6 +3110,7 @@ remove_firstmate_home() {  # <home> <label> <task-id> <backend>
   [ -e "$home" ] || return 0
   abs_home_path=$(validate_firstmate_home_for_removal "$home" "$label" "$expected_id") || return 1
   [ -n "$abs_home_path" ] || return 0
+  "$SCRIPT_DIR/fm-command-pane.sh" cleanup "$abs_home_path/state" @home || return 1
   pool_root=$(fm_treehouse_spawn_root "$abs_home_path") || pool_root=
   # A T3 secondmate's home carries the environment its spawn wrote there.
   # Remove it after home validation and before returning its pooled Git index.
@@ -3710,6 +3711,7 @@ cleanup_firstmate_home_children() {
         validate_child_worktree_for_removal "$child_wt" "$child_proj" >/dev/null || return 1
       fi
     fi
+    "$SCRIPT_DIR/fm-command-pane.sh" cleanup "$sub_state" "$child_id" || return 1
     if [ -n "$child_t" ]; then
       if [ "$child_backend" = herdr ]; then
         fm_backend_herdr_parse_target "$child_t" || return 1
@@ -4031,6 +4033,7 @@ fi
 # Treehouse return below would end it and Herdr would remove the pane outside
 # the locked, focus-preserving close. Herdr therefore closes its exact pane here,
 # before anything ends processes in the copy.
+"$SCRIPT_DIR/fm-command-pane.sh" cleanup "$STATE" "$ID" || exit 1
 HERDR_PRESENTATION_JOURNAL="$STATE/$ID.herdr-presentation"
 # teardown_herdr_journal_orphaned: true when the task's own journal names
 # nothing the session-start sweep could still close - a version 1 attempt whose

@@ -307,6 +307,9 @@ RULE='==========================================================================
 printf '%s\n' "$RULE"
 printf 'SUPERVISION OPERATING INSTRUCTIONS - primary harness: %s\n' "$HARNESS"
 printf '%s\n' "$RULE"
+if [ "$READ_ONLY" -eq 0 ] && [ "${HERDR_ENV:-}" = 1 ]; then
+  FM_HOME="$FM_HOME" "$SCRIPT_DIR/fm-command-pane.sh" --instructions home
+fi
 printf 'Current state:\n'
 if [ "$READ_ONLY" -eq 1 ]; then
   printf '%s\n' '- Lock: read-only; do not drain, arm, spawn, steer, merge, or repair fleet state here.'

@@ -2654,7 +2654,9 @@ if [ "$RELAUNCH" -eq 1 ]; then
   if [ "$KIND" = secondmate ]; then
     FIRSTMATE_HOME=$(fm_meta_get "$RELAUNCH_META" home)
     [ -n "$FIRSTMATE_HOME" ] || FIRSTMATE_HOME=$RELAUNCH_WT
+    "$SCRIPT_DIR/fm-command-pane.sh" cleanup "$FIRSTMATE_HOME/state" @home || exit 1
   else
+    "$SCRIPT_DIR/fm-command-pane.sh" cleanup "$STATE" "$ID" || exit 1
     PROJ=$(fm_meta_get "$RELAUNCH_META" project)
     [ -n "$PROJ" ] || {
       echo "error: task $ID has no recorded project; refusing to relaunch" >&2
