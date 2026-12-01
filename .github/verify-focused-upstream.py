@@ -150,7 +150,7 @@ def integration_route(number, expected_head, expected_base, read_json):
         # The first merge encountered must be the integration; never skip a merge
         # to look for an eligible one further back.
         while True:
-            if cursor == expected_base:
+            if ancestor(cursor, expected_base):
                 return None
             ancestry = parents(cursor)
             if len(ancestry) != 1:

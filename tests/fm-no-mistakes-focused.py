@@ -141,7 +141,8 @@ class IntegrationTests(unittest.TestCase):
             (self.M, self.TIP): self.U, (self.R1, self.TIP): self.U,
             (self.R2, self.TIP): self.U, (self.SIDE, self.TIP): self.ROOT,
             (self.EXTRA, self.TIP): self.U, (self.ROOT, self.TIP): self.ROOT,
-            (self.R2, self.O): self.O, (self.SIDE, self.O): self.O,
+            (self.M, self.O): self.O, (self.R1, self.O): self.O,
+            (self.R2, self.O): self.O, (self.SIDE, self.O): self.O, (self.EXTRA, self.O): self.O,
         }
         self.source = {"full_name": "kunchenguid/firstmate", "fork": False,
                        "default_branch": "main"}
@@ -203,6 +204,8 @@ class IntegrationTests(unittest.TestCase):
         self.pr["base"]["sha"] = self.SIDE
         self.comparisons[self.O, self.SIDE] = self.O
         self.comparisons[self.U, self.SIDE] = self.ROOT
+        self.comparisons[self.M, self.SIDE] = self.O
+        self.comparisons[self.R1, self.SIDE] = self.O
         for head in (self.M, self.R1):
             with self.subTest(head=head):
                 self.assertEqual(self.classify(head, base=self.SIDE), "canonical-integration")
@@ -237,6 +240,20 @@ class IntegrationTests(unittest.TestCase):
         self.files[0]["filename"] = "README.md"
         self.assertEqual(self.classify(self.SIDE), "below-threshold")
 
+    def test_feature_on_imported_canonical_parent_stops_at_base_history(self):
+        self.pr["base"]["sha"] = self.M
+        self.commits[self.SIDE] = [self.U]
+        self.comparisons[self.SIDE, self.TIP] = self.U
+        self.comparisons[self.SIDE, self.M] = self.U
+        self.comparisons[self.U, self.M] = self.U
+
+        def read(path):
+            self.assertNotEqual(path, f"{self.FORK_API}/git/commits/{self.U}",
+                                "classification must not walk already-imported history")
+            return self.read_json(path)
+
+        self.assertEqual(self.classify(self.SIDE, base=self.M, reader=read), "native")
+
     def test_unrelated_head_repository_cannot_take_integration_route(self):
         self.pr["head"]["repo"]["full_name"] = "contributor/firstmate"
         self.assertEqual(self.classify(self.M), "native")
@@ -251,6 +268,7 @@ class IntegrationTests(unittest.TestCase):
             head = f"{100 + i:040x}"
             self.commits[head] = [parent]
             self.comparisons[head, self.TIP] = self.U
+            self.comparisons[head, self.O] = self.O
             parent = head
         self.assertEqual(self.classify(parent), "canonical-integration")
 
