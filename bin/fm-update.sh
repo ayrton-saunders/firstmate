@@ -5,7 +5,7 @@
 # firstmate repo's default branch from origin, then fast-forwards every
 # registered secondmate home.
 # Consumption is FAST-FORWARD ONLY: never force, merge or stash.
-# Isolated upstream preparation may create a merge commit, as described below.
+# Isolated upstream preparation stages the merge for the caller to test and commit.
 #
 # Self-update source. The optional local, gitignored, not-inherited
 # $FM_HOME/config/self-update-source replaces origin as the source for this
@@ -155,7 +155,7 @@ update_fetch() {
 prepare_upstream() {
   [ "$#" -eq 7 ] || { usage; exit 2; }
   local fork_url=$1 fork_default=$2 o=$3 upstream_url=$4 upstream_default=$5 u=$6 record=$7
-  local root branch common gitdir identity classification retained paths
+  local root branch common gitdir identity classification= retained paths
   if ! { update_source_url "$fork_url" && update_source_url "$upstream_url"; }; then update_refuse 'unsupported or malformed source identity'; fi
   [ "$fork_url" != "$upstream_url" ] || update_refuse 'fork and canonical sources must be distinct'
   if ! { update_sha "$o" && update_sha "$u"; }; then update_refuse 'source heads must be full commit SHAs'; fi
@@ -209,8 +209,10 @@ prepare_upstream() {
     (umask 077; : > "$retained/conflicted-paths")
     printf 'preparation: %s %s..%s\n' "$classification" "$o" "$u"
   fi
-  printf 'fork-head: %s\nupstream-head: %s\ncandidate: %s\ntree: %s\n' \
-    "$o" "$u" "$(git -C "$root" rev-parse HEAD)" "$(git -C "$root" rev-parse 'HEAD^{tree}')"
+  printf 'fork-head: %s\nupstream-head: %s\n' "$o" "$u"
+  if [ "$classification" != merge-pending ]; then
+    printf 'candidate: %s\ntree: %s\n' "$(git -C "$root" rev-parse HEAD)" "$(git -C "$root" rev-parse 'HEAD^{tree}')"
+  fi
 }
 
 if [ "${1:-}" = "--help" ] || [ "${1:-}" = "-h" ]; then

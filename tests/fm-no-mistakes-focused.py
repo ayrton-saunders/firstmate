@@ -8,6 +8,8 @@ import importlib.util
 import json
 import os
 from pathlib import Path
+import shutil
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -139,6 +141,7 @@ class IntegrationTests(unittest.TestCase):
             (self.M, self.TIP): self.U, (self.R1, self.TIP): self.U,
             (self.R2, self.TIP): self.U, (self.SIDE, self.TIP): self.ROOT,
             (self.EXTRA, self.TIP): self.U, (self.ROOT, self.TIP): self.ROOT,
+            (self.R2, self.O): self.O, (self.SIDE, self.O): self.O,
         }
         self.source = {"full_name": "kunchenguid/firstmate", "fork": False,
                        "default_branch": "main"}
@@ -195,6 +198,15 @@ class IntegrationTests(unittest.TestCase):
             with self.subTest(head=head):
                 self.assertEqual(self.classify(head), "canonical-integration")
 
+    def test_main_advance_preserves_merge_and_later_repair(self):
+        self.assertEqual(self.classify(self.M), "canonical-integration")
+        self.pr["base"]["sha"] = self.SIDE
+        self.comparisons[self.O, self.SIDE] = self.O
+        self.comparisons[self.U, self.SIDE] = self.ROOT
+        for head in (self.M, self.R1):
+            with self.subTest(head=head):
+                self.assertEqual(self.classify(head, base=self.SIDE), "canonical-integration")
+
     def test_canonical_fast_forward_still_passes(self):
         self.comparisons[self.ROOT, self.U] = self.ROOT
         self.pr["base"]["sha"] = self.ROOT
@@ -233,17 +245,63 @@ class IntegrationTests(unittest.TestCase):
         self.assertEqual(self.classify(self.R2, repo="kunchenguid/firstmate",
                                        reader=lambda path: self.fail(path)), "native")
 
-    def test_walk_is_bounded(self):
+    def test_twenty_one_repairs_still_qualify(self):
         parent = self.M
         for i in range(1, 22):
             head = f"{100 + i:040x}"
             self.commits[head] = [parent]
             self.comparisons[head, self.TIP] = self.U
             parent = head
-            if i in (20, 21):
-                with self.subTest(repairs=i):
-                    expected = "canonical-integration" if i == 20 else "native"
-                    self.assertEqual(self.classify(head), expected)
+        self.assertEqual(self.classify(parent), "canonical-integration")
+
+    def test_workflow_rollout_selects_native_action(self):
+        run_steps = '''
+          steps = YAML.load_file(ARGV.fetch(0)).fetch("jobs").fetch("check").fetch("steps")
+          context = {"github.repository" => ENV.fetch("GITHUB_REPOSITORY")}
+          classify = steps.find { |step| step["id"] == "focused" }
+          if Expression.condition(classify.fetch("if", nil), context)
+            abort unless system("bash", "-e", "-c", classify.fetch("run"), out: $stderr)
+          end
+          outputs = File.readlines(ENV.fetch("GITHUB_OUTPUT"), chomp: true).to_h { |s| s.split("=", 2) }
+          context["steps.focused.outputs.route"] = outputs.fetch("route", "")
+          native = steps.select { |step| step["uses"].to_s.split("@").first ==
+            "kunchenguid/no-mistakes/.github/actions/require-no-mistakes" }
+          abort unless native.size == 1
+          puts Expression.condition(native.first["if"], context)
+        '''
+        for base, head, native in (("absent", self.M, True), ("legacy", self.M, True),
+                                   ("updated", self.M, False), ("updated", self.SIDE, True)):
+            with self.subTest(base=base, head=head), tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                github = root / ".github"
+                github.mkdir()
+                if base == "updated":
+                    shutil.copy(SPEC.origin, github)
+                elif base == "legacy":
+                    (github / "verify-focused-upstream.py").write_text("raise SystemExit(1)\n")
+                    (github / "focused-upstream.Dockerfile").touch()
+                self.pr["head"]["sha"] = head
+                (root / "event").write_text(json.dumps({"pull_request": self.pr}))
+                paths = [self.PR, self.PR + "/files", self.CANONICAL_API,
+                         self.CANONICAL_API + "/git/ref/heads/main"]
+                paths.extend(f"{self.FORK_API}/compare/{a}...{b}" for a, b in self.comparisons)
+                paths.extend(f"{self.FORK_API}/git/commits/{sha}" for sha in self.commits)
+                (root / "api.json").write_text(json.dumps({p: self.read_json(p) for p in paths}))
+                (root / "sitecustomize.py").write_text(
+                    'import io, json, urllib.request\n'
+                    'from pathlib import Path\n'
+                    'api = json.loads(Path("api.json").read_text())\n'
+                    'urllib.request.OpenerDirector.open = lambda self, req, **kw: '
+                    'io.BytesIO(json.dumps(api[req.selector]).encode())\n')
+                output = root / "output"
+                output.touch()
+                result = subprocess.check_output([
+                    "ruby", "-ryaml", "-r" + str(ROOT / "tests/actions-expression.rb"), "-e", run_steps,
+                    str(ROOT / ".github/workflows/no-mistakes-required.yml")], text=True, cwd=tmp,
+                    env={**os.environ, "PYTHONPATH": tmp, "GITHUB_REPOSITORY": FOCUSED.FORK,
+                         "GITHUB_TOKEN": "", "GITHUB_EVENT_PATH": str(root / "event"),
+                         "GITHUB_OUTPUT": str(output)})
+                self.assertEqual(result.strip(), str(native).lower())
 
     def test_pr_movement_cannot_exempt_integration(self):
         for side in ("head", "base"):

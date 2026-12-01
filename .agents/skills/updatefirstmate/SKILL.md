@@ -63,6 +63,7 @@ Only the supervising firstmate lands, with `bin/fm-pr-merge.sh <task> <pr-url> -
 Confirm the actual landed commit M from the forge and check that U is an ancestor of freshly fetched fork main (`git merge-base --is-ancestor`).
 If landing or ancestry cannot be confirmed, stop before consumption and preserve history.
 Report M, resolved conflicts, repairs, intermittent job failures and which fork changes upstream now duplicates.
+Keep ideas for reducing recurring conflicts as observations in the report, not proposals or extra integration work.
 
 ## 5. Consume only the verified origin
 

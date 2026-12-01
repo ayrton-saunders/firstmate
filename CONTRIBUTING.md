@@ -31,8 +31,8 @@ At or below both size limits and outside shared machinery, the usual required ch
 Missing or inconsistent classification data does not grant an exemption.
 
 A fast-forward from the PR event base to a canonical commit, or a fork PR with one canonical merge followed by zero or more ordinary single-parent repairs, is exempt regardless of size or conflicts.
-The merge's first parent must be the PR event base and its second parent must bring in new canonical default-branch ancestry.
-The verifier walks at most 20 repair commits and uses the ordinary size and path rules when it finds no qualifying integration.
+The merge's first parent must be the PR event base or an ancestor of it, so fork main can advance while the PR is open. Its second parent must bring in canonical default-branch ancestry not already in the event base.
+If the verifier finds no qualifying integration, the ordinary size and path rules apply.
 Ancestry establishes what was integrated, not the correctness of the resolved tree or whether a subsequent commit is an in-scope repair; the [integration procedure](.agents/skills/updatefirstmate/SKILL.md) owns that review and landing.
 The exemption does not change the other required checks.
 

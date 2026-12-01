@@ -712,6 +712,8 @@ test_upstream_preparation() {
         [ "$(git -C "$w/candidate" rev-parse HEAD)" = "$o" ] || fail 'preparation committed before local checks'
         [ -f "$w/attempt/conflicted-paths" ] && [ ! -s "$w/attempt/conflicted-paths" ] || fail 'clean conflict list missing or nonempty'
         if [ "$mode" != contained ]; then
+          assert_not_contains "$out" 'candidate:' 'pending merge has no committed candidate'
+          assert_not_contains "$out" 'tree:' 'pending merge must not report a committed tree'
           [ "$(git -C "$w/candidate" rev-parse MERGE_HEAD)" = "$u" ] || fail 'wrong pending merge target'
           git -C "$w/candidate" commit -qm integration || fail 'could not commit prepared merge'
           [ "$(git -C "$w/candidate" show -s --format=%P HEAD)" = "$o $u" ] || fail 'merge has wrong parents'
@@ -722,6 +724,8 @@ test_upstream_preparation() {
         [ "$mode" != divergent ] || [ "$(bash "$w/candidate/personal.sh")" = 'personal behavior' ] || fail 'fork behavior lost'
         out=$(run_prepare "$w" "$o" "$u") || fail 'repeated preparation refused'
         [ "$(git -C "$w/candidate" rev-parse HEAD)" = "$h" ] || fail 'repeat changed candidate'
+        assert_contains "$out" "candidate: $h" 'retry identifies the committed candidate'
+        assert_contains "$out" "tree: $(git -C "$w/candidate" rev-parse "$h^{tree}")" 'retry identifies its tree'
         ;;
     esac
   done

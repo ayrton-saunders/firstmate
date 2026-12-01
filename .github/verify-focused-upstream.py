@@ -15,7 +15,6 @@ import urllib.request
 CANONICAL = "kunchenguid/firstmate"
 FORK = "ayrton-saunders/firstmate"
 SHA = re.compile(r"[0-9a-f]{40}\Z")
-MAX_REPAIR_COMMITS = 20
 
 
 class Refusal(ValueError):
@@ -149,17 +148,15 @@ def integration_route(number, expected_head, expected_base, read_json):
     elif head_repo == FORK:
         cursor = expected_head
         # The first merge encountered must be the integration; never skip a merge
-        # to look for an eligible one further back. Bound the number of API reads.
-        for _ in range(MAX_REPAIR_COMMITS + 1):
+        # to look for an eligible one further back.
+        while True:
             if cursor == expected_base:
                 return None
             ancestry = parents(cursor)
             if len(ancestry) != 1:
                 break
             cursor = ancestry[0]
-        else:
-            return None
-        if not (len(ancestry) == 2 and ancestry[0] == expected_base and
+        if not (len(ancestry) == 2 and ancestor(ancestry[0], expected_base) and
                 ancestor(ancestry[1], tip, missing_is_negative=True) and
                 not ancestor(ancestry[1], expected_base)):
             return None
