@@ -68,6 +68,7 @@ start_case() {  # <name> <windows> <hang-after-count|"">
   for i in $(seq 1 "$windows"); do
     printf 'window=sb:fm-w%s\nkind=ship\n' "$i" > "$state/w$i.meta"
   done
+  set -m
   PATH="$fakebin:$PATH" FM_STATE_OVERRIDE="$state" FM_CREW_STATE_BIN="$fakebin/fm-crew-state.sh" \
     FM_POLL=1 FM_SIGNAL_GRACE=1 FM_CHECK_INTERVAL=999999 FM_HEARTBEAT=999999 \
     FM_SECONDMATE_LIVENESS_SECS=99999999 \
@@ -77,8 +78,11 @@ start_case() {  # <name> <windows> <hang-after-count|"">
 }
 
 stop_case() {
-  kill "$CASE_PID" 2>/dev/null || true
+  # The watcher can be waiting on a fake capture when stopped. Signal the
+  # private job group so the capture cannot outlive this case.
+  kill -TERM -- "-$CASE_PID" 2>/dev/null || true
   wait "$CASE_PID" 2>/dev/null || true
+  set +m
 }
 
 # What an operator sees: the guard, run against this home, naming the watcher.
@@ -158,6 +162,7 @@ test_zero_checkpoint_uses_default() {
   # than the 3s poll, so the next cycle top is not reached while this observes.
   install_slow_tmux "$fakebin" "$dir/captures" 0.6
   for i in 1 2 3; do printf 'window=sb:fm-w%s\nkind=ship\n' "$i" > "$state/w$i.meta"; done
+  set -m
   PATH="$fakebin:$PATH" FM_STATE_OVERRIDE="$state" FM_CREW_STATE_BIN="$fakebin/fm-crew-state.sh" \
     FM_POLL=3 FM_SIGNAL_GRACE=1 FM_CHECK_INTERVAL=999999 FM_HEARTBEAT=999999 \
     FM_SECONDMATE_LIVENESS_SECS=99999999 FM_WATCHER_CHECKPOINT_SECS=0 "$WATCH" > "$dir/watch.out" 2>&1 &
