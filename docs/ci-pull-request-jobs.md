@@ -18,11 +18,10 @@ Their costs are explicitly unmeasured rather than inferred from the CI-only samp
 
 The effective `main` branch rules read on November 14, 2026 from `GET /repos/ayrton-saunders/firstmate/rules/branches/main` require 22 contexts, all bound to GitHub Actions integration 15368, with `strict_required_status_checks_policy` off.
 They are marked **yes** in the table below.
-The recorded rule differs from the current recommended list in CONTRIBUTING: it also requires `Behavior tests (herdr-core)`, and does not require `Behavior portable serial 12` or the timing aggregate.
 Requiring `Full suite` matters because individual jobs can skip before an outside PR receives `full-ci`, and the required individual names alone do not enforce the go-ahead.
 
 Normal CI names below acquire the existing `Not run for label - ` prefix on an unrelated label event, so that event cannot replace a real failure under the required name.
-The `full-ci` trust/label policy and fork skip variables are unchanged.
+The `full-ci` trust/label policy is unchanged.
 The compliance workflow also triggers on body edits.
 
 ## Named inventory and verdicts
@@ -75,7 +74,7 @@ Each serial row is a distinct, disjoint assignment exposed by `fm-test-run.sh --
 - **Lint duplication:** every partition repeats workflow validation and backend-purity checks; shared shell dependencies are also analyzed from multiple roots intentionally.
   The measured cost is full ShellCheck root analysis, not duplicated workflow validation; removing external-source analysis or exclusions is not equivalent coverage.
   Keep those checks and the memory fallback; lint regression tests must also remain because they test the checker itself.
-- **No duplicate full portable suite:** the coverage guard proves disjoint membership; main-push duplication is already disabled on this fork through its existing variable.
+- **No duplicate full portable suite within a PR run:** the coverage guard checks that the portable lanes have disjoint membership.
   No removal of tests is justified by this evidence.
 
 ## Prerequisites and caches
