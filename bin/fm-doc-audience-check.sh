@@ -171,7 +171,8 @@ def validate(root: Path, inventory_path: Path) -> tuple[int, int]:
     if duplicates:
         fail("surfaces classified more than once: " + ", ".join(duplicates))
 
-    tracked = set(git_tracked(root, patterns))
+    # This immutable upstream pack is data, not maintained Firstmate prose.
+    tracked = set(git_tracked(root, [*patterns, ":(exclude,top)vendor/mattpocock-skills/**"]))
     classified = set(paths)
     missing = sorted(tracked - classified)
     extra = sorted(classified - tracked)

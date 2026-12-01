@@ -1280,6 +1280,8 @@ EOF
       assert_grep 'Project instructions still govern the work wherever they do not conflict with this worker identity' "$brief" "$project_kind $kind displaced project guidance"
       ! grep -q '^This section supersedes every earlier brief instruction about your role' "$brief" ||
         fail "$project_kind $kind revoked the brief's own role for a task that is not Firstmate"
+      assert_grep "$(cd "$ROOT" && pwd -P)/.agents/skills/firstmate-pocock-workflow/SKILL.md" "$brief" "worker did not get the Firstmate checkout's router"
+      assert_grep 'skip the pack review' "$brief" "worker was not told to skip the pack review"
       assert_no_grep '# Current worker role contract' "$home/data/$id/brief.md" "spawn rewrote the source brief"
       cmp -s "$proj/agents-before" "$proj/AGENTS.md" || fail "spawn changed project AGENTS.md"
       [ "$(cat "$proj/CLAUDE.md")" = '@AGENTS.md' ] || fail "spawn changed the project import"

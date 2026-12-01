@@ -2766,7 +2766,7 @@ claude_worker_add_dirs() {  # <home> <id>
   state_real=$(cd "$1/state" && pwd -P)
   data_real=$(cd "$1/data" && pwd -P)
   root_real=$(cd "$ROOT" && pwd -P)
-  printf '%s ' "--add-dir '$state_real/operational-inbox' --add-dir '$state_real/$2.inbox' --add-dir '$data_real/$2' --add-dir '$root_real/.agents/skills'"
+  printf '%s ' "--add-dir '$state_real/operational-inbox' --add-dir '$state_real/$2.inbox' --add-dir '$data_real/$2' --add-dir '$root_real/.agents/skills' --add-dir '$root_real/vendor/mattpocock-skills'"
 }
 
 claude_expected_launch() {  # <launch> <home> <id> <permission-flag>

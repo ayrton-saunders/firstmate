@@ -4040,13 +4040,12 @@ json_escape() {
 # --config-override itself is single-value (a second occurrence silently
 # discards the first, confirmed live), so this is the ONE place that must
 # also fold in agent.efficiencyLevel when a supported effort was requested.
-# Granted paths are real (symlink-resolved) directories/files under this
-# task's home, matching BRIEF_REAL's own resolution: the brief dir (covers
-# brief.md/launch-brief.md/report.md), the steering inbox directory (covers
-# every steer and its handled/ acknowledgement), and the status file itself.
+# Granted paths are real (symlink-resolved) directories/files: the task's
+# brief directory, steering inbox and status file, plus the two code paths
+# named by the worker's Pocock route.
 rovo_config_override_flag() {
-  local effort=$1 data_dir=$2 state_dir=$3 id=$4
-  local data_real state_real agent_json paths_json config_json
+  local effort=$1 data_dir=$2 state_dir=$3 id=$4 root=$5
+  local data_real state_real agent_json paths_json config_json d
   data_real=$(cd "$data_dir" && pwd -P) || return 1
   state_real=$(cd "$state_dir" && pwd -P) || return 1
   agent_json=
@@ -4057,6 +4056,13 @@ rovo_config_override_flag() {
     "$(json_escape "$data_real/$id")" \
     "$(json_escape "$state_real/$id.inbox")" \
     "$(json_escape "$state_real/$id.status")")
+  if [ -n "$root" ]; then
+    for d in "$root/.agents/skills/firstmate-pocock-workflow" "$root/vendor/mattpocock-skills"; do
+      if [ -d "$d" ]; then
+        paths_json+=",\"$(json_escape "$d")\""
+      fi
+    done
+  fi
   config_json="{${agent_json}\"toolPermissions\":{\"allowedExternalPaths\":[$paths_json]}}"
   printf -- '--config-override %s ' "$(shell_quote "$config_json")"
 }
@@ -4076,7 +4082,8 @@ rovo_config_override_flag() {
 # session where the skill name does not resolve - so every Claude launch,
 # fresh spawn and relaunch, in both permission modes, grants exactly those
 # task-channel directories. The skills grant is that directory, not the
-# checkout root, so the grant does not open the whole checkout. Paths resolve
+# checkout root, so the grant does not open the whole checkout. The pinned
+# vendor pack gets a separate worker grant outside skill discovery. Paths resolve
 # the way rovo_config_override_flag resolves them
 # (real paths under the task's home). The state channel dirs are created
 # lazily by their first record, so they are made here: an --add-dir naming a
@@ -4099,6 +4106,9 @@ claude_add_dirs_flag() {  # <kind> <state-dir> <data-dir> <code-root> <task-id>
     [ -d "$root_real/.agents/skills" ] || return 1
     mkdir -p "$state_real/operational-inbox" "$state_real/$id.inbox/handled" "$data_real/$id" || return 1
     dirs=("$state_real/operational-inbox" "$state_real/$id.inbox" "$data_real/$id" "$root_real/.agents/skills")
+    if [ -d "$root_real/vendor/mattpocock-skills" ]; then
+      dirs+=("$root_real/vendor/mattpocock-skills")
+    fi
     ;;
   esac
   for d in "${dirs[@]}"; do
@@ -4461,7 +4471,8 @@ if [ "$KIND" = ship ] || [ "$KIND" = scout ]; then
   BRIEF="$DATA/$ID/launch-brief.md"
   BRIEF_TMP="$DATA/$ID/.launch-brief.md.${BASHPID:-$$}"
   {
-    fm_brief_worker_role "$STATE" "$ID" "$FM_ROOT" &&
+    ROLE_CODE_ROOT=$(resolved_existing_dir "$FM_ROOT") &&
+      fm_brief_worker_role "$STATE" "$ID" "$ROLE_CODE_ROOT" &&
       printf '\n' &&
       cat "$SOURCE_BRIEF" &&
       if [ "$KIND" = ship ] && [ "$MODE" = no-mistakes ]; then
@@ -7679,7 +7690,7 @@ else
   LAUNCH=${LAUNCH//__CLAUDEATTRIBUTION__/,'"attribution":{"commit":"","pr":"","sessionUrl":false}'}
 fi
 if [ "$HARNESS" = rovo ]; then
-  ROVOCONFIGOVERRIDE=$(rovo_config_override_flag "$EFFORT" "$DATA" "$STATE" "$ID") || {
+  ROVOCONFIGOVERRIDE=$(rovo_config_override_flag "$EFFORT" "$DATA" "$STATE" "$ID" "${ROLE_CODE_ROOT:-}") || {
     echo "error: could not resolve this task's home paths for rovo's allowedExternalPaths grant" >&2
     exit 1
   }

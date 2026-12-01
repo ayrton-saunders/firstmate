@@ -8,7 +8,7 @@
       "*.txt",
       "docs/examples/*"
     ],
-    "description": "Tracked Markdown-like prose, including symlinked aliases, plus copyable documentation examples. Script headers, executable configuration, generated JSON evidence, and legal text keep their existing code/config/legal owners."
+    "description": "Tracked Markdown-like prose, including symlinked aliases, plus copyable documentation examples. Script headers, executable configuration, generated JSON evidence, and legal text keep their existing code/config/legal owners. The pinned upstream Pocock pack is data, not maintained Firstmate prose."
   },
   "allowedAudiences": [
     "public-product",
@@ -163,6 +163,10 @@
     },
     {
       "path": ".agents/skills/firstmate-orca/SKILL.md",
+      "audience": "agent-runtime"
+    },
+    {
+      "path": ".agents/skills/firstmate-pocock-workflow/SKILL.md",
       "audience": "agent-runtime"
     },
     {
