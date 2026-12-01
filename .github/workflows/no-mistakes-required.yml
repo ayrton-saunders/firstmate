@@ -3,7 +3,7 @@ run-name: "PR #${{ github.event.pull_request.number }} body compliance - ${{ git
 
 on:
   # Keep the original PR producer and its requested-head association, including
-  # first install. Focused decisions use base code, not the PR's code.
+  # first install. Classification uses base code, not the PR's code.
   pull_request:
     types: [opened, edited, synchronize, reopened]
     branches:
@@ -29,50 +29,31 @@ jobs:
       github.event.pull_request.user.login != 'github-actions[bot]' &&
       github.event.pull_request.user.login != 'dependabot[bot]'
     steps:
-      - name: Read trusted base qualification code
+      - name: Read trusted base classification code
         if: github.repository == 'ayrton-saunders/firstmate'
         uses: actions/checkout@v6
         with:
           ref: ${{ github.event.pull_request.base.sha }}
           persist-credentials: false
-      - name: Classify PR and qualify requested focused evidence
+      - name: Classify PR
         if: github.repository == 'ayrton-saunders/firstmate'
         id: focused
         env:
           GITHUB_TOKEN: ${{ github.token }}
-          FM_FOCUSED_EVIDENCE: ${{ runner.temp }}/focused-evidence
         run: |
-          if [ -f .github/verify-focused-upstream.py ]; then
+          # During rollout, the legacy base verifier still needs its removed
+          # execution environment. Require native attestation on those bases.
+          if [ -f .github/verify-focused-upstream.py ] && [ ! -f .github/focused-upstream.Dockerfile ]; then
             python3 .github/verify-focused-upstream.py --workflow
           else
-            # First install: the base has no focused owner yet. Only the
-            # original native action can qualify this personal-feature PR.
-            python3 - <<'PY'
-          import json
-          import os
-          with open(os.environ["GITHUB_EVENT_PATH"], encoding="utf-8") as stream:
-              event = json.load(stream)
-          if "firstmate-focused-upstream" in (event["pull_request"].get("body") or ""):
-              raise SystemExit("Focused qualification is not installed on the base.")
-          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as stream:
-              stream.write("route=native\n")
-          PY
+            echo 'route=native' >> "$GITHUB_OUTPUT"
           fi
-      - name: Retain fresh focused qualification evidence
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: focused-qualification-${{ github.run_id }}-${{ github.run_attempt }}
-          path: ${{ runner.temp }}/focused-evidence
-          if-no-files-found: ignore
       - name: Verify no-mistakes signature and pipeline attestation
         # The required job still reports on exempt PRs; only this step skips.
         if: >-
           github.repository != 'ayrton-saunders/firstmate' ||
           (steps.focused.outputs.route != 'below-threshold' &&
-           steps.focused.outputs.route != 'canonical-integration' &&
-           steps.focused.outputs.route != 'repaired-integration' &&
-           steps.focused.outputs.route != 'focused')
+           steps.focused.outputs.route != 'canonical-integration')
         uses: kunchenguid/no-mistakes/.github/actions/require-no-mistakes@f6441c96c352a18b9cadcaef6b6c7017e9ac3970 # v1.80.1
         with:
           exempt-authors: kunchenguid

@@ -18,11 +18,10 @@ Their costs are explicitly unmeasured rather than inferred from the CI-only samp
 
 The effective `main` branch rules read on November 14, 2026 from `GET /repos/ayrton-saunders/firstmate/rules/branches/main` require 22 contexts, all bound to GitHub Actions integration 15368, with `strict_required_status_checks_policy` off.
 They are marked **yes** in the table below.
-The recorded rule differs from the current recommended list in CONTRIBUTING: it also requires `Behavior tests (herdr-core)`, and does not require `Behavior portable serial 12` or the timing aggregate.
 Requiring `Full suite` matters because individual jobs can skip before an outside PR receives `full-ci`, and the required individual names alone do not enforce the go-ahead.
 
 Normal CI names below acquire the existing `Not run for label - ` prefix on an unrelated label event, so that event cannot replace a real failure under the required name.
-The `full-ci` trust/label policy and fork skip variables are unchanged.
+The `full-ci` trust/label policy is unchanged.
 The compliance workflow also triggers on body edits.
 
 ## Named inventory and verdicts
@@ -60,7 +59,7 @@ Each serial row is a distinct, disjoint assignment exposed by `fm-test-run.sh --
 | CI / macos-stock-bash | `Stock macOS Bash snapshot compatibility` | yes | Real Bash 3.2 parse sweep and snapshot/helper regressions with BSD tools; Linux assertions are not a substitute. | Successful execution 317-439s, median 387s; failed acquisitions execute nothing and wait 901s. | Keep, unchanged runner/pool and conditions. |
 | CI / invariants | `Repo invariants` | yes | Broken CLAUDE pointer/skill symlink or tracked private fleet paths; some local verification overlaps, but behavioral test success alone does not establish these invariants. | 6.1s. | Merge into another job as a future proposal, retaining every assertion. |
 | CI / full-suite | `Full suite` | yes | Missing outside-PR go-ahead or failed/cancelled dependencies; individual skipped jobs can otherwise look acceptable. | 3.4s. | Keep. |
-| Require no-mistakes / check | `PR must be raised via no-mistakes` | yes | Missing or stale attestation where required, or invalid requested focused evidence; see the [personal-fork statement policy](../CONTRIBUTING.md#personal-fork-statement-policy). | Unmeasured; base classification with verification where applicable. | Keep the required context. |
+| Require no-mistakes / check | `PR must be raised via no-mistakes` | yes | Missing or stale attestation where required, or unavailable classification data; see the [personal-fork statement policy](../CONTRIBUTING.md#personal-fork-statement-policy). | Unmeasured; base-owned classification and native verification where applicable. | Keep the required context. |
 
 ## What actually overlaps, and what removal costs
 
@@ -75,7 +74,7 @@ Each serial row is a distinct, disjoint assignment exposed by `fm-test-run.sh --
 - **Lint duplication:** every partition repeats workflow validation and backend-purity checks; shared shell dependencies are also analyzed from multiple roots intentionally.
   The measured cost is full ShellCheck root analysis, not duplicated workflow validation; removing external-source analysis or exclusions is not equivalent coverage.
   Keep those checks and the memory fallback; lint regression tests must also remain because they test the checker itself.
-- **No duplicate full portable suite:** the coverage guard proves disjoint membership; main-push duplication is already disabled on this fork through its existing variable.
+- **No duplicate full portable suite within a PR run:** the coverage guard checks that the portable lanes have disjoint membership.
   No removal of tests is justified by this evidence.
 
 ## Prerequisites and caches

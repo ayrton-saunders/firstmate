@@ -22,7 +22,7 @@ The shared no-mistakes gate lifecycle boundary is summarized in [architecture.md
 | `fm-bearings-board.sh`   | Build and arm the stable interactive `/bearings lavish` fleet board                  |
 | `fm-lavish-url.sh`       | Capture a website into an armed Lavish review and route its feedback to a project backlog |
 | `fm-secondmate-reconcile.sh` | Queue Bearings reconcile requests for later supervision delivery and ask each mismatched home through its durable inbox with a per-home cooldown |
-| `fm-update.sh`           | Isolated upstream preparation and publication proof, plus guarded origin consumption; procedure: [`updatefirstmate`](../.agents/skills/updatefirstmate/SKILL.md), exact interfaces: script header and help |
+| `fm-update.sh`           | Stages isolated upstream merges and guards origin consumption; for publication verification, see [`updatefirstmate`](../.agents/skills/updatefirstmate/SKILL.md), exact interfaces: script header and help |
 | `fm-secondmate-restart.sh` | Persist open conversational work, then restart eligible second mates or report the fallback outcome |
 | `fm-secondmate-restart-lib.sh` | Shared second-mate restart capability and persistence-request contract |
 | `fm-on.sh`               | Execute one tracked Firstmate command in a configured remote secondmate home, using its job worker except for the doctor bootstrap |
