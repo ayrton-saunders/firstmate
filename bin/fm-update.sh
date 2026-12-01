@@ -155,7 +155,7 @@ update_fetch() {
 prepare_upstream() {
   [ "$#" -eq 7 ] || { usage; exit 2; }
   local fork_url=$1 fork_default=$2 o=$3 upstream_url=$4 upstream_default=$5 u=$6 record=$7
-  local root branch common gitdir identity classification= retained paths
+  local root branch common gitdir identity classification='' retained paths
   if ! { update_source_url "$fork_url" && update_source_url "$upstream_url"; }; then update_refuse 'unsupported or malformed source identity'; fi
   [ "$fork_url" != "$upstream_url" ] || update_refuse 'fork and canonical sources must be distinct'
   if ! { update_sha "$o" && update_sha "$u"; }; then update_refuse 'source heads must be full commit SHAs'; fi
