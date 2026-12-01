@@ -28,9 +28,12 @@
 # The receipt binds the terminal observation to the canonical registration and
 # lets a restart finish fixed-path removal without executing state-file bytes.
 
+_FM_PR_LIB_DIR=${BASH_SOURCE[0]%/*}
+[ "$_FM_PR_LIB_DIR" != "${BASH_SOURCE[0]}" ] || _FM_PR_LIB_DIR=.
+_FM_PR_LIB_ROOT="$(cd "${_FM_PR_LIB_DIR:-/}/.." && pwd)"
 # shellcheck source=bin/fm-role-lib.sh
-. "$(dirname "${BASH_SOURCE[0]}")/fm-role-lib.sh"
-_FM_PR_LIB_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+. "${_FM_PR_LIB_DIR:-/}/fm-role-lib.sh"
+unset _FM_PR_LIB_DIR
 
 FM_PR_PROVIDER=
 FM_PR_URL=
