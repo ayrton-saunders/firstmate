@@ -1,0 +1,55 @@
+Synthetic PR #42 on loopback; parents from the local conflict resolution: 64f8e337afff6cadd899ff75950e14437756df45 = merge 74ca8ee1791430e67b4852a9a11beedfc78f116a cb96f01214c6219083a7778bb672f720ee729848
+
+resolved integration; no qualification or statement
+  base=74ca8ee1791430e67b4852a9a11beedfc78f116a  event head=64f8e337afff6cadd899ff75950e14437756df45
+  changed files: upstream-feature
+PR compliance route: canonical-integration
+  classify exit: 0 ; GITHUB_OUTPUT: route=canonical-integration
+  native action selected: false
+
+same PR after 21 linear repairs; fork main advanced
+  base=e1a6218dff7ed1b7e4c8a9ce2b407bfcfe3d76c0  event head=f8745b71748cedbed55e941fdc76e84bc3b54abf
+  changed files: bin/compatibility, upstream-feature
+PR compliance route: canonical-integration
+  classify exit: 0 ; GITHUB_OUTPUT: route=canonical-integration
+  native action selected: false
+
+extra merge in protected repair chain
+  base=e1a6218dff7ed1b7e4c8a9ce2b407bfcfe3d76c0  event head=3bd2ef8abd2a0213ec2bfa4497fda57c729933ec
+  changed files: bin/compatibility, upstream-feature
+PR compliance route: native
+  classify exit: 0 ; GITHUB_OUTPUT: route=native
+  native action selected: true
+
+personal bin change atop already imported U; claims old focused route
+  base=64f8e337afff6cadd899ff75950e14437756df45  event head=6fba2f64e56a15b256a924d21a0de06dafcb34a9
+  changed files: bin/feature
+PR compliance route: native
+  classify exit: 0 ; GITHUB_OUTPUT: route=native
+  native action selected: true
+  git/commits lookups: 6fba2f64e56a15b256a924d21a0de06dafcb34a9
+
+one-line documentation change atop imported U
+  base=64f8e337afff6cadd899ff75950e14437756df45  event head=50fd316a763ceb0e5928724355e2c020a4cab5d4
+  changed files: note.md
+PR compliance route: below-threshold
+  classify exit: 0 ; GITHUB_OUTPUT: route=below-threshold
+  native action selected: false
+  git/commits lookups: 50fd316a763ceb0e5928724355e2c020a4cab5d4
+
+stale event points at M after the PR advanced to H
+  base=74ca8ee1791430e67b4852a9a11beedfc78f116a  event head=64f8e337afff6cadd899ff75950e14437756df45
+PR compliance decision refused; native fallback prohibited.
+  classify exit: 1 ; GITHUB_OUTPUT: (empty)
+
+eligible merge on legacy trusted base
+  base=74ca8ee1791430e67b4852a9a11beedfc78f116a  event head=64f8e337afff6cadd899ff75950e14437756df45
+
+  classify exit: 0 ; GITHUB_OUTPUT: route=native
+  native action selected: true
+
+eligible merge without base classifier
+  base=74ca8ee1791430e67b4852a9a11beedfc78f116a  event head=64f8e337afff6cadd899ff75950e14437756df45
+
+  classify exit: 0 ; GITHUB_OUTPUT: route=native
+  native action selected: true

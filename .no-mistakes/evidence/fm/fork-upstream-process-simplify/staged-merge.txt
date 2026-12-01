@@ -1,0 +1,22 @@
+Disposable clean integration: O=74ca8ee1791430e67b4852a9a11beedfc78f116a U=fd7a2a6d13851fcf24eb9ced72dadbf8b98b01f9
+$ fm-update.sh --prepare-upstream <fork> main O <canonical> main U <record>
+Automatic merge went well; stopped before committing as requested
+preparation: merge-pending 74ca8ee1791430e67b4852a9a11beedfc78f116a..fd7a2a6d13851fcf24eb9ced72dadbf8b98b01f9
+fork-head: 74ca8ee1791430e67b4852a9a11beedfc78f116a
+upstream-head: fd7a2a6d13851fcf24eb9ced72dadbf8b98b01f9
+A  upstream-feature
+HEAD followed by MERGE_HEAD before local checks:
+74ca8ee1791430e67b4852a9a11beedfc78f116a
+fd7a2a6d13851fcf24eb9ced72dadbf8b98b01f9
+bin/mode.sh -> personal-mode; upstream-feature -> enabled
+committed: f3d159037e9e5456b1451eb9718d27b5639b91ce
+parents: 74ca8ee1791430e67b4852a9a11beedfc78f116a fd7a2a6d13851fcf24eb9ced72dadbf8b98b01f9
+tree: 3b2e64407aac461a1f22180db2d52c7639ee90a9
+$ fm-update.sh --prepare-upstream (inspect same attempt after commit)
+fork-head: 74ca8ee1791430e67b4852a9a11beedfc78f116a
+upstream-head: fd7a2a6d13851fcf24eb9ced72dadbf8b98b01f9
+candidate: f3d159037e9e5456b1451eb9718d27b5639b91ce
+tree: 3b2e64407aac461a1f22180db2d52c7639ee90a9
+Unpublished fork main: 74ca8ee1791430e67b4852a9a11beedfc78f116a
+Read-only canonical main: fd7a2a6d13851fcf24eb9ced72dadbf8b98b01f9
+Primary HEAD: 74ca8ee1791430e67b4852a9a11beedfc78f116a

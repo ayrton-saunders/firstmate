@@ -1,0 +1,18 @@
+Disposable guards integration: O=74ca8ee1791430e67b4852a9a11beedfc78f116a U=fd7a2a6d13851fcf24eb9ced72dadbf8b98b01f9
+$ prepare with a stale canonical pin
+update refused: source moved; reclassify in a new authorized attempt
+exit: 1
+$ prepare with the fork checkout rather than the task checkout
+update refused: preparation requires the dispatched linked isolated copy, never the primary
+exit: 1
+$ fm-update.sh --qualify-upstream <record> H H H O H <history> <evidence>
+usage: fm-update.sh [--consume-origin <full-sha>]
+       fm-update.sh --prepare-upstream <fork-url> <fork-default> <O> <canonical-url> <canonical-default> <U> <task-record-dir>
+exit: 2
+$ fm-update.sh --verify-landed <record> M
+usage: fm-update.sh [--consume-origin <full-sha>]
+       fm-update.sh --prepare-upstream <fork-url> <fork-default> <O> <canonical-url> <canonical-default> <U> <task-record-dir>
+exit: 2
+Unpublished fork main: 74ca8ee1791430e67b4852a9a11beedfc78f116a
+Read-only canonical main: fd7a2a6d13851fcf24eb9ced72dadbf8b98b01f9
+Primary HEAD: 74ca8ee1791430e67b4852a9a11beedfc78f116a

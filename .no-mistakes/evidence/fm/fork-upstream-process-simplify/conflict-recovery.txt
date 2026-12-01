@@ -1,0 +1,27 @@
+Disposable conflict integration: O=74ca8ee1791430e67b4852a9a11beedfc78f116a U=cb96f01214c6219083a7778bb672f720ee729848
+$ fm-update.sh --prepare-upstream <fork> main O <canonical> main U <record>
+Auto-merging bin/mode.sh
+CONFLICT (content): Merge conflict in bin/mode.sh
+Automatic merge failed; fix conflicts and then commit the result.
+update refused: merge conflicts; preserve the index and resolve the recorded paths
+exit: 1
+Recorded conflicted paths:
+bin/mode.sh
+UU bin/mode.sh
+A  upstream-feature
+Keep fork mode and retain the separate upstream feature:
+HEAD followed by MERGE_HEAD before local checks:
+74ca8ee1791430e67b4852a9a11beedfc78f116a
+cb96f01214c6219083a7778bb672f720ee729848
+bin/mode.sh -> personal-mode; upstream-feature -> enabled
+committed: 64f8e337afff6cadd899ff75950e14437756df45
+parents: 74ca8ee1791430e67b4852a9a11beedfc78f116a cb96f01214c6219083a7778bb672f720ee729848
+tree: 3b2e64407aac461a1f22180db2d52c7639ee90a9
+$ fm-update.sh --prepare-upstream (inspect same attempt after commit)
+fork-head: 74ca8ee1791430e67b4852a9a11beedfc78f116a
+upstream-head: cb96f01214c6219083a7778bb672f720ee729848
+candidate: 64f8e337afff6cadd899ff75950e14437756df45
+tree: 3b2e64407aac461a1f22180db2d52c7639ee90a9
+Unpublished fork main: 74ca8ee1791430e67b4852a9a11beedfc78f116a
+Read-only canonical main: cb96f01214c6219083a7778bb672f720ee729848
+Primary HEAD: 74ca8ee1791430e67b4852a9a11beedfc78f116a
