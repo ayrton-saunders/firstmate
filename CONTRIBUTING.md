@@ -30,32 +30,21 @@ The head must still match the event; the live base may have advanced before clas
 At or below both size limits and outside shared machinery, the usual required checks suffice without a statement.
 Missing or inconsistent classification data does not grant an exemption.
 
-Any PR that adds, changes, or removes [`.github/upstream-repairs.json`](.github/upstream-repairs.json) takes the native no-mistakes path, even on a canonical fast-forward or merge.
-Both integration exemptions require the verifier to confirm that the PR leaves this file unchanged against a stable live base.
+A fast-forward from the PR event base to a canonical commit, or a fork PR with one canonical merge followed by zero or more ordinary single-parent repairs, is exempt regardless of size or conflicts.
+The merge's first parent must be the PR event base and its second parent must bring in new canonical default-branch ancestry.
+The verifier walks at most 20 repair commits and uses the ordinary size and path rules when it finds no qualifying integration.
+Ancestry establishes what was integrated, not the correctness of the resolved tree or whether a subsequent commit is an in-scope repair; the [integration procedure](.agents/skills/updatefirstmate/SKILL.md) owns that review and landing.
+The exemption does not change the other required checks.
 
-Without post-merge repairs, a canonical integration is exempt regardless of size or conflicts if its head is a canonical fast-forward from the event's fork base or a fork merge whose first parent is that base and whose second parent brings in new canonical default-branch ancestry.
-Ancestry establishes what was integrated, not the correctness of the resolved tree.
-Only a clean canonical integration with unchanged personal paths and a live base matching the event base can qualify for fresh focused evidence.
-If an eligible canonical PR requests focused evidence, an invalid request fails the check; for a conflicted merge, use the ancestry exemption without requesting clean focused evidence.
-
-With post-merge repairs, ancestry alone does not suffice: the `repaired-integration` route requires a separate no-mistakes PR to land the approval on the personal fork before the merge is rebuilt.
-The merge must have the event base as its first parent and bring in new canonical default-branch ancestry through its second parent.
-The approval binds that second parent, the fork tree before the merge, the resolved merge tree, and the complete Git delta of each subsequent nonempty, single-parent repair in order.
-Only the approval file is excluded from the two tree fingerprints so the approval can land without invalidating itself; the merge and every repair must leave that file identical to the event base.
-The approval must still be present and applicable on the live base; withdrawing it prevents a pending check from using it.
-No candidate file, PR text, label, comment, review or private updater evidence can substitute for that approval.
-If the repairs cannot be verified, the ordinary size and path rules still apply.
-Neither exemption changes the other required checks, delivery path or merge authority.
-
-The policy takes effect once the PR base contains the updated verifier; the first-install bootstrap on a base with no verifier still uses the native action and refuses a focused declaration.
+The new policy takes effect once the PR base contains the updated verifier; a base with the legacy verifier or no verifier uses the native action.
 Canonical and other repositories retain their existing native behavior.
 The check retains the existing CI trust model: the Actions context is not independent authentication of its producer, and the native attestation remains author-editable PR-body data.
-Local fixtures check the decision and sandbox boundaries, not hosted publication; all required contexts and their Actions app bindings remain unchanged.
+Local fixtures check the classification and attestation behavior, not hosted publication; all required contexts and their Actions app bindings remain unchanged.
 
 ## Workflow
 
 Follow these steps when the native statement is required.
-For upstream integrations on the personal fork, follow the [`updatefirstmate` workflow](.agents/skills/updatefirstmate/SKILL.md), including its draft, approval and rebuild steps when there are post-merge repairs.
+For upstream integrations on the personal fork, follow the [`updatefirstmate` workflow](.agents/skills/updatefirstmate/SKILL.md).
 For other exempt personal-fork changes, use the ordinary fork PR path and pass the usual required checks.
 
 1. Fork the repo, then clone the parent repo or set your local `origin` back to the parent (`git@github.com:kunchenguid/firstmate.git`).

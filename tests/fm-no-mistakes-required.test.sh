@@ -1,7 +1,6 @@
 #!/usr/bin/env bash
-# Executable focused workflow/bootstrap and pinned shared native-action tests.
+# Executable personal-fork classification and pinned shared native-action tests.
 # These controlled author-editable fixtures are not native execution proof.
-# Focused qualification is tested independently of the native-body baseline.
 set -u
 
 # shellcheck source=tests/lib.sh disable=SC1091
@@ -125,9 +124,9 @@ test_test_override_requires_recorded_opt_in() {
 }
 
 fetch_shared_verifier
-FM_NATIVE_TEST_VERIFIER="$VERIFY" python3 "$(dirname "${BASH_SOURCE[0]}")/fm-no-mistakes-focused.py" \
-  || fail "focused Git correspondence regressions failed"
-pass "focused Git correspondence is independently reconstructed, not body-authenticated"
+python3 "$(dirname "${BASH_SOURCE[0]}")/fm-no-mistakes-focused.py" \
+  || fail "personal-fork classification regressions failed"
+pass "canonical ancestry and statement threshold classification"
 test_matching_head_and_completed_steps_pass
 test_mismatched_head_fails_with_both_shas
 test_missing_head_fails

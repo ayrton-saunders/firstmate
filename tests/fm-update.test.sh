@@ -684,7 +684,7 @@ test_upstream_preparation() {
     esac
     if [ "$mode" = interrupted ]; then
       mkdir -p "$w/attempt"
-      printf 'unrecognized interrupted evidence\n' > "$w/attempt/events"
+      printf 'unrecognized interrupted evidence\n' > "$w/attempt/identity"
     fi
     rc=0
     out=$(run_prepare "$w" "$o" "$u") || rc=$?
@@ -694,18 +694,28 @@ test_upstream_preparation() {
       conflict)
         [ "$rc" -ne 0 ] || fail 'conflict returned success'
         git -C "$w/candidate" ls-files -u | grep -q . || fail 'conflict not retained'
+        [ "$(< "$w/attempt/conflicted-paths")" = README.md ] || fail 'original conflict not recorded'
         printf 'resolved\n' > "$w/candidate/README.md"
         git -C "$w/candidate" add -A
         git -C "$w/candidate" commit -qm resolution
         out=$(run_prepare "$w" "$o" "$u") || fail 'resolved candidate not inspectable'
-        assert_contains "$out" 'conflict-history: conflicted' 'clean resolution retains conflict provenance'
+        [ "$(< "$w/attempt/conflicted-paths")" = README.md ] || fail 'retry lost original conflicted path'
+        [ "$(git -C "$w/candidate" show -s --format=%P HEAD)" = "$o $u" ] || fail 'resolved merge has wrong parents'
         ;;
       interrupted)
         [ "$rc" -ne 0 ] || fail 'unknown prior attempt accepted'
         [ "$(git -C "$w/candidate" rev-parse HEAD)" = "$o" ] || fail 'unknown attempt mutated'
+        [ "$(< "$w/attempt/identity")" = 'unrecognized interrupted evidence' ] || fail 'unknown attempt overwritten'
         ;;
       *)
         [ "$rc" -eq 0 ] || fail "preparation $mode refused: $out"
+        [ "$(git -C "$w/candidate" rev-parse HEAD)" = "$o" ] || fail 'preparation committed before local checks'
+        [ -f "$w/attempt/conflicted-paths" ] && [ ! -s "$w/attempt/conflicted-paths" ] || fail 'clean conflict list missing or nonempty'
+        if [ "$mode" != contained ]; then
+          [ "$(git -C "$w/candidate" rev-parse MERGE_HEAD)" = "$u" ] || fail 'wrong pending merge target'
+          git -C "$w/candidate" commit -qm integration || fail 'could not commit prepared merge'
+          [ "$(git -C "$w/candidate" show -s --format=%P HEAD)" = "$o $u" ] || fail 'merge has wrong parents'
+        fi
         h=$(git -C "$w/candidate" rev-parse HEAD)
         git -C "$w/candidate" merge-base --is-ancestor "$o" "$h" || fail 'fork ancestry lost'
         git -C "$w/candidate" merge-base --is-ancestor "$u" "$h" || fail 'canonical ancestry lost'
@@ -716,349 +726,6 @@ test_upstream_preparation() {
     esac
   done
   pass 'contained/FF/divergent/conflicted/empty histories preserve ancestry, behavior and interrupted evidence'
-}
-
-run_proof() {
-  local w=$1; shift
-  FM_ROOT_OVERRIDE="$w/candidate" FM_HOME="$w/home" FM_STATE_OVERRIDE="$w/home/state" \
-    FM_DATA_OVERRIDE="$w/home/data" FM_CONFIG_OVERRIDE="$w/home/config" \
-    FM_PROJECTS_OVERRIDE="$w/home/projects" "$UPDATE" "$@" 2>&1
-}
-
-test_focused_upstream_qualification() {
-  local w o u h t m out mode rc main_before
-  for mode in ff divergent conflict empty; do
-    w=$(new_world "focused-$mode")
-    prepare_world "$w"
-    o=$(git -C "$w/main" rev-parse HEAD)
-    main_before=$o
-    printf 'echo upstream\n' > "$w/upstream/bin/tool.sh"
-    printf 'canonical\n' > "$w/upstream/README.md"
-    git -C "$w/upstream" add -A
-    git -C "$w/upstream" commit -qm canonical
-    if [ "$mode" = empty ]; then git -C "$w/upstream" revert --no-edit HEAD >/dev/null; fi
-    git -C "$w/upstream" push -q origin main
-    u=$(git -C "$w/upstream" rev-parse HEAD)
-    case "$mode" in
-      divergent|conflict)
-        cat > "$w/seed/personal.sh" <<'SH'
-test "$(bash "$(dirname "$0")/bin/tool.sh")" = upstream
-SH
-        if [ "$mode" = conflict ]; then printf 'personal\n' > "$w/seed/README.md"; fi
-        git -C "$w/seed" add -A
-        git -C "$w/seed" commit -qm personal
-        git -C "$w/seed" push -q origin main
-        o=$(git -C "$w/seed" rev-parse HEAD)
-        git -C "$w/candidate" fetch -q origin
-        git -C "$w/candidate" merge -q --ff-only "$o"
-        ;;
-    esac
-    rc=0
-    out=$(run_prepare "$w" "$o" "$u") || rc=$?
-    if [ "$mode" = conflict ]; then
-      [ "$rc" -ne 0 ] || fail 'focused fixture did not actually conflict'
-      git -C "$w/candidate" ls-files -u | grep -q . || fail 'missing real conflict'
-      printf 'personal and canonical\n' > "$w/candidate/README.md"
-      git -C "$w/candidate" add README.md
-      git -C "$w/candidate" commit -qm 'resolve actual README conflict'
-    else
-      [ "$rc" -eq 0 ] || fail "focused preparation refused: $out"
-    fi
-    h=$(git -C "$w/candidate" rev-parse HEAD)
-    # Real local inspection and executable results, not intercepted native stages
-    # or authenticated forge evidence. Publication/CI remain the caller's duty.
-    {
-      printf 'Focused inspection at %s\n' "$h"
-      git -C "$w/candidate" diff "$o...$u" --
-      git -C "$w/candidate" diff "$u" "$h" --
-      printf 'Command: bash bin/tool.sh\n'
-      bash "$w/candidate/bin/tool.sh" || fail 'focused tool execution failed'
-      if [ -e "$w/candidate/personal.sh" ]; then
-        printf 'Command: bash personal.sh\n'
-        bash "$w/candidate/personal.sh" || fail 'actual personal interoperability failed'
-      fi
-      printf 'Exit: 0\n'
-    } > "$w/evidence"
-    git -C "$w/candidate" push -q origin integration
-    t=$(printf 'focused tested merge\n' | git -C "$w/candidate" commit-tree "$h^{tree}" -p "$o" -p "$h")
-    # Execute against the exact tested merge tree without another editable copy.
-    git -C "$w/candidate" show "$t:bin/tool.sh" > "$w/tested-tool.sh"
-    bash "$w/tested-tool.sh" >> "$w/evidence" || fail 'tested merge behavior failed'
-    out=$(run_proof "$w" --qualify-upstream --focused "$w/attempt" "$h" "$h" "$t" "$o" "$t" clean "$w/evidence") \
-      || fail "truthful focused evidence refused: $out"
-    assert_contains "$out" 'evidence-kind: focused' 'focused evidence is never labeled native'
-    if [ "$mode" = conflict ]; then
-      assert_contains "$out" 'conflict-history: conflicted' 'focused qualification retains actual conflict provenance'
-    fi
-    m=$(printf 'actual focused landing\n' | git -C "$w/candidate" commit-tree "$h^{tree}" -p "$o" -p "$h")
-    git -C "$w/candidate" push -q origin "$m:refs/heads/main"
-    out=$(run_proof "$w" --verify-landed "$w/attempt" "$m") || fail "focused landed proof refused: $out"
-    assert_contains "$out" "verified-origin: $m" 'focused qualification retains exact landing correspondence'
-    [ "$(git -C "$w/main" rev-parse HEAD)" = "$main_before" ] || fail 'focused proof moved active source'
-  done
-  pass 'real FF/divergent/conflicted/ancestry-only integrations accept truthful focused inspection and execution evidence'
-}
-
-test_focused_qualification_refusals() {
-  local w o u h t m inspection tested base evidence out mode rc tree
-  for mode in inspection-head test-head missing-evidence canonical-race head-race base-race merge-parents merge-tree unknown landed-parents landed-tree; do
-    w=$(new_world "focused-refusal-$mode")
-    prepare_world "$w"
-    o=$(git -C "$w/main" rev-parse HEAD)
-    printf 'echo upstream\n' > "$w/upstream/bin/tool.sh"
-    git -C "$w/upstream" add -A
-    git -C "$w/upstream" commit -qm canonical
-    git -C "$w/upstream" push -q origin main
-    u=$(git -C "$w/upstream" rev-parse HEAD)
-    run_prepare "$w" "$o" "$u" >/dev/null || fail 'focused refusal preparation failed'
-    h=$(git -C "$w/candidate" rev-parse HEAD)
-    tree=$(git -C "$w/candidate" rev-parse "$h^{tree}")
-    {
-      printf 'Inspection at %s\n' "$h"
-      git -C "$w/candidate" diff "$o" "$h" --
-      printf 'Command: bash bin/tool.sh\n'
-      bash "$w/candidate/bin/tool.sh" || fail 'focused refusal fixture execution failed'
-      printf 'Exit: 0\n'
-    } > "$w/evidence"
-    git -C "$w/candidate" push -q origin integration
-    t=$(printf 'tested merge\n' | git -C "$w/candidate" commit-tree "$tree" -p "$o" -p "$h")
-    inspection=$h; tested=$t; base=$o; evidence="$w/evidence"
-    case "$mode" in
-      inspection-head) inspection=$o ;;
-      test-head) tested=$o ;;
-      missing-evidence) evidence="$w/absent-evidence" ;;
-      canonical-race)
-        printf 'later upstream\n' >> "$w/upstream/README.md"
-        git -C "$w/upstream" add -A
-        git -C "$w/upstream" commit -qm 'later canonical'
-        git -C "$w/upstream" push -q origin main
-        ;;
-      head-race)
-        m=$(printf 'later published head\n' | git -C "$w/candidate" commit-tree "$tree" -p "$h")
-        git -C "$w/candidate" push -q origin "$m:refs/heads/integration"
-        ;;
-      base-race) bump_origin "$w" readme ;;
-      merge-parents) t=$(printf 'wrong tested parents\n' | git -C "$w/candidate" commit-tree "$tree" -p "$h" -p "$o"); tested=$t ;;
-      merge-tree) t=$(printf 'wrong tested tree\n' | git -C "$w/candidate" commit-tree "$o^{tree}" -p "$o" -p "$h"); tested=$t ;;
-      unknown) printf 'unknown\n' >> "$w/attempt/events" ;;
-    esac
-    rc=0
-    out=$(run_proof "$w" --qualify-upstream --focused "$w/attempt" "$h" "$inspection" "$tested" "$base" "$t" clean "$evidence") || rc=$?
-    case "$mode" in
-      landed-parents|landed-tree)
-        [ "$rc" -eq 0 ] || fail "valid focused qualification refused before landing: $out"
-        if [ "$mode" = landed-parents ]; then
-          m=$(printf 'wrong landed parents\n' | git -C "$w/candidate" commit-tree "$tree" -p "$h" -p "$o")
-        else
-          m=$(printf 'wrong landed tree\n' | git -C "$w/candidate" commit-tree "$o^{tree}" -p "$o" -p "$h")
-        fi
-        git -C "$w/candidate" push -q origin "$m:refs/heads/main"
-        rc=0
-        out=$(run_proof "$w" --verify-landed "$w/attempt" "$m") || rc=$?
-        [ "$rc" -ne 0 ] || fail "focused $mode accepted"
-        assert_contains "$out" 'published result differs' 'exact focused landing correspondence enforced'
-        assert_absent "$w/attempt/landings" 'invalid focused landing recorded'
-        ;;
-      *)
-        [ "$rc" -ne 0 ] || fail "unsafe focused $mode qualified"
-        assert_absent "$w/attempt/qualifications" 'unsafe focused qualification recorded'
-        ;;
-    esac
-    [ "$(git -C "$w/main" rev-parse HEAD)" = "$o" ] || fail 'focused refusal changed active source'
-  done
-  pass 'focused evidence cannot bypass final coverage, fresh targets, provenance, exact tested merge or landed parents/tree'
-}
-
-test_published_qualification_and_landing() {
-  local w o u h t m base review tested history mode rc out lost
-  for mode in valid review-repair test-repair ancestry head-race base-race landed-race tested-tree empty unknown conflict; do
-    w=$(new_world "proof-$mode")
-    prepare_world "$w"
-    o=$(git -C "$w/main" rev-parse HEAD)
-    printf 'canonical change\n' >> "$w/upstream/README.md"
-    git -C "$w/upstream" add -A
-    git -C "$w/upstream" commit -qm canonical
-    if [ "$mode" = empty ]; then git -C "$w/upstream" revert --no-edit HEAD >/dev/null; fi
-    git -C "$w/upstream" push -q origin main
-    u=$(git -C "$w/upstream" rev-parse HEAD)
-    run_prepare "$w" "$o" "$u" >/dev/null || fail 'proof preparation failed'
-    h=$(git -C "$w/candidate" rev-parse HEAD)
-    printf 'fixture normal Review/Test evidence\n' > "$w/evidence"
-    if [ "$mode" = ancestry ]; then
-      lost=$(printf 'pipeline replay losing canonical identity\n' | git -C "$w/candidate" commit-tree "$h^{tree}" -p "$o")
-      # Model a pipeline replacement as a separate object, retaining the
-      # prepared candidate under integration; no reset/force operation is used.
-      git -C "$w/candidate" checkout -q --detach "$lost"
-      rc=0
-      out=$(run_proof "$w" --qualify-upstream "$w/attempt" "$lost" "$lost" "$lost" "$o" "$lost" clean "$w/evidence") || rc=$?
-      [ "$rc" -ne 0 ] || fail 'rewritten ancestry qualified'
-      assert_contains "$out" 'lost fork or canonical ancestry' 'actual pipeline replay cannot qualify'
-      git -C "$w/candidate" merge-base --is-ancestor "$u" integration || fail 'original candidate not preserved'
-      continue
-    fi
-    git -C "$w/candidate" push -q origin integration
-    base=$o
-    t=$(printf 'tested synthetic merge\n' | git -C "$w/candidate" commit-tree "$h^{tree}" -p "$base" -p "$h")
-    review=$h; tested=$h; history=clean
-    # This is intercepted pipeline evidence, never a real attestation or PR.
-    printf 'fixture normal Review/Test evidence\n' > "$w/evidence"
-    case "$mode" in
-      review-repair) review=$o ;;
-      test-repair) tested=$o ;;
-      unknown) printf 'conflicted\n' >> "$w/attempt/events"; history=unknown ;;
-      tested-tree)
-        t=$(printf 'different tested tree\n' | git -C "$w/candidate" commit-tree "$(git -C "$w/candidate" mktree < /dev/null)" -p "$base" -p "$h") ;;
-      conflict) history=conflicted ;;
-      head-race)
-        # A pipeline lane moves the published branch while the retained caller
-        # still holds H. Only a fresh publication read can catch this race.
-        lost=$(printf 'later published pipeline head\n' | git -C "$w/candidate" commit-tree "$h^{tree}" -p "$h")
-        git -C "$w/candidate" push -q origin "$lost:refs/heads/integration"
-        ;;
-      base-race)
-        bump_origin "$w" readme
-        ;;
-    esac
-    rc=0
-    out=$(run_proof "$w" --qualify-upstream "$w/attempt" "$h" "$review" "$tested" "$base" "$t" "$history" "$w/evidence") || rc=$?
-    case "$mode" in
-      valid|landed-race|conflict)
-        [ "$rc" -eq 0 ] || fail "valid qualification refused: $out"
-        if [ "$mode" = conflict ]; then
-          assert_contains "$out" "approval-required: conflict resolution bound to $h" 'conflict approval candidate bound'
-          out=$(run_proof "$w" --qualify-upstream "$w/attempt" "$h" "$review" "$tested" "$base" "$t" clean "$w/evidence")
-          assert_contains "$out" 'conflict-history: conflicted' 'later clean evidence cannot erase known conflict'
-        fi
-        m=$(printf 'actual landed commit\n' | git -C "$w/candidate" commit-tree "$h^{tree}" -p "$base" -p "$h")
-        if [ "$mode" = landed-race ]; then
-          bump_origin "$w" readme
-          git -C "$w/candidate" fetch -q origin
-          base=$(git -C "$w/candidate" rev-parse origin/main)
-          m=$(printf 'merge after base moved\n' | git -C "$w/candidate" commit-tree "$h^{tree}" -p "$base" -p "$h")
-        fi
-        git -C "$w/candidate" push -q origin "$m:refs/heads/main"
-        rc=0
-        out=$(run_proof "$w" --verify-landed "$w/attempt" "$m") || rc=$?
-        if [ "$mode" = landed-race ]; then
-          [ "$rc" -ne 0 ] || fail 'last-moment base movement consumed'
-        else
-          [ "$rc" -eq 0 ] || fail "landed proof refused: $out"
-          assert_contains "$out" "verified-origin: $m" 'actual published merge proved'
-          run_proof "$w" --verify-landed "$w/attempt" "$m" >/dev/null || fail 'repeat landing proof failed'
-        fi
-        [ "$(git -C "$w/main" rev-parse HEAD)" = "$o" ] || fail 'proof moved active source'
-        ;;
-      *)
-        [ "$rc" -ne 0 ] || fail "unsafe qualification $mode accepted"
-        [ ! -e "$w/attempt/qualifications" ] || fail 'unsafe candidate got qualification'
-        [ "$mode" != head-race ] || assert_contains "$out" 'published head moved' 'fresh published-head equality closes the retained-caller race'
-        if [ "$mode" = unknown ]; then
-          for history in clean conflicted clean; do
-            rc=0
-            out=$(run_proof "$w" --qualify-upstream "$w/attempt" "$h" "$h" "$h" "$base" "$t" "$history" "$w/evidence") || rc=$?
-            [ "$rc" -ne 0 ] || fail 'unknown history cleared by later clean/conflicted evidence'
-            assert_contains "$out" 'unknown conflict history' 'unknown provenance remains unknown after known conflict'
-          done
-        fi
-        ;;
-    esac
-  done
-  pass 'final ancestry, actual Review/Test heads, conflict provenance, publication/head/base races and actual landed tree are checked'
-}
-
-test_unknown_provenance_survives_interrupted_conflicted_retry() {
-  local w o u h t m out rc retained history mode
-  for mode in pipeline preparation; do
-  w=$(new_world "proof-interrupted-unknown-$mode")
-  prepare_world "$w"
-  o=$(git -C "$w/main" rev-parse HEAD)
-  printf 'canonical change\n' >> "$w/upstream/README.md"
-  git -C "$w/upstream" add -A
-  git -C "$w/upstream" commit -qm canonical
-  git -C "$w/upstream" push -q origin main
-  u=$(git -C "$w/upstream" rev-parse HEAD)
-  if [ "$mode" = preparation ]; then
-    cat > "$w/interrupt-prepare.bash" <<'SH'
-set -T
-interrupt_after_merge() {
-  if [ -f "$INTERRUPT_EVENTS" ] && [ "$(< "$INTERRUPT_EVENTS")" = unknown ] \
-    && [ "$(git -C "$INTERRUPT_ROOT" rev-parse HEAD)" != "$INTERRUPT_HEAD" ]; then
-    trap - DEBUG
-    kill -KILL "$$"
-  fi
-}
-trap interrupt_after_merge DEBUG
-SH
-    rc=0
-    out=$(BASH_ENV="$w/interrupt-prepare.bash" INTERRUPT_EVENTS="$w/attempt/events" \
-      INTERRUPT_ROOT="$w/candidate" INTERRUPT_HEAD="$o" run_prepare "$w" "$o" "$u") || rc=$?
-    [ "$rc" -eq 137 ] || fail "preparation was not interrupted after merge: $rc $out"
-    [ "$(< "$w/attempt/events")" = unknown ] || fail 'interrupted preparation classified its result'
-    git -C "$w/candidate" merge-base --is-ancestor "$u" HEAD || fail 'preparation interrupted before merge'
-  else
-    run_prepare "$w" "$o" "$u" >/dev/null || fail 'interruption preparation failed'
-  fi
-  h=$(git -C "$w/candidate" rev-parse HEAD)
-  git -C "$w/candidate" push -q origin integration
-  t=$(printf 'tested merge\n' | git -C "$w/candidate" commit-tree "$h^{tree}" -p "$o" -p "$h")
-  printf 'fixture normal Review/Test evidence\n' > "$w/evidence"
-  if [ "$mode" = pipeline ]; then
-    run_proof "$w" --qualify-upstream "$w/attempt" "$h" "$h" "$h" "$o" "$t" clean "$w/evidence" >/dev/null \
-      || fail 'initial qualification failed'
-    history=unknown
-  else
-    history=conflicted
-  fi
-  retained=$(< "$w/attempt/events")
-  rc=0
-  out=$(run_proof "$w" --qualify-upstream "$w/attempt" "$h" "$h" "$h" "$o" "$t" "$history" "$w/evidence") || rc=$?
-  [ "$rc" -ne 0 ] || fail 'unknown provenance accepted'
-  if [ "$mode" = preparation ]; then
-    assert_contains "$out" 'unknown conflict history' 'interrupted preparation cannot qualify'
-    [ "$(< "$w/attempt/events")" = "$(printf '%s\nunknown\nconflicted' "$retained")" ] \
-      || fail 'qualification did not retain initial unknown before recording conflict'
-  fi
-  retained=$(< "$w/attempt/events")
-  cat > "$w/interrupt.bash" <<'SH'
-set -T
-interrupt_after_conflict() {
-  if [ "$(tail -1 "$INTERRUPT_EVENTS")" = conflicted ] \
-    && [ "$(< "$INTERRUPT_EVENTS")" != "$INTERRUPT_BEFORE" ]; then
-    trap - DEBUG
-    kill -KILL "$$"
-  fi
-}
-trap interrupt_after_conflict DEBUG
-SH
-  rc=0
-  out=$(BASH_ENV="$w/interrupt.bash" INTERRUPT_EVENTS="$w/attempt/events" INTERRUPT_BEFORE="$retained" \
-    run_proof "$w" --qualify-upstream "$w/attempt" "$h" "$h" "$h" "$o" "$t" conflicted "$w/evidence") || rc=$?
-  [ "$rc" -eq 137 ] || fail "conflicted retry was not interrupted after its persisted event: $rc $out"
-  [ "$(< "$w/attempt/events")" = "$(printf '%s\nunknown\nconflicted' "$retained")" ] \
-    || fail 'interruption did not preserve full history with the new conflict event'
-  rc=0
-  out=$(run_prepare "$w" "$o" "$u") || rc=$?
-  [ "$rc" -eq 0 ] || fail "preparation retry failed: $out"
-  assert_contains "$out" 'conflict-history: unknown' 'preparation retry must preserve unknown provenance'
-  for history in clean conflicted; do
-    rc=0
-    out=$(run_proof "$w" --qualify-upstream "$w/attempt" "$h" "$h" "$h" "$o" "$t" "$history" "$w/evidence") || rc=$?
-    [ "$rc" -ne 0 ] || fail 'interrupted unknown provenance became eligible'
-    assert_contains "$out" 'unknown conflict history' 'qualification retry must retain unknown provenance'
-  done
-  m=$(printf 'landed merge\n' | git -C "$w/candidate" commit-tree "$h^{tree}" -p "$o" -p "$h")
-  git -C "$w/candidate" push -q origin "$m:refs/heads/main"
-  rc=0
-  out=$(run_proof "$w" --verify-landed "$w/attempt" "$m") || rc=$?
-  [ "$rc" -ne 0 ] || fail 'interrupted unknown provenance permitted landed verification'
-  if [ "$mode" = pipeline ]; then
-    assert_contains "$out" 'unknown conflict provenance' 'old qualification must not bypass unknown provenance'
-  else
-    assert_absent "$w/attempt/qualifications" 'interrupted preparation gained a qualification'
-  fi
-  assert_absent "$w/attempt/landings" 'unknown provenance recorded a verified landing'
-  done
-  pass 'unknown provenance survives interrupted preparation and conflicted retries across preparation, qualification and landing'
 }
 
 test_preparation_refusals_preserve_active_sources() {
@@ -1102,61 +769,6 @@ test_preparation_refusals_preserve_active_sources() {
   pass 'moving identities, dirty/detached/active/shallow/mismatched and primary preparation refuse without active-source effects'
 }
 
-test_semantic_repair_requires_final_evidence_not_approval() {
-  local w o u h repaired t out rc
-  w=$(new_world semantic-repair)
-  prepare_world "$w"
-  # Fork behavior depends on a shared runtime input. Upstream changes that input
-  # without touching the new fork script, so Git reports no textual conflict.
-  cat > "$w/seed/personal.sh" <<'SH'
-#!/usr/bin/env bash
-cd "$(dirname "$0")"
-[ "$(head -1 README.md)" = r1 ] || exit 7
-printf 'personal behavior\n'
-SH
-  git -C "$w/seed" add -A
-  git -C "$w/seed" commit -qm personal
-  git -C "$w/seed" push -q origin main
-  o=$(git -C "$w/seed" rev-parse HEAD)
-  git -C "$w/candidate" fetch -q origin
-  git -C "$w/candidate" merge -q --ff-only "$o"
-  [ "$(bash "$w/candidate/personal.sh")" = 'personal behavior' ] || fail 'original customization does not work'
-  printf 'changed runtime input\n' > "$w/upstream/README.md"
-  git -C "$w/upstream" add -A
-  git -C "$w/upstream" commit -qm upstream
-  git -C "$w/upstream" push -q origin main
-  u=$(git -C "$w/upstream" rev-parse HEAD)
-  out=$(run_prepare "$w" "$o" "$u") || fail 'semantic fixture unexpectedly textually conflicted'
-  assert_contains "$out" 'conflict-history: clean' 'semantic regression is textually clean'
-  h=$(git -C "$w/candidate" rev-parse HEAD)
-  rc=0
-  bash "$w/candidate/personal.sh" >/dev/null || rc=$?
-  [ "$rc" -eq 7 ] || fail 'focused behavior test missed semantic regression'
-  git -C "$w/candidate" push -q origin integration
-  t=$(printf 'tested broken merge\n' | git -C "$w/candidate" commit-tree "$h^{tree}" -p "$o" -p "$h")
-  printf 'intercepted normal Test rejects lost customization\n' > "$w/evidence"
-  rc=0
-  out=$(run_proof "$w" --qualify-upstream "$w/attempt" "$h" "$h" "$o" "$o" "$t" clean "$w/evidence") || rc=$?
-  [ "$rc" -ne 0 ] || fail 'failed semantic Test qualified'
-  # Model the existing pipeline's in-scope repair, not a second manual review.
-  printf '#!/usr/bin/env bash\nprintf "personal behavior\\n"\n' > "$w/candidate/personal.sh"
-  git -C "$w/candidate" add -A
-  git -C "$w/candidate" commit -qm 'pipeline semantic preservation repair'
-  repaired=$(git -C "$w/candidate" rev-parse HEAD)
-  [ "$(bash "$w/candidate/personal.sh")" = 'personal behavior' ] || fail 'repair did not preserve customization'
-  git -C "$w/candidate" push -q origin integration
-  t=$(printf 'tested repaired merge\n' | git -C "$w/candidate" commit-tree "$repaired^{tree}" -p "$o" -p "$repaired")
-  rc=0
-  out=$(run_proof "$w" --qualify-upstream "$w/attempt" "$repaired" "$h" "$h" "$o" "$t" clean "$w/evidence") || rc=$?
-  [ "$rc" -ne 0 ] || fail 'green ancestor evidence accepted for semantic repair'
-  printf 'intercepted normal Review/Test at repaired head\n' > "$w/evidence"
-  out=$(run_proof "$w" --qualify-upstream "$w/attempt" "$repaired" "$repaired" "$repaired" "$o" "$t" clean "$w/evidence") || fail 'final normal repair evidence refused'
-  assert_contains "$out" "qualified-head: $repaired" 'repaired candidate qualifies normally'
-  case "$out" in *approval-required:*) fail 'in-scope semantic repair created a needless human approval' ;; esac
-  [ "$(git -C "$w/main" rev-parse HEAD)" != "$repaired" ] || fail 'semantic preparation moved active home'
-  pass 'textually clean semantic regression fails behavior testing; final normal repair evidence qualifies without another human approval'
-}
-
 test_standalone_secondmate_keeps_own_origin() {
   local w target own out
   w=$(new_world distinct-origin)
@@ -1184,11 +796,6 @@ test_standalone_secondmate_keeps_own_origin() {
 test_upstream_preparation
 test_preparation_refusals_preserve_active_sources
 test_pinned_consumption
-test_focused_upstream_qualification
-test_focused_qualification_refusals
-test_published_qualification_and_landing
-test_unknown_provenance_survives_interrupted_conflicted_retry
-test_semantic_repair_requires_final_evidence_not_approval
 test_standalone_secondmate_keeps_own_origin
 # --- self-update source helpers -------------------------------------------
 

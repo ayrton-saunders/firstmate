@@ -1193,7 +1193,7 @@ The flag is a home-local supervision-noise preference and is not inherited by se
 
 ## Fork updates
 
-[`updatefirstmate`](../.agents/skills/updatefirstmate/SKILL.md) owns integration authority, qualification, per-origin consumption and the human-owned primary activation handover.
+[`updatefirstmate`](../.agents/skills/updatefirstmate/SKILL.md) owns checked integration, per-origin consumption and the human-owned primary activation handover.
 [`bin/fm-update.sh`](../bin/fm-update.sh)'s header and help own exact interfaces and record mechanics.
 Changing a shared remote name or refreshing gate registration has shared effects and requires concrete setup approval; updater invocation itself grants neither operation.
 
