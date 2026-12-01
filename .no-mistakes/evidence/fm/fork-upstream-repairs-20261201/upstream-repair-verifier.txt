@@ -1,0 +1,25 @@
+Public PR #77 merge: 99691d2bf113a4fe8dd039b8e369f0b369f071e6 (fork d28c2cd7813c0fe78051a5e3b096b298ae9192a7, upstream 8bfcc8832d002f6d864d0ecd1454b2ee41f96808)
+Reconstructed patch from supplied diff; repaired blob: d279074b1ecea00344e79224079d95575ac03607
+Separate approval commit: ea4c161fa20df9041e71ade7c29dbd429f0238bb
+M	.github/upstream-repairs.json
+Actual trusted verifier --draft-repairs output:
+{
+  "schema": 1,
+  "integrations": [
+    {
+      "upstream": "8bfcc8832d002f6d864d0ecd1454b2ee41f96808",
+      "fork_tree": "1ca2cf76bb1a575c7393a905976651864f2c812005853cbc985b33a088643573",
+      "integration_tree": "689382575c5ecc46165360fc7d98935e84a25b091e5a792b36c1598555727b0c",
+      "repairs": [
+        "ca60c3614dd77a25fe32bea48251a9d40396ab700536a41f695df5107bb48d76"
+      ]
+    }
+  ]
+}
+Verifier draft equals the new entry exactly; existing approvals are unchanged.
+Trusted repaired_route with local fork and canonical Git remotes:
+  exact repair before separate approval: no repaired-integration route
+  exact repair after separate approval: repaired-integration
+  one extra newline in repair after approval: no repaired-integration route
+  approval supplied by repair itself: no repaired-integration route
+Self-approval --draft-repairs exit 1: Cannot draft repair approval from this history.
