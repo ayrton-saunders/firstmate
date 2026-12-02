@@ -1086,11 +1086,16 @@ test_secondmate_claude_spawn_arms_busy_for_the_stall_gate() {
 
   rm -f "$state/$id.turn-ended"
   run_claude_hook "$settings" UserPromptSubmit || fail "mate prompt hook failed"
-  run_claude_hook "$settings" PreToolUse || fail "mate tool hook failed"
+  run_claude_hook "$settings" PreToolUse <<<'{"tool_name":"Bash"}' || fail "mate tool hook failed"
   fm_busy_claude_tool_progress_fresh "$state" "$id" || fail "mate tool hook did not record fresh progress"
-  [ ! -e "$state/$id.turn-ended" ] || fail "tool progress signaled a turn end"
+  run_claude_hook "$settings" PreToolUse <<<'{"tool_name":"AskUserQuestion"}' || fail "mate question hook failed"
+  ! fm_busy_claude_tool_progress_fresh "$state" "$id" || fail "waiting on a human question retained fresh progress"
+  out=$(classify claude "$id" "$state")
+  [ "$out" = "busy claude-hook" ] || fail "a human question must leave the turn busy, got '$out'"
+  [ ! -e "$state/$id.turn-ended" ] || fail "a tool hook signaled a turn end"
   fire_secondmate_stop "$sm" parallel "$settings" || fail "secondmate Stop was blocked with nothing to supervise"
-  run_claude_hook "$settings" PreToolUse || fail "late tool hook must be harmless"
+  run_claude_hook "$settings" PreToolUse <<<'{"tool_name":"Bash"}' || fail "late tool hook must be harmless"
+  run_claude_hook "$settings" PreToolUse <<<'{"tool_name":"AskUserQuestion"}' || fail "late question hook must be harmless"
   [ ! -e "$state/$id.turn-ended" ] || fail "a secondmate Stop touched the parent's turn-ended marker"
   out=$(classify claude "$id" "$state")
   [ "$out" = "idle claude-hook" ] || fail "secondmate Stop must classify idle claude-hook, got '$out'"

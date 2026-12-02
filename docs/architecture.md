@@ -308,6 +308,9 @@ Each record is bound to an incarnation token minted when the task's wiring is ar
 Delivery checks deliberately remain outside this contract: pane-backed submit acknowledgement and the away-mode supervisor busy guard consume the shared delivery-footer matcher owned by `bin/fm-composer-lib.sh`, T3 Code uses adapter-native status and turn results, and `bin/fm-pending-reply-lib.sh` owns the secondmate delivery-confirmation observation.
 Rendered delivery guards are harness-scoped rather than a global pattern union, and none is a recorded worker state source.
 
+For Claude secondmates, a working tool's `PreToolUse` event resets the steering inbox's busy-deferral streak when the watcher sees it less than 30 seconds later. `AskUserQuestion` ends that progress credit without ending the turn, so the normal busy budget applies while the question is open.
+A single long-running tool call or model-only span can outlast the progress window and still trigger a stuck-busy wake. While progress is fresh, the record-scoped reset can also miss an unreadable inbox busy counter; the normal idle reset still reports a failure to remove it.
+
 ## Runtime session backends
 
 The runtime backend is the session-provider layer below firstmate's scripts.

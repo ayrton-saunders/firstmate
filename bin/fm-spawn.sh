@@ -6664,7 +6664,7 @@ BUSY_GEN=
     j_sessionend=$(json_escape "$busy_cmd_prefix idle $busy_suffix --event session-end 2>/dev/null || true")
     tool_entry=
     if [ "$KIND" = secondmate ]; then
-      j_tool=$(json_escape "$busy_cmd_prefix busy $busy_suffix --event pre-tool-use 2>/dev/null || true")
+      j_tool=$(json_escape "tool=\$(jq -er '.tool_name | strings | select(length > 0)' 2>/dev/null) || exit 0; case \"\$tool\" in AskUserQuestion) event=ask-user-question ;; *) event=pre-tool-use ;; esac; $busy_cmd_prefix busy $busy_suffix --event \"\$event\" 2>/dev/null || true")
       tool_entry="\"PreToolUse\":[{\"matcher\":\".*\",\"hooks\":[{\"type\":\"command\",\"command\":\"$j_tool\"}]}],"
     fi
     stop_entry=
