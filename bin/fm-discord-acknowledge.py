@@ -6,7 +6,8 @@ Usage: FM_HOME=/absolute/parent-home python3 -I bin/fm-discord-acknowledge.py RE
 The parent, not a timer or the wording model, judges the remaining answer delay.
 Call once per request, only with verified factual public context, never raw worker
 output. Imminent answers return silently without configuration, model or journal
-access. No automatic invocation, health integration or activation is installed.
+access. This command is not invoked automatically and does not control the
+separate Discord health watch.
 
 config/discord-acknowledgement.json is absent/off by default. Its only fields are
 {"enabled": false, "wording_command": ["/absolute/cheap-reasoning-command", "arg"]}.

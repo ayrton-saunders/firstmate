@@ -1,0 +1,302 @@
+#!/usr/bin/env bash
+# Offline health answers, incident debounce, singleton cadence and durable check delivery.
+set -u
+# shellcheck source=tests/watch-triage-helpers.sh
+. "$(dirname "${BASH_SOURCE[0]}")/watch-triage-helpers.sh"
+
+TMP_ROOT=$(fm_test_tmproot fm-discord-health)
+case_dir="$TMP_ROOT/discord-health"
+make_case discord-health
+fakebin="$case_dir/fakebin"
+state="$case_dir/state"
+config="$case_dir/config-override"
+home="$case_dir/home"
+mkdir -p "$config" "$home/config"
+home=$(realpath "$home")
+python=$(command -v python3) || fail 'python3 unavailable'
+helper="$ROOT/bin/fm-discord-health.py"
+manifest="$case_dir/fixture manifest"
+
+for role in parent transport; do
+  {
+    printf '#!%s\n' "$python"
+    printf 'ROLE = "%s"\n' "$role"
+    cat <<'PY'
+import json, os, pathlib, subprocess, sys, time
+base = pathlib.Path(__file__).parent.parent
+expected = [str(base / 'fixture manifest'), '--role', 'parent'] if ROLE == 'parent' else []
+with (base / 'reads').open('a') as log:
+    print(ROLE, file=log)
+assert sys.argv[1:] == expected
+assert 'FM_TEST_DISCORD_HEALTH_SECRET' not in os.environ
+mode = (base / (ROLE + '.mode')).read_text().strip()
+answer = {'role': ROLE, 'ok': True, 'check': None, 'diagnostic': 'FAKE_SECRET'}
+print('FAKE_SECRET stderr', file=sys.stderr)
+rc = 0
+if mode == 'refuse':
+    answer.update(ok=False, check='FAKE_SECRET reason')
+    rc = 1
+elif mode == 'wrong':
+    answer['role'] = 'parent' if ROLE == 'transport' else 'transport'
+elif mode == 'contradict':
+    rc = 1
+elif mode == 'route':
+    sys.exit(255)
+elif mode == 'multiple':
+    print('{}')
+elif mode == 'large':
+    print('x' * 20000)
+elif mode == 'hang':
+    child = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(60)'])
+    (base / (ROLE + '.pids')).write_text(f'{os.getpid()} {child.pid}\n')
+    time.sleep(60)
+print(json.dumps(answer))
+sys.exit(rc)
+PY
+  } > "$fakebin/$role"
+  chmod +x "$fakebin/$role"
+done
+export FM_TEST_DISCORD_HEALTH_SECRET=FAKE_SECRET
+binding="$config/discord-health.json"
+jq -n --arg home "$home" --arg parent "$fakebin/parent" --arg manifest "$manifest" --arg transport "$fakebin/transport" \
+  '{enabled:true,domain:"legacy",home:$home,parent_health:$parent,parent_manifest:$manifest,transport_adapter:$transport}' > "$case_dir/enabled"
+mode() { printf '%s\n' "$2" > "$case_dir/$1.mode"; }
+sample() { "$python" -I "$helper" tick "$1" "$config" "$state" "$2"; }
+receipt() { "$python" -I "$helper" published "$state" "$1" || fail 'could not record publication'; }
+edge() { printf '%s\n' "$1" | awk -F '\t' -v prefix="discord-health:$2:" 'index($1,prefix)==1 { print $1 }'; }
+check_has() { [[ "$1" == *"$2"* ]] || fail "missing expected text: $2"; }
+check_no_edge() { [[ "$1" != *discord-health:* ]] || fail 'unexpected incident edge'; }
+
+helper_cases() {
+  local result previous current
+  [ -z "$(sample "$home" 1000)" ] || fail 'absent binding not silent'
+  printf '{"enabled":false}\n' > "$binding"
+  [ -z "$(sample "$home" 1000)" ] || fail 'disabled binding not silent'
+  printf '{"enabled":true,"secret":"FAKE_SECRET"}\n' > "$binding"
+  result=$(sample "$home" 1000)
+  check_has "$result" 'configuration is invalid'
+  [[ "$result" != *FAKE_SECRET* ]] || fail 'config material leaked'
+  receipt "$(edge "$result" config)"
+  [ -z "$(sample "$home" 1060)" ] || fail 'invalid binding warned twice'
+  cp "$case_dir/enabled" "$binding"
+  [ -z "$(sample "$case_dir" 1120)" ] || fail 'copied binding was accepted'
+  [ ! -e "$case_dir/reads" ] || fail 'off or invalid binding ran a probe'
+
+  mode parent ok; mode transport ok
+  result=$(sample "$home" 1200)
+  check_has "$result" $'due\t1260'
+  check_no_edge "$result"
+  [ "$(sample "$home" 1259)" = "$result" ] || fail 'early tick changed deadline'
+  [ "$(wc -l < "$case_dir/reads" | tr -d ' ')" = 2 ] || fail 'early tick re-read health'
+  mode parent wrong; mode transport route
+  check_no_edge "$(sample "$home" 1260)"
+  mode parent ok; mode transport contradict
+  result=$(sample "$home" 1320)
+  check_has "$result" 'could not read transport health (invalid health answer)'
+  [ -z "$(edge "$result" parent)" ] || fail 'intermittent parent failure alerted'
+  previous=$(edge "$result" transport)
+  receipt "$previous"
+  mode parent large; mode transport ok
+  check_no_edge "$(sample "$home" 1380)"
+  mode parent refuse; mode transport multiple
+  result=$(sample "$home" 1440)
+  check_has "$result" 'parent health check refused'
+  [[ "$result" != *FAKE_SECRET* ]] || fail 'raw refusal leaked'
+  receipt "$(edge "$result" parent)"
+  mode parent ok; mode transport ok
+  check_no_edge "$(sample "$home" 1500)"
+  mode parent route
+  result=$(sample "$home" 1560)
+  check_has "$result" 'transport health recovered'
+  [ "$(edge "$result" transport)" = "${previous%:outage}:recovery" ] || fail 'episode not retained'
+  receipt "$(edge "$result" transport)"
+  mode parent ok; mode transport route
+  check_no_edge "$(sample "$home" 1620)"
+  mode transport hang
+  result=$(sample "$home" 1680)
+  check_has "$result" 'parent health recovered'
+  check_has "$result" 'could not read transport health (read timed out)'
+  current=$(edge "$result" transport)
+  [ "$current" != "$previous" ] || fail 'separate incidents reused a key'
+  descendants_gone transport
+  rm -f "$binding"
+  sample "$home" 1740 >/dev/null
+  cp "$case_dir/enabled" "$binding"
+  mode transport ok
+  check_no_edge "$(sample "$home" 1740)"
+  pass 'strict private health envelopes, bounded reads and independent episodes'
+}
+
+descendants_gone() {
+  local pid n status
+  [ -s "$case_dir/$1.pids" ] || { fail 'the hanging probe did not start its child'; return; }
+  while read -r pid; do
+    for ((n=0; n<100; n++)); do
+      status=$(ps -o stat= -p "$pid" 2>/dev/null || true)
+      [[ -z "$status" || "$status" == *Z* ]] && break
+      sleep 0.1
+    done
+    [ "$n" -lt 100 ] || fail 'probe descendant still running'
+  done < <(tr ' ' '\n' < "$case_dir/$1.pids")
+}
+
+watch_cases() {
+  local pid epoch
+  epoch=$(date +%s)
+  {
+    printf '#!/bin/sh\nreal_python="%s"\n' "$python"
+    cat <<'SH'
+case "${2:-}:${3:-}" in
+  */fm-discord-health.py:tick)
+    printf 'tick\n' >> "${0%/*}/../helper-calls"
+    IFS= read -r now < "${0%/*}/../clock"
+    set -- "$1" "$2" "$3" "$4" "$5" "$6" "$now" ;;
+  */fm-discord-health.py:published)
+    if [ -e "${0%/*}/../stop-before-receipt" ]; then
+      rm -f "${0%/*}/../stop-before-receipt"
+      kill -TERM "$PPID"
+      exit 1
+    fi ;;
+esac
+exec "$real_python" "$@"
+SH
+  } > "$fakebin/python3"
+  chmod +x "$fakebin/python3"
+  printf '%s\n' "$epoch" > "$case_dir/clock"
+  # An enabled copy under the home must not override the resolved config root.
+  cp "$case_dir/enabled" "$home/config/discord-health.json"
+  rm -f "$binding" "$case_dir/reads" "$state/.discord-health.json"
+  start_watch; pid=$!
+  wait_poll_cycle "$state" "$pid" || fail 'absent watcher did not complete a poll'
+  reap "$pid"
+  [ ! -e "$case_dir/helper-calls" ] || fail 'absent binding invoked helper'
+  printf '{"enabled":false}\n' > "$binding"
+  start_watch; pid=$!
+  wait_poll_cycle "$state" "$pid" || fail 'disabled watcher did not complete a poll'
+  reap "$pid"
+  [ ! -e "$case_dir/helper-calls" ] || fail 'disabled binding invoked helper'
+
+  cp "$case_dir/enabled" "$binding"
+  mode parent ok; mode transport ok
+  start_watch; pid=$!
+  wait_lines "$case_dir/reads" 2 || fail 'watcher did not sample both sides'
+  wait_poll_cycle "$state" "$pid" || fail 'healthy watcher did not complete a poll'
+  [ ! -s "$case_dir/wake" ] || fail 'healthy tick woke supervision'
+  reap "$pid"
+  start_watch; pid=$!
+  wait_poll_cycle "$state" "$pid" || fail 'rearmed watcher did not complete a poll'
+  [ "$(line_count "$case_dir/reads")" = 2 ] || fail 'rearm sampled early'
+  reap "$pid"
+
+  mode parent refuse; mode transport route
+  # A real task signal makes the cycle exit early; the due health tick still runs.
+  set_clock 60
+  printf 'done: fixture early wake\n' > "$state/fixture.status"
+  start_watch; pid=$!
+  wait_for_exit "$pid" 100 || fail 'early task signal not surfaced'
+  check_has "$(< "$case_dir/wake")" "signal: $state/fixture.status"
+  [ "$(line_count "$case_dir/reads")" = 4 ] || fail 'early wake starved health tick'
+  drain_and_ack 'fixture early wake'
+  rm -f "$state/fixture.status"
+
+  # Make append fail without intercepting the queue API, then restore it.
+  rm -f "$state/.wake-queue.seq"
+  mkdir "$state/.wake-queue.seq"
+  set_clock 120
+  start_watch; pid=$!
+  wait_lines "$case_dir/reads" 6 || fail 'outage tick did not sample'
+  wait_poll_cycle "$state" "$pid" || fail 'append failure exited the watcher'
+  [ ! -s "$case_dir/wake" ] || fail 'failed append surfaced a check'
+  reap "$pid"
+  rmdir "$state/.wake-queue.seq"
+  touch "$case_dir/stop-before-receipt"
+  start_watch; pid=$!
+  wait_for_exit "$pid" 200
+  [ "$?" -ne 124 ] || fail 'interrupted publication did not stop'
+  [ ! -s "$case_dir/wake" ] || fail 'crash fixture did not cut off presentation'
+  start_watch; pid=$!
+  wait_for_exit "$pid" 200 || fail 'outage not surfaced after restart'
+  [ "$(line_count "$case_dir/reads")" = 6 ] || fail 'publication retry read too early'
+  drain_and_ack 'parent health check refused' 'could not read transport health' 2
+
+  mode parent ok; mode transport ok
+  set_clock 180
+  start_watch; pid=$!
+  wait_lines "$case_dir/reads" 8 || fail 'first good pair not sampled'
+  wait_poll_cycle "$state" "$pid" || fail 'first good pair woke supervision'
+  reap "$pid"
+  set_clock 240
+  start_watch; pid=$!
+  wait_for_exit "$pid" 200 || fail 'recovery not surfaced'
+  drain_and_ack 'parent health recovered' 'transport health recovered' 2
+
+  mode parent hang
+  set_clock 300
+  start_watch; pid=$!
+  wait_lines "$case_dir/parent.pids" 1 || fail 'cancellation fixture did not start'
+  reap "$pid"
+  descendants_gone parent
+  pass 'default-off watch, early tick, rearm, durable queue retry and cancellation'
+}
+
+line_count() { if [ -f "$1" ]; then wc -l < "$1" | tr -d ' '; else printf 0; fi; }
+wait_lines() {
+  local n
+  for ((n=0; n<200; n++)); do
+    [ "$(line_count "$1")" -ge "$2" ] && return 0
+    sleep 0.1
+  done
+  return 1
+}
+set_clock() { printf '%s\n' "$((epoch + $1))" > "$case_dir/clock.new" && mv "$case_dir/clock.new" "$case_dir/clock"; }
+start_watch() {
+  watch_bg "$state" "$fakebin" "$case_dir/wake" env FM_HOME="$home" FM_CONFIG_OVERRIDE="$config" FM_BACKEND=tmux FM_WATCH_HANDLING_SUCCESSOR="${1:-1}"
+}
+drain_and_ack() {
+  local rows
+  rows=$(FM_HOME="$home" FM_STATE_OVERRIDE="$state" FM_CONFIG_OVERRIDE="$config" "$DRAIN" 2> "$case_dir/drain.err") || fail 'public wake drain failed'
+  check_has "$rows" "$1"
+  if [ "$#" -eq 3 ]; then
+    check_has "$rows" "$2"
+    [ "$(grep -c 'discord-health:' <<< "$rows")" -eq "$3" ] || fail 'wrong number of queued Discord check rows'
+  fi
+  [[ "$rows" != *FAKE_SECRET* ]] || fail 'wake contained raw output'
+  FM_HOME="$home" FM_CONFIG_OVERRIDE="$config" ack_stopped_cycle "$state" >/dev/null || fail 'wake ack failed'
+}
+
+# These overrides are called by the sourced terminal-wait function.
+# shellcheck disable=SC2034,SC2329
+wait_budget_cases() (
+  export FM_HOME="$home" FM_STATE_OVERRIDE="$state" FM_CONFIG_OVERRIDE="$config"
+  # shellcheck source=/dev/null
+  . "$WATCH"
+  POLL=90
+  event_mode=none
+  now=1000
+  # Record the production terminal wait without running a backend or sleeping.
+  date() { printf '%s\n' "$now"; }
+  sleep() { actual_sleep=$1; }
+  recorded_windows() { [ "$event_mode" = none ] || printf '%s\n' fixture:window; }
+  window_backend() { printf '%s\n' rex; }
+  window_kind() { printf '%s\n' ship; }
+  fm_backend_has_push() { return 0; }
+  fm_backend_events_capable() { return 0; }
+  watcher_waited() { actual_event=$4; now=$((now + 8)); WATCHER_CAPTURE=; return 2; }
+  event_wait_or_sleep
+  [ "$actual_sleep" = 90 ] || fail 'off changed the ordinary poll budget'
+  DISCORD_HEALTH_DUE=1010
+  event_wait_or_sleep
+  [ "$actual_sleep" = 10 ] || fail 'sleep not capped at the health deadline'
+  event_mode=failure
+  event_wait_or_sleep
+  [ "$actual_event" = 10 ] || fail 'event wait not capped at the health deadline'
+  [ "$actual_sleep" = 2 ] || fail 'event fallback did not recompute the remaining budget'
+  pass 'terminal sleep, event wait and fallback respect the health deadline'
+)
+
+case "${1:-}" in
+  --watch) fm_test_run watch_cases ;;
+  --wait-budget) fm_test_run wait_budget_cases ;;
+  '') fm_test_run helper_cases watch_cases wait_budget_cases ;;
+  *) fail 'unknown fixture selection' ;;
+esac
