@@ -1,0 +1,70 @@
+$ /opt/homebrew/bin/bash bin/fm-test-run.sh --per-script-timeout-secs 60 tests/copy.test.sh  # bash-watchdog-pass; pid=60268
+FM_TEST_BEGIN 2026-12-02T11:27:44Z tests/copy.test.sh family=unclassified expected_gate_skip=none
+FM_TEST_END 2026-12-02T11:27:44Z tests/copy.test.sh exit=0 duration_ms=233 gate_skip=false
+FM_TEST_SUMMARY total=1 failed=0 skipped_gate=0 duration_ms=807
+FM_TEST_SUMMARY_FAMILY family=unclassified count=1 duration_ms=233 failed=0
+FM_TEST_SLOWEST rank=1 script=tests/copy.test.sh duration_ms=233
+$ /opt/homebrew/bin/bash bin/fm-test-run.sh --per-script-timeout-secs 60 tests/copy.test.sh  # bash-background-watchdog-term; pid=62114
+  before TERM: helper pgid=62587; payload pgid=62585; live members=[62585, 62587, 62588, 62663, 62672, 62675]
+  after TERM: exit=143; live members=[]; scratch exists=False
+  live payload/helper at scratch unlink: False
+$ /opt/homebrew/bin/bash bin/fm-test-run.sh --per-script-timeout-secs 60 tests/copy.test.sh  # bash-foreground-watchdog-term; pid=65121
+  before TERM: helper pgid=65479; payload pgid=65478; live members=[65478, 65479, 65480, 65552, 65554, 65580]
+  after TERM: exit=143; live members=[]; scratch exists=False
+  live payload/helper at scratch unlink: False
+$ /opt/homebrew/bin/bash bin/fm-test-run.sh --per-script-timeout-secs 60 tests/copy.test.sh  # bash-stopped-watchdog-term; pid=67229
+  before TERM: helper pgid=67611; payload pgid=67610; live members=[67610, 67611, 67612, 67699, 67700, 67741]
+  worker 67544: ps confirmed stopped
+  after TERM: exit=143; live members=[]; scratch exists=False
+  live payload/helper at scratch unlink: False
+$ /opt/homebrew/bin/bash bin/fm-test-run.sh --per-script-timeout-secs 60 tests/copy.test.sh  # bash-unlink-failure-watchdog-term; pid=70106
+  before TERM: helper pgid=70592; payload pgid=70590; live members=[70590, 70592, 70593, 70700, 70707, 70730]
+  after TERM: exit=143; live members=[]; scratch exists=True
+$ /opt/homebrew/bin/bash bin/fm-test-run.sh --per-script-timeout-secs 60 tests/copy.test.sh  # perl-watchdog-pass; pid=73295
+FM_TEST_BEGIN 2026-12-02T11:27:49Z tests/copy.test.sh family=unclassified expected_gate_skip=none
+FM_TEST_END 2026-12-02T11:27:49Z tests/copy.test.sh exit=0 duration_ms=0 gate_skip=false
+FM_TEST_SUMMARY total=1 failed=0 skipped_gate=0 duration_ms=1000
+FM_TEST_SUMMARY_FAMILY family=unclassified count=1 duration_ms=0 failed=0
+FM_TEST_SLOWEST rank=1 script=tests/copy.test.sh duration_ms=0
+$ /opt/homebrew/bin/bash bin/fm-test-run.sh --per-script-timeout-secs 60 tests/copy.test.sh  # perl-background-watchdog-term; pid=75087
+  before TERM: helper pgid=75877; payload pgid=75987; live members=[75877, 75987, 76128, 76130]
+  after TERM: exit=143; live members=[]; scratch exists=False
+  Perl payload TERM cleanup marker: True
+  live payload/helper at scratch unlink: False
+$ /opt/homebrew/bin/bash bin/fm-test-run.sh --per-script-timeout-secs 60 tests/copy.test.sh  # perl-foreground-watchdog-term; pid=79125
+  before TERM: helper pgid=79662; payload pgid=79751; live members=[79662, 79751, 79848, 79851]
+  after TERM: exit=143; live members=[]; scratch exists=False
+  Perl payload TERM cleanup marker: True
+  live payload/helper at scratch unlink: False
+$ /opt/homebrew/bin/bash bin/fm-test-run.sh --per-script-timeout-secs 60 tests/copy.test.sh  # perl-stopped-watchdog-term; pid=81785
+  before TERM: helper pgid=82195; payload pgid=82239; live members=[82195, 82239, 82312, 82314]
+  worker 82150: ps confirmed stopped
+  after TERM: exit=143; live members=[]; scratch exists=False
+  Perl payload TERM cleanup marker: True
+  live payload/helper at scratch unlink: False
+$ /opt/homebrew/bin/bash bin/fm-test-run.sh --per-script-timeout-secs 60 tests/copy.test.sh  # perl-unlink-failure-watchdog-term; pid=83630
+  before TERM: helper pgid=83906; payload pgid=83943; live members=[83906, 83943, 83994, 83996]
+  after TERM: exit=143; live members=[]; scratch exists=True
+  Perl payload TERM cleanup marker: True
+$ /opt/homebrew/bin/bash bin/fm-test-run.sh --per-script-timeout-secs 60 tests/copy.test.sh  # watchdog-registration-failure; pid=85454
+  registration fault: exit=1; watchdog pgid=86584; live members=[]; scratch count=0
+FM_TEST_BEGIN 2026-12-02T11:27:56Z tests/copy.test.sh family=unclassified expected_gate_skip=none
+bin/fm-test-run.sh: line 2144: timeout-owner: Is a directory
+rm: /private/var/folders/fw/sxjfzyxn1w58yrhpvd5mctvh0000gn/T/l.9cEVp5/f/dedicated/fm501/r.UjwU5Q/w1/timeout-owner: is a directory
+$ /opt/homebrew/bin/bash bin/fm-test-run.sh --per-script-timeout-secs 60 tests/copy.test.sh  # watchdog-registration-failure-unlink; pid=88217
+  registration fault: exit=1; watchdog pgid=88739; live members=[]; scratch count=1
+FM_TEST_BEGIN 2026-12-02T11:27:57Z tests/copy.test.sh family=unclassified expected_gate_skip=none
+bin/fm-test-run.sh: line 2144: timeout-owner: Is a directory
+FM_TEST_END 2026-12-02T11:27:58Z tests/copy.test.sh exit=1 duration_ms=70 gate_skip=false
+FM_TEST_SUMMARY total=1 failed=1 skipped_gate=0 duration_ms=1271
+FM_TEST_SUMMARY_FAMILY family=unclassified count=1 duration_ms=70 failed=1
+FM_TEST_SLOWEST rank=1 script=tests/copy.test.sh duration_ms=70
+fm-test-run: could not confirm worker group exit; retaining scratch: /private/var/folders/fw/sxjfzyxn1w58yrhpvd5mctvh0000gn/T/l.9cEVp5/f/dedicated/fm501/r.74mUIK
+$ /opt/homebrew/bin/bash bin/fm-test-run.sh --per-script-timeout-secs 60 tests/copy.test.sh  # bash-startup-term; pid=90793
+  process-group lookup 91643: ps confirmed stopped before TERM
+  exit=143; live members=[]; scratch exists=False; test started=False
+$ /opt/homebrew/bin/bash bin/fm-test-run.sh --per-script-timeout-secs 60 tests/copy.test.sh  # perl-startup-term; pid=93040
+  process-group lookup 93483: ps confirmed stopped before TERM
+  exit=143; live members=[]; scratch exists=False; test started=False
+$ /opt/homebrew/bin/bash bin/fm-test-run.sh --per-script-timeout-secs 60 tests/copy.test.sh  # foreground-int; pid=93762
+  external timeout: exit=130; payload live=[]; scratch exists=False
