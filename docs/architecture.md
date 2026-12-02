@@ -308,8 +308,11 @@ Each record is bound to an incarnation token minted when the task's wiring is ar
 Delivery checks deliberately remain outside this contract: pane-backed submit acknowledgement and the away-mode supervisor busy guard consume the shared delivery-footer matcher owned by `bin/fm-composer-lib.sh`, T3 Code uses adapter-native status and turn results, and `bin/fm-pending-reply-lib.sh` owns the secondmate delivery-confirmation observation.
 Rendered delivery guards are harness-scoped rather than a global pattern union, and none is a recorded worker state source.
 
-For Claude secondmates, a working tool's `PreToolUse` event resets the steering inbox's busy-deferral streak when the watcher sees it less than 30 seconds later. `AskUserQuestion` ends that progress credit without ending the turn, so the normal busy budget applies while the question is open.
-A single long-running tool call or model-only span can outlast the progress window and still trigger a stuck-busy wake. A tool event that arrives after the watcher's final progress check but before it queues the wake can also be missed for that escalation. While progress is fresh, the record-scoped reset can also miss an unreadable inbox busy counter; the normal idle reset still reports a failure to remove it.
+Pane-backed Claude secondmate launches that pass a generated `--settings` file get `PreToolUse` hooks for in-turn progress. A working tool's event resets the steering inbox's busy-deferral streak when the watcher sees it less than 30 seconds later. `AskUserQuestion` ends that progress credit without ending the turn, so the normal busy budget applies while the question is open.
+
+Claude secondmates on `t3code` start through the native thread API and do not load those settings-file hooks. They retain the existing busy-wake behavior: consecutive due polls that find the thread busy can trigger a stuck-busy wake even if tools are running. Native tool-progress evidence for T3 is a possible follow-up.
+
+Even with the hooks, a single long-running tool call or model-only span can outlast the progress window and trigger a stuck-busy wake. A tool event that arrives after the watcher's final progress check but before it queues the wake can also be missed for that escalation. While progress is fresh, the record-scoped reset can miss an unreadable inbox busy counter; the normal idle reset still reports a failure to remove it.
 
 ## Runtime session backends
 
