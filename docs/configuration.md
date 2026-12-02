@@ -1197,6 +1197,14 @@ The flag is a home-local supervision-noise preference and is not inherited by se
 [`bin/fm-update.sh`](../bin/fm-update.sh)'s header and help own exact interfaces and record mechanics.
 Changing a shared remote name or refreshing gate registration has shared effects and requires concrete setup approval; updater invocation itself grants neither operation.
 
+### Relaunching the primary after an update
+
+After the old primary exits, run the one-line [`fm-relaunch-primary.sh`](../bin/fm-relaunch-primary.sh) command from the update handover.
+Use a fresh terminal, not a reused worker pane: the launcher clears known Firstmate worker overrides but leaves the Git environment unchanged, including any inherited repository selectors or hook overrides.
+The shortcut refuses root and a held primary lock; it prints the source commit, checkout, home, and harness before launching, which is not proof that startup succeeded.
+The shortcut refuses even empty layout overrides, so follow the handover's manual launch instructions for alternate or unverified home layouts.
+For Cursor, check the [interactive trust requirement](#harness-restrictions-and-credentials) before using the shortcut.
+
 ## Wedge evidence guards (config/wedge-evidence-guards)
 
 The optional local, gitignored `config/wedge-evidence-guards` file opts this home into consulting operator-owned [Jev guards](jev-guards.md) before the watcher wedge-escalates a quiet live pane.
