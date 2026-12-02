@@ -652,17 +652,21 @@ test_pinned_primary_activation() {
 
   mkdir -p "$w/seed/docs/supervision-protocols"
   printf 'Pi startup supervision instructions\n' > "$w/seed/docs/supervision-protocols/pi.md"
-  git -C "$w/seed" add -- docs/supervision-protocols/pi.md \
-    && git -C "$w/seed" commit -qm pi-protocol-only \
-    && git -C "$w/seed" push -q origin main || fail 'could not publish Pi protocol-only advance'
+  if ! git -C "$w/seed" add -- docs/supervision-protocols/pi.md \
+    || ! git -C "$w/seed" commit -qm pi-protocol-only \
+    || ! git -C "$w/seed" push -q origin main; then
+    fail 'could not publish Pi protocol-only advance'
+  fi
   target=$(git -C "$w/seed" rev-parse HEAD)
   out=$(run_update "$w" --consume-origin "$target") || fail 'Pi protocol-only consumption refused'
   assert_pinned_verdict "$out" 'primary-restart: launch-resources-changed' 'Pi startup protocol requires handover'
 
   printf 'Notes about the protocol templates\n' > "$w/seed/docs/supervision-protocols/README.md"
-  git -C "$w/seed" add -- docs/supervision-protocols/README.md \
-    && git -C "$w/seed" commit -qm protocol-readme-only \
-    && git -C "$w/seed" push -q origin main || fail 'could not publish protocol README-only advance'
+  if ! git -C "$w/seed" add -- docs/supervision-protocols/README.md \
+    || ! git -C "$w/seed" commit -qm protocol-readme-only \
+    || ! git -C "$w/seed" push -q origin main; then
+    fail 'could not publish protocol README-only advance'
+  fi
   target=$(git -C "$w/seed" rev-parse HEAD)
   out=$(run_update "$w" --consume-origin "$target") || fail 'protocol README-only consumption refused'
   assert_pinned_verdict "$out" 'primary-restart: no' 'protocol README is not a startup input'
@@ -670,9 +674,11 @@ test_pinned_primary_activation() {
   printf '%s\n' '#!/usr/bin/env bash' 'echo "Updated startup supervision instructions"' \
     > "$w/seed/bin/fm-supervision-instructions.sh"
   chmod +x "$w/seed/bin/fm-supervision-instructions.sh"
-  git -C "$w/seed" add -- bin/fm-supervision-instructions.sh \
-    && git -C "$w/seed" commit -qm supervision-renderer-only \
-    && git -C "$w/seed" push -q origin main || fail 'could not publish renderer-only advance'
+  if ! git -C "$w/seed" add -- bin/fm-supervision-instructions.sh \
+    || ! git -C "$w/seed" commit -qm supervision-renderer-only \
+    || ! git -C "$w/seed" push -q origin main; then
+    fail 'could not publish renderer-only advance'
+  fi
   target=$(git -C "$w/seed" rev-parse HEAD)
   out=$(run_update "$w" --consume-origin "$target") || fail 'renderer-only consumption refused'
   assert_pinned_verdict "$out" 'primary-restart: launch-resources-changed' 'startup renderer requires handover'
@@ -733,8 +739,11 @@ test_pinned_primary_activation() {
       CLAUDE.md) printf '@AGENTS.md\n' > "$w/seed/$path"; reread=yes ;;
       bin/tool.sh) printf 'echo b\n' > "$w/seed/$path"; reread=no ;;
     esac
-    git -C "$w/seed" add -- "$path" && git -C "$w/seed" commit -qm "update $path only" -- "$path" \
-      && git -C "$w/seed" push -q origin main || fail "could not publish $path-only advance"
+    if ! git -C "$w/seed" add -- "$path" \
+      || ! git -C "$w/seed" commit -qm "update $path only" -- "$path" \
+      || ! git -C "$w/seed" push -q origin main; then
+      fail "could not publish $path-only advance"
+    fi
     target=$(git -C "$w/seed" rev-parse HEAD)
     out=$(run_update "$w" --consume-origin "$target") || fail "$path-only consumption refused"
     assert_pinned_verdict "$out" 'primary-restart: no' "completed handover and $path-only advance need no restart"
