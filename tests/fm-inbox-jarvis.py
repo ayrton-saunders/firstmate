@@ -211,15 +211,16 @@ finally:
 assert b'inbox:' not in (state/'.wake-queue').read_bytes()
 call('jarvis-expire', want='cleaned')
 assert not marker_scratch.exists()
-(state/'.wake-queue').write_bytes(b'123\t')
+(state/'.wake-queue').write_bytes(f'123\t999\tcheck\tinbox:{first}\ttorn payload'.encode())
 with ThreadPoolExecutor(3) as pool:
     jobs = [pool.submit(call, 'bridge-submit', a, data=packet, want='announced') for _ in range(2)]
     pool.submit(call, 'jarvis-expire', want='cleaned').result()
     assert all(j.result()['receipt'] == first for j in jobs)
-partial, repaired = (state/'.wake-queue').read_bytes().splitlines(keepends=True)
-assert partial == b'123\t\n' and repaired.endswith(b'\n')
+repaired, = (state/'.wake-queue').read_bytes().splitlines(keepends=True)
+assert repaired.endswith(b'\n')
 epoch, seq, kind, key, payload = repaired.split(b'\t')
-assert epoch.isdigit() and seq.isdigit() and kind == b'check' and key == f'inbox:{first}'.encode()
+assert epoch.isdigit() and seq != b'999' and seq.isdigit() and kind == b'check' and key == f'inbox:{first}'.encode()
+assert payload.startswith(f'check: captain inbox note {first} - '.encode())
 assert b'fixture content' not in payload
 assert len(list(inbox.glob('*.note'))) == 1
 
@@ -233,7 +234,7 @@ with open(os.devnull, 'wb') as sink:
 assert p.returncode == 0 and not p.stderr
 lost_note = call('bridge-submit', lost, data=lost_packet, want='announced')['receipt']
 assert len(list(inbox.glob('*.note'))) == 2
-assert len((state/'.wake-queue').read_bytes().splitlines()) == 3
+assert len((state/'.wake-queue').read_bytes().splitlines()) == 2
 slots = json.loads((spool/lost_note/'request'/'manifest.json').read_bytes())['files']
 assert [f['name'] for f in slots] == ['review_only.pdf', 'review_only.pdf', 'compressed.zip', short_pdf_name]
 assert len({f['slot'] for f in slots}) == 4
@@ -794,8 +795,8 @@ cursor = json.loads(run('receipts', '--all-replies').stdout)['reply_cursor']
 commit_started = home/'commit-started'
 commit_continue = home/'commit-continue'
 python.write_text(f'''#!/bin/sh
-if [ "${{3:-}}" = guarded ] && [ "${{6:-}}" = commit ] && [ "${{8:-}}" = {shlex.quote(str(inbox/'.replies'/interrupted_note))} ]; then
-    kill -KILL "$(cat "${{5%.steal}}/pid")" || exit 1
+if [ "${{3:-}}" = guarded ] && [ "${{4:-}}" = commit ] && [ "${{6:-}}" = {shlex.quote(str(inbox/'.replies'/interrupted_note))} ]; then
+    kill -KILL "$(cat "${{8%.steal}}/pid")" || exit 1
     touch {shlex.quote(str(commit_started))}
     while [ ! -f {shlex.quote(str(commit_continue))} ]; do sleep 0.05; done
 fi

@@ -242,7 +242,12 @@ fm_test_isolate_mail_python_stub() {
   # shellcheck disable=SC2329 # Invoked by child Bash processes after export.
   python3() {
     case "$1" in
-      */fm-mail.py) command python3 "$@" ;;
+      */fm-mail.py)
+        if command -v fm-test-mail-python3 >/dev/null; then
+          fm-test-mail-python3 "$@"
+        else
+          "$FM_TEST_REAL_PYTHON" "$@"
+        fi ;;
       *) "$FM_TEST_REAL_PYTHON" "$@" ;;
     esac
   }

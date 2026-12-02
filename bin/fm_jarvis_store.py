@@ -155,7 +155,7 @@ def handled_note(inbox, handled, name):
 def main(argv):
     op, *args = argv
     if op == 'guarded':
-        lib, steal, *mutation = args
+        *mutation, lib, steal = args
         status = 1
         try:
             main(mutation)
@@ -174,13 +174,6 @@ def main(argv):
             path = Path(name)
             sync_path(path)
             sync_path(path.parent)
-    elif op == 'separate-wake':
-        queue, = args
-        with suppress(FileNotFoundError), open(queue, 'r+b') as f:
-            if f.seek(0, os.SEEK_END):
-                f.seek(-1, os.SEEK_END)
-                if f.read(1) != b'\n':
-                    f.write(b'\n')
     elif op == 'check-wake':
         queue, key = args
         fields = [b'check', key.encode()]

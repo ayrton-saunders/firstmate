@@ -98,18 +98,19 @@ cat > "$no_python/python3" <<'EOF'
 exit 127
 EOF
 chmod +x "$no_python/python3"
+saved_plain=$(printf '%s\n' "$fail_out" | awk '/^queued / {print $2}')
+run_inbox "$home" announce "$saved_plain" >/dev/null
+keyed=$(run_inbox "$home" note --request-id shell-only "original")
+keyed_id=$(printf '%s\n' "$keyed" | awk '/^queued / {print $2}')
 (
   export PATH="$no_python:$PATH" FM_PYTHON_CALLED="$no_python/called"
-  saved_plain=$(printf '%s\n' "$fail_out" | awk '/^queued / {print $2}')
   run_inbox "$home" announce "$saved_plain" >/dev/null
-  keyed=$(run_inbox "$home" note --request-id shell-only "original")
-  keyed_id=$(printf '%s\n' "$keyed" | awk '/^queued / {print $2}')
   replay=$(run_inbox "$home" note --request-id shell-only "original")
   assert_contains "$replay" "replay $keyed_id" "keyed replay uses the original ID without Python"
   run_inbox "$home" reply "$keyed_id" "final" >/dev/null
-  assert_absent "$FM_PYTHON_CALLED" "shell-only inbox calls never invoke Python"
+  assert_absent "$FM_PYTHON_CALLED" "inbox calls that need no queue write never invoke Python"
 )
-pass "legacy note, replay, announce, and reply stay shell-only"
+pass "legacy replay, repeated announcement, and reply stay shell-only"
 
 # --- duplicate request id returns the original identity ---------------------
 

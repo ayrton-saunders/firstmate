@@ -290,7 +290,7 @@ mail_rollback_wake_locked() {
   # the uid surfaced without a wake. If the journal cannot be verified and
   # cleaned, fail the rollback so the row stays queued and is delivered -
   # never suppressed.
-  local wake_key=$1 generation=$2 id=$3 clean_key tmp jtmp
+  local wake_key=$1 generation=$2 id=$3 clean_key tmp jtmp replace_rc=0
   clean_key=$(printf '%s' "$wake_key" | fm_wake_clean_field)
   # Journal evidence: only when this uid has an entry must it be removed now.
   # When the journal is unwritable (the usual reason both records failed) no
@@ -320,9 +320,10 @@ mail_rollback_wake_locked() {
     return 1
   fi
   chmod 0600 "$tmp" 2>/dev/null || true
-  if ! _fm_wake_queue_replace_locked "$tmp" "$FM_WAKE_QUEUE"; then
+  _fm_wake_queue_replace_locked "$FM_WAKE_QUEUE_LOCK" "$tmp" "$FM_WAKE_QUEUE" || replace_rc=$?
+  if [ "$replace_rc" -ne 0 ]; then
     rm -f -- "$tmp"
-    return 1
+    return "$replace_rc"
   fi
   # Cursor record: best-effort; a surviving cursor line only means already
   # surfaced, which the heal tolerates.
@@ -357,13 +358,12 @@ wake_for() {
   #
   # Returns:
   #   0 - the wake row was appended and a durable uid record landed.
-  #   1 - the wake row was appended and rolled back; nothing was delivered.
-  #   2 - the wake row survived with no durable record (fail-closed); the drain
-  #       delivers it and the next poll's heal records the uid.
+  #   1 - the wake row was removed or rollback durability is uncertain; retry.
+  #   2 - the wake row survived with no durable record; retry or heal.
   #   3 - the wake row was never appended; nothing was delivered.
   #   4 - the wake was delivered but the optional retry-id cleanup failed.
   local generation=$1 id=$2 summary=$3 retry_id=${4:-} lib="$SCRIPT_DIR/fm-wake-lib.sh" status=0 tag=""
-  local wake_key="mail:$id"
+  local wake_key="mail:$id" rollback_rc=0
   [ -n "$retry_id" ] && tag=retry
   if [ -n "$generation" ]; then
     wake_key="mail:$generation/$id"
@@ -375,30 +375,37 @@ wake_for() {
   # shellcheck source=bin/fm-wake-lib.sh
   # shellcheck disable=SC1091
   . "$lib"
-  fm_lock_acquire_wait "$FM_WAKE_QUEUE_LOCK"
+  fm_lock_acquire_wait "$FM_WAKE_QUEUE_LOCK" || return 3
   if fm_wake_append_locked check "$wake_key" "check: mail $id - $summary"; then
-    if mail_record_evidence "$generation" "$id" "$tag"; then
-      :
-    elif mail_rollback_wake_locked "$wake_key" "$generation" "$id"; then
-      echo "fm-mail: wake for $id rolled back (journal and cursor writes failed); retried on next poll" >&2
-      status=1
-    elif mail_record_evidence "$generation" "$id" "$tag"; then
-      echo "fm-mail: wake for $id durably recorded after the queue rewrite failed" >&2
-    else
-      echo "fm-mail: wake for $id could not be rolled back or durably recorded; the next poll will heal or retry it - a possible duplicate, never a lost mail" >&2
-      status=2
+    if ! mail_record_evidence "$generation" "$id" "$tag"; then
+      mail_rollback_wake_locked "$wake_key" "$generation" "$id" || rollback_rc=$?
+      case "$rollback_rc" in
+        0)
+          echo "fm-mail: wake for $id rolled back (journal and cursor writes failed); retried on next poll" >&2
+          status=1 ;;
+        2)
+          echo "fm-mail: wake rollback durability is uncertain for $id; retried on next poll" >&2
+          status=1 ;;
+        *)
+          if mail_record_evidence "$generation" "$id" "$tag"; then
+            echo "fm-mail: wake for $id durably recorded after the queue rewrite failed" >&2
+          else
+            echo "fm-mail: wake for $id could not be rolled back or durably recorded; the next poll will heal or retry it - a possible duplicate, never a lost mail" >&2
+            status=2
+          fi ;;
+      esac
     fi
   else
     echo "fm-mail: wake append failed for $id; retried on next poll" >&2
     status=3
   fi
   # A recovered uid must stay retry-eligible until the wake is durably
-  # published, so the retry record is cleared only after a successful append.
+  # published, so the retry record is cleared only after publication is recorded.
   # This removes the kill-window between "retry removed" and "wake published"
   # that could strand recovered metadata: the uid would be cursor-recorded from
   # the earlier degraded wake but no longer in the retry set, so later polls
   # would never re-fetch it.
-  if { [ "$status" -eq 0 ] || [ "$status" -eq 2 ]; } && [ -n "$retry_id" ]; then
+  if [ "$status" -eq 0 ] && [ -n "$retry_id" ]; then
     if ! mail_retry_remove "$retry_id"; then
       echo "fm-mail: could not clear retry for recovered $retry_id after publish; retried on next poll" >&2
       status=4

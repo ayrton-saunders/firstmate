@@ -965,7 +965,10 @@ _fm_atomic_replace() {
 # the row commit boundary; never turn a torn write into a record by joining it
 # to another row (or by letting a line filter add its missing terminator).
 _fm_wake_queue_io() {
-  python3 -I -c '
+  local lock=$1 owner
+  shift
+  fm_current_pid owner || return 1
+  _fm_lock_run_guarded "$lock" "$owner" python3 -I -c '
 import errno
 import os
 import sys
@@ -976,6 +979,7 @@ def sync_dir(fd):
     try:
         os.fsync(fd)
     except OSError as exc:
+        # Directory-entry durability is best effort where fsync is unsupported.
         if exc.errno not in (errno.EINVAL, errno.ENOTSUP):
             raise
 
@@ -1044,28 +1048,13 @@ def append(queue, counter, seq):
         os.close(parent)
 
 
-def restore(target, *sources):
-    with open(target, "wb") as out:
-        for path in sources:
-            with open(path, "rb") as stream:
-                remaining = complete_end(stream)
-                stream.seek(0)
-                while remaining:
-                    chunk = stream.read(min(remaining, 65536))
-                    if not chunk:
-                        raise OSError("wake restore source shortened during copy")
-                    out.write(chunk)
-                    remaining -= len(chunk)
-
-
+operation, *args, lib, steal = sys.argv[1:]
+status = 1
 try:
-    operation, *args = sys.argv[1:]
     if operation == "append":
         append(*args)
     elif operation == "replace":
         replace(*args)
-    elif operation == "restore":
-        restore(*args)
     elif operation == "repair":
         path, = args
         with open(path, "rb") as stream:
@@ -1075,17 +1064,30 @@ try:
             with open(path, "r+b") as stream:
                 stream.truncate(complete)
                 os.fsync(stream.fileno())
+    status = 0
 except OSError as exc:
-    sys.exit(f"wake queue {operation}: {exc}")
+    print(f"wake queue {operation}: {exc}", file=sys.stderr)
+finally:
+    os.execvp("bash", ["bash", "-c", ". \"$1\"; fm_lock_release \"$2\"; exit \"$3\"",
+                       "_", lib, steal, str(status)])
 ' "$@"
 }
 
-_fm_wake_queue_replace_locked() {
-  _fm_wake_queue_io replace "$@"
+_fm_wake_queue_replace_locked() { # <lock> <staged-file> <queue>
+  _fm_wake_queue_io "$1" replace "$2" "$3" && return 0
+  [ -e "$2" ] && return 1
+  return 2
 }
 
-_fm_wake_queue_repair_tail_locked() {
-  [ ! -s "$1" ] || _fm_wake_queue_io repair "$1"
+_fm_wake_queue_repair_tail_locked() { # <lock> <queue>
+  [ ! -s "$2" ] || _fm_wake_queue_io "$1" repair "$2"
+}
+
+_fm_wake_complete_rows() {
+  local row
+  while IFS= read -r row; do
+    printf '%s\n' "$row"
+  done 2>/dev/null < "$FM_WAKE_QUEUE"
 }
 
 _fm_recovery_marker_write_locked() {
@@ -1961,7 +1963,7 @@ fm_lock_acquire_wait_bounded() {
   return "$rc"
 }
 
-fm_jarvis_locked_store() (
+_fm_lock_run_guarded() (
   local lock=$1 owner=$2 steal="$1.steal" steal_deadline=$((SECONDS + 2))
   shift 2
   while ! fm_lock_try_acquire_steal_mutex "$steal"; do
@@ -1970,8 +1972,15 @@ fm_jarvis_locked_store() (
   done
   trap 'fm_lock_release "$steal"' EXIT
   [ "$(cat "$lock/pid" 2>/dev/null)" = "$owner" ] || exit 1
-  exec python3 -IB "$FM_WAKE_LIB_DIR/fm_jarvis_store.py" guarded "$FM_WAKE_LIB_DIR/fm-wake-lib.sh" "$steal" "$@"
+  export STATE
+  exec "$@" "$FM_WAKE_LIB_DIR/fm-wake-lib.sh" "$steal"
 )
+
+fm_jarvis_locked_store() {
+  local lock=$1 owner=$2
+  shift 2
+  _fm_lock_run_guarded "$lock" "$owner" python3 -IB "$FM_WAKE_LIB_DIR/fm_jarvis_store.py" guarded "$@"
+}
 
 fm_lock_release() {
   local lockdir=$1 pid current ownerdir
@@ -2962,7 +2971,7 @@ fm_wake_clean_field() {
 
 fm_wake_append() {
   local status=0
-  fm_lock_acquire_wait "$FM_WAKE_QUEUE_LOCK"
+  fm_lock_acquire_wait "$FM_WAKE_QUEUE_LOCK" || return 1
   fm_wake_append_locked "$@" || status=$?
   fm_lock_release "$FM_WAKE_QUEUE_LOCK"
   return "$status"
@@ -2975,7 +2984,7 @@ fm_wake_append_guarded() {
   local guard=$1 kind=$2 key=$3 payload=$4 status=0
   shift 4
   declare -F "$guard" >/dev/null || return 2
-  fm_lock_acquire_wait "$FM_WAKE_QUEUE_LOCK"
+  fm_lock_acquire_wait "$FM_WAKE_QUEUE_LOCK" || return 1
   fm_wake_append_locked "$kind" "$key" "$payload" "$guard" "$@" || status=$?
   fm_lock_release "$FM_WAKE_QUEUE_LOCK"
   return "$status"
@@ -3021,9 +3030,9 @@ fm_wake_append_locked() {
         if (length(a) > length(b) || (length(a) == length(b) && ("" a) > ("" b))) n = $2
       }
       END { print n }
-    ' "$FM_WAKE_QUEUE" 2>/dev/null || printf '%s\n' "$seq")
+    ' < <(_fm_wake_complete_rows))
     seq=$((10#$seq + 1))
-    _fm_wake_queue_io append "$FM_WAKE_QUEUE" "$seq_file" "$seq" <<EOF || status=$?
+    _fm_wake_queue_io "$FM_WAKE_QUEUE_LOCK" append "$FM_WAKE_QUEUE" "$seq_file" "$seq" <<EOF || status=$?
 $epoch	$seq	$kind	$clean_key	$clean_payload
 EOF
   fi
@@ -3048,7 +3057,7 @@ fm_wake_queued_keys() {
     signal|stale|check|heartbeat) ;;
     *) printf 'fm_wake_queued_keys: invalid wake kind: %s\n' "$kind" >&2; return 2 ;;
   esac
-  fm_lock_acquire_wait "$FM_WAKE_QUEUE_LOCK"
+  fm_lock_acquire_wait "$FM_WAKE_QUEUE_LOCK" || return 1
   fm_wake_queued_keys_locked "$kind"
   fm_lock_release "$FM_WAKE_QUEUE_LOCK"
 }
@@ -3056,7 +3065,7 @@ fm_wake_queued_keys() {
 fm_wake_queued_keys_locked() {
   local kind=$1
   awk -F '\t' -v kind="$kind" 'NF >= 5 && $3 == kind && !seen[$4]++ { print $4 }' \
-    "$FM_WAKE_QUEUE" 2>/dev/null || true
+    < <(_fm_wake_complete_rows) || true
 }
 
 # fm_wake_queued_carries_locked: 0 iff an unacknowledged queued row of <kind>
@@ -3071,7 +3080,7 @@ fm_wake_queued_carries_locked() {
   [ -n "$needle" ] || return 1
   awk -F '\t' -v kind="$kind" -v key="$key" -v needle="$needle" \
     'NF >= 5 && $3 == kind && $4 == key && index($5, needle) { found = 1; exit }
-     END { exit !found }' "$FM_WAKE_QUEUE" 2>/dev/null
+     END { exit !found }' < <(_fm_wake_complete_rows)
 }
 
 fm_wake_secondmate_progress_marker_write() { # <task> <observed-at> <oldest-row-key>
@@ -3173,27 +3182,13 @@ fm_wake_commit_secondmate_stall_receipts_through() { # <cutoff> [<rows-file>]
 }
 
 fm_wake_restore_queue() {
-  local drained=$1 restore status=0 consume=false
-  fm_lock_acquire_wait "$FM_WAKE_QUEUE_LOCK" || return 1
-  if restore=$(mktemp "$FM_WAKE_QUEUE.restore.XXXXXX"); then
-    set -- "$drained"
-    if [ -e "$FM_WAKE_QUEUE" ]; then
-      set -- "$@" "$FM_WAKE_QUEUE"
-    else
-      consume=true
-    fi
-    if _fm_wake_queue_io restore "$restore" "$@" \
-      && _fm_wake_queue_replace_locked "$restore" "$FM_WAKE_QUEUE"; then
-      if "$consume"; then rm -f -- "$drained" || status=$?; fi
-    else
-      rm -f -- "$restore"
-      status=1
-    fi
+  local drained=$1 restore
+  restore="$STATE/.wake-queue.restore.$(fm_current_pid)"
+  if [ -e "$FM_WAKE_QUEUE" ]; then
+    cat "$drained" "$FM_WAKE_QUEUE" > "$restore" && mv "$restore" "$FM_WAKE_QUEUE"
   else
-    status=1
+    mv "$drained" "$FM_WAKE_QUEUE"
   fi
-  fm_lock_release "$FM_WAKE_QUEUE_LOCK"
-  return "$status"
 }
 
 # fm_wake_queue_prune_task <state> <task-id> [target]
@@ -3206,7 +3201,7 @@ fm_wake_queue_prune_task() {  # <state> <task-id> [target]
   [ -f "$queue" ] || return 0
   [ -s "$queue" ] || return 0
   fm_lock_acquire_wait "$lock" || return 1
-  _fm_wake_queue_repair_tail_locked "$queue" || { fm_lock_release "$lock"; return 1; }
+  _fm_wake_queue_repair_tail_locked "$lock" "$queue" || { fm_lock_release "$lock"; return 1; }
   tmp=$(mktemp "$state/.wake-queue.prune.XXXXXX") || { fm_lock_release "$lock"; return 1; }
   chmod 0600 "$tmp" 2>/dev/null || true
   awk -F '\t' -v task="$task" -v target="$target" -v state="$state" '
@@ -3217,7 +3212,7 @@ fm_wake_queue_prune_task() {  # <state> <task-id> [target]
     }
     { print }
   ' "$queue" > "$tmp" || { rm -f "$tmp"; fm_lock_release "$lock"; return 1; }
-  if ! _fm_wake_queue_replace_locked "$tmp" "$queue"; then
+  if ! _fm_wake_queue_replace_locked "$lock" "$tmp" "$queue"; then
     rm -f "$tmp"
     fm_lock_release "$lock"
     return 1

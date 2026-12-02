@@ -3272,7 +3272,7 @@ test_torn_wake_tail_does_not_merge_or_survive_ack() {
   state="$dir/state"
   queue="$state/.wake-queue"
   append_wake "$state" check original 'check: original'
-  printf '1\t2\t' >> "$queue"
+  printf '1\t999\tcheck\ttorn\tcheck: incomplete payload' >> "$queue"
   append_wake "$state" check retry 'check: retry'
   printf '1\tcheck\toriginal\tcheck: original\n2\tcheck\tretry\tcheck: retry\n' > "$dir/expected"
   cut -f 2- "$queue" > "$dir/rows"
@@ -3287,13 +3287,7 @@ test_torn_wake_tail_does_not_merge_or_survive_ack() {
     > "$dir/ack.out" 2> "$dir/ack.err" || fail 'partial acknowledgement failed'
   cmp -s "$dir/retained" "$queue" || fail 'ack must keep the later complete row and discard the torn suffix'
 
-  printf '1\t1\tcheck\toriginal\tcheck: original\n1\t2\t' > "$dir/drained"
-  printf '1\t3\t' >> "$queue"
-  FM_STATE_OVERRIDE="$state" bash -c '. "$1"; fm_wake_restore_queue "$2"' _ "$ROOT/bin/fm-wake-lib.sh" "$dir/drained" \
-    || fail 'restore failed'
-  cut -f 2- "$queue" > "$dir/rows"
-  cmp -s "$dir/expected" "$dir/rows" || fail 'restore did not preserve the complete rows from both inputs'
-  pass 'wake queue: append, acknowledgement and restore preserve complete rows across torn tails'
+  pass 'wake queue: append and acknowledgement preserve complete rows across torn tails'
 }
 
 test_wake_queue_prune_task() {

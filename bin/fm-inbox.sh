@@ -409,7 +409,7 @@ announce_note() {  # <id> <summary>
   local key="inbox:$id" row="check: captain inbox note $id - $summary" owner
   if [[ "$id" = jarvis-* ]]; then
     if fm_current_pid owner && inbox_store sync "$INBOX" "$INBOX/$id.note" &&
-      fm_jarvis_locked_store "$FM_WAKE_QUEUE_LOCK" "$owner" separate-wake "$FM_WAKE_QUEUE" && {
+      _fm_wake_queue_repair_tail_locked "$FM_WAKE_QUEUE_LOCK" "$FM_WAKE_QUEUE" && {
       inbox_store check-wake "$FM_WAKE_QUEUE" "$key" || {
         [ "$?" -eq 2 ] && FM_JARVIS_WAKE_MARKER_BOUND=2 fm_wake_append_locked check "$key" "$row" &&
           inbox_store check-wake "$FM_WAKE_QUEUE" "$key"
