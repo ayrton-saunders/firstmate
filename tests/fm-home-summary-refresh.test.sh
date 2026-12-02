@@ -562,6 +562,20 @@ while ! grep -Fq "$cooldown_error" "$cooldown_log" 2>/dev/null; do
   i=$((i + 1))
 done
 first_failure=$(python3 -c 'import os,sys; print(int(os.stat(sys.argv[1]).st_mtime))' "$cooldown_log")
+while :; do
+  processes=$(ps -Aww -o ppid= -o command=) || fail "could not inspect the cooldown watcher's children"
+  if ! awk -v watcher="$WATCH_PID" '
+    $1 == watcher && /\/fm-home-summary-refresh\.sh --best-effort$/ { running = 1 }
+    END { exit !running }
+  ' <<< "$processes"; then
+    break
+  fi
+  [ "$(date +%s)" -lt "$((first_failure + cooldown_interval))" ] \
+    || fail "the first refresh did not exit during cooldown"
+  sleep 0.1
+done
+[ "$(date +%s)" -lt "$((first_failure + cooldown_interval))" ] \
+  || fail "the first refresh exited too late to exercise cooldown"
 printf 'working: validation is still running\n' >> "$cooldown_status"
 while ! grep -Fq "absorbed benign signal: $cooldown_status" "$COOLDOWN_HOME/state/.watch-triage.log" 2>/dev/null; do
   kill -0 "$WATCH_PID" 2>/dev/null && [ "$(date +%s)" -lt "$((first_failure + cooldown_interval))" ] \
