@@ -2170,7 +2170,7 @@ run_owners_gone() {
 }
 
 reap_orphan_runs() {
-  local parent=$1 dir marker snapshot timed
+  local parent=$1 dir marker snapshot child_owner
   fm_test_owner_start "$$" "$RUN_TMP" >/dev/null || return 0
   for dir in "$parent"/r.??????; do
     marker="$dir/.fm-test-run-owner"
@@ -2184,10 +2184,10 @@ reap_orphan_runs() {
       END { exit (invalid || !found) }
     ' <<<"$snapshot" || return 0
     run_owners_gone "$marker" "$snapshot" || continue
-    for timed in "$dir"/w*/timed-owner; do
-      [ -e "$timed" ] || continue
-      [ -f "$timed" ] && [ ! -L "$timed" ] && [ -O "$timed" ] || continue 2
-      run_owners_gone "$timed" "$snapshot" || continue 2
+    for child_owner in "$dir"/w*/timeout-owner "$dir"/w*/timed-owner; do
+      [ -e "$child_owner" ] || continue
+      [ -f "$child_owner" ] && [ ! -L "$child_owner" ] && [ -O "$child_owner" ] || continue 2
+      run_owners_gone "$child_owner" "$snapshot" || continue 2
     done
     fm_test_scratch_retained "$dir" && continue
     fm_test_remove_tree "$dir" || true
@@ -2210,7 +2210,7 @@ interrupt_run() {
 }
 
 stop_owned_workers() {
-  local slot work pid record
+  local slot work pid record child_owner
   local -a owner_records=()
   for slot in "$@"; do : >"$RUN_TMP/w$slot/stopping"; done
   for slot in "$@"; do
@@ -2218,18 +2218,13 @@ stop_owned_workers() {
     pid=${WORKER_PIDS[$slot]:-}
     if [ -n "$pid" ]; then
       record=$(awk -F '|' -v pid="$pid" '$2 == pid && $3 == pid { print; exit }' "$RUN_TMP/.fm-test-run-owner")
-      if [ -n "$record" ]; then
+      if [ -n "$record" ]; then owner_records+=("$record"); fi
+    fi
+    for child_owner in "$work/timeout-owner" "$work/timed-owner"; do
+      if [ -f "$child_owner" ] && IFS= read -r record <"$child_owner"; then
         owner_records+=("$record")
-        # A fallback timeout's worker must reap its own helper before we
-        # drain the separate payload group or remove scratch.
-        if [ -e "$work/timeout-worker" ] && owned_group_live "$pid" "${record##*|}" "$RUN_TMP"; then
-          if kill -TERM "$pid" 2>/dev/null; then wait "$pid" 2>/dev/null || true; fi
-        fi
       fi
-    fi
-    if [ -f "$work/timed-owner" ] && IFS= read -r record <"$work/timed-owner"; then
-      owner_records+=("$record")
-    fi
+    done
   done
   fm_test_drain_groups "$RUN_TMP" "${owner_records[@]+"${owner_records[@]}"}" || return 1
   for slot in "$@"; do
@@ -2672,21 +2667,21 @@ register_timed_owner() {
       col && $1 == pid { print $col; exit }
     ')
   fi
-  case "$group" in ''|0*|*[!0-9]*) return 1 ;; esac
-  record_run_owner "$group" "$group" "$work/timed-owner" || return 1
-  [ ! -e "$work/stopping" ] && kill -0 "$worker" 2>/dev/null
+  register_timeout_group "$work" "$group" timed-owner && kill -0 "$worker" 2>/dev/null
 }
 
-# Called in the worker, before either fallback can fork a timeout helper.
-register_timeout_worker() {
-  : >"$1/timeout-worker" && [ ! -e "$1/stopping" ]
-}
+register_timeout_group() (
+  local work=$1 group=$2 owner_file=$3 RUN_TMP=.
+  case "$group" in ''|0*|*[!0-9]*) return 1 ;; esac
+  cd "$work" && [ ! -e stopping ] &&
+    record_run_owner "$group" "$group" "$owner_file" && [ ! -e stopping ]
+)
 
 run_owned_timed() {
   local work=$1 worker=$2 fm_timeout_owned_work=$1
   shift 2
   export ROOT RUN_TMP
-  export -f register_timed_owner record_run_owner fm_test_owner_start
+  export -f register_timed_owner register_timeout_group record_run_owner fm_test_owner_start
   # shellcheck disable=SC2016 # Expand arguments in the timed child shell.
   fm_run_timed "$PER_SCRIPT_TIMEOUT_SECS" bash -c '
     register_timed_owner "$1" "$2" || exit 1
@@ -2760,7 +2755,7 @@ collect_worker() {
   out="$work/output"
   if [ -n "$pid" ]; then wait "$pid" || true; fi
   if stop_owned_workers "$slot"; then
-    rm -f "$work/timed-owner"
+    rm -f "$work/timeout-owner" "$work/timed-owner"
   else
     KEEP_RUN_TMP=1
     undrained=1

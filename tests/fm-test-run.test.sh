@@ -2910,15 +2910,23 @@ def live_processes(*pids):
     assert str(os.getpid()) in processes, 'incomplete process snapshot'
     return [pid for pid in pids if str(pid) in processes and not processes[str(pid)].startswith('Z')]
 
+def live_group_members(*groups):
+    states = subprocess.check_output(['ps', '-e', '-o', 'pid=', '-o', 'pgid=', '-o', 'stat='], text=True)
+    processes = [line.split() for line in states.splitlines() if line.strip()]
+    assert any(int(pid) == os.getpid() for pid, _, _ in processes), 'incomplete process snapshot'
+    return [int(pid) for pid, group, state in processes if int(group) in groups and not state.startswith('Z')]
+
 rm_probe = fakebin / 'rm'
 rm_probe.write_bytes(b'''#!/usr/bin/env bash
 if [ -n "${PROOF:-}" ] && [ -s "$PROOF.child" ] && [ "$#" -eq 3 ] && [ "$1" = -rf ] && [ "$2" = -- ]; then
     run_root=$(tail -1 "$PROOF")
     if [ "$3" = "$run_root" ]; then
-        states=$(ps -e -o pid= -o stat=) || exit 1
-        awk -v self="$$" -v pid="$(<"$PROOF.child")" '
+        states=$(ps -e -o pid= -o pgid= -o stat=) || exit 1
+        group=0
+        if [ -s "$PROOF.helper-group" ]; then group=$(<"$PROOF.helper-group"); fi
+        awk -v self="$$" -v pid="$(<"$PROOF.child")" -v group="$group" '
           $1 == self { readable = 1 }
-          $1 == pid && $2 !~ /^Z/ { live = 1 }
+          ($1 == pid || ($2 == group && group != 0)) && $3 !~ /^Z/ { live = 1 }
           END { exit (!readable || live) }
         ' <<<"$states" || touch "$PROOF.removed-live"
         touch "$PROOF.removing"
@@ -2964,20 +2972,21 @@ for tool in ('awk', 'bash', 'basename', 'cat', 'chmod', 'date', 'dirname', 'find
     if executable:
         (perl_bin / tool).symlink_to(executable)
 
-import pty
+import itertools, pty
 
-for mechanism, foreground in (('bash', False), ('bash', True), ('perl', False), ('perl', True)):
-    if mechanism == 'perl' and not (perl_bin / 'perl').exists():
-        print('skip: Perl timeout interruption requires perl')
-        continue
-    name = mechanism + ('-foreground' if foreground else '') + '-watchdog-term'
+mechanisms = ('bash', 'perl') if (perl_bin / 'perl').exists() else ('bash',)
+if 'perl' not in mechanisms:
+    print('skip: Perl timeout interruption requires perl')
+for mechanism, mode in itertools.product(mechanisms, ('background', 'foreground', 'stopped')):
+    foreground = mode == 'foreground'
+    name = mechanism + '-' + mode + '-watchdog-term'
     saved_env = fixture_env.copy()
     fixture_env['FM_TIMEOUT_MECHANISM_OVERRIDE'] = 'bash' if mechanism == 'bash' else ''
     if mechanism == 'perl':
         fixture_env['PATH'] = str(fakebin) + os.pathsep + str(perl_bin)
     master, slave = pty.openpty() if foreground else (None, subprocess.DEVNULL)
     try:
-        if not foreground:
+        if mode == 'background':
             normal, _ = launch(mechanism + '-watchdog-pass', 'pass', bounded=True)
             assert normal.wait(timeout=10) == 0, (tmp / (mechanism + '-watchdog-pass.log')).read_text()
         child, proof = launch(name, 'grace' if mechanism == 'perl' else 'hang', bounded=True,
@@ -2987,7 +2996,7 @@ for mechanism, foreground in (('bash', False), ('bash', True), ('perl', False), 
         fixture_env.update(saved_env)
         if foreground:
             os.close(slave)
-    helper = group = None
+    helper = group = stopped_worker = None
     try:
         _, run = scratch(proof)
         payload = int((tmp / (name + '.pid')).read_text())
@@ -3015,14 +3024,20 @@ for mechanism, foreground in (('bash', False), ('bash', True), ('perl', False), 
                 break
             time.sleep(0.02)
         assert helper is not None, 'timeout helper was never started'
-        (tmp / (name + '.child')).write_text(str(helper) + '\n')
+        (tmp / (name + '.child')).write_text(str(payload) + '\n')
+        (tmp / (name + '.helper-group')).write_text(str(helper) + '\n')
+        if mode == 'stopped':
+            stopped_worker = tree[helper][0]
+            os.kill(stopped_worker, signal.SIGSTOP)
         if foreground:
             os.killpg(child.pid, signal.SIGTERM)
         else:
             child.terminate()
         assert child.wait(timeout=10) == 143, (tmp / (name + '.log')).read_text()
-        assert not live_processes(helper, payload), 'timeout helper or payload outlived its run'
-        helper = group = None
+        assert not live_group_members(helper, group), 'timeout helper or payload group outlived its run'
+        if stopped_worker is not None:
+            assert not live_processes(stopped_worker), 'stopped worker was not drained'
+        helper = group = stopped_worker = None
         if mechanism == 'perl':
             assert (tmp / (name + '.grace')).exists(), 'payload lost its TERM cleanup grace'
         assert (tmp / (name + '.removing')).exists()
@@ -3032,14 +3047,70 @@ for mechanism, foreground in (('bash', False), ('bash', True), ('perl', False), 
         if child.poll() is None:
             child.kill()
             child.wait(timeout=10)
-        for pgid in (helper, group):
-            if pgid is not None and live_processes(pgid):
+        for pgid in (helper, group, stopped_worker):
+            if pgid is not None and live_group_members(pgid):
                 try:
                     os.killpg(pgid, signal.SIGKILL)
                 except ProcessLookupError:
                     pass
         if foreground:
             os.close(master)
+
+ps_probe = fakebin / 'ps'
+ps_probe.write_bytes(b'''#!/usr/bin/env bash
+if [ "$1" = -p ] && [ "${4:-}" = pgid= ]; then
+    printf '%s\\n%s\\n%s\\n' "$$" "$2" "${TMPDIR%/w*/t}" >"$PROOF.lookup"
+    kill -STOP "$$"
+fi
+exec "$REAL_PS" "$@"
+''')
+ps_probe.chmod(0o755)
+try:
+    for mechanism in mechanisms:
+        saved_env = fixture_env.copy()
+        fixture_env['FM_TIMEOUT_MECHANISM_OVERRIDE'] = 'bash' if mechanism == 'bash' else ''
+        fixture_env['REAL_PS'] = shutil.which('ps')
+        if mechanism == 'perl':
+            fixture_env['PATH'] = str(fakebin) + os.pathsep + str(perl_bin)
+        try:
+            child, proof = launch(mechanism + '-startup-term', 'pass', bounded=True)
+        finally:
+            fixture_env.clear()
+            fixture_env.update(saved_env)
+        group = None
+        try:
+            lookup = proof.with_suffix('.lookup')
+            for _ in range(300):
+                fields = lookup.read_text().splitlines() if lookup.exists() else []
+                if len(fields) == 3:
+                    break
+                assert child.poll() is None
+                time.sleep(0.02)
+            else:
+                raise AssertionError('timed payload did not reach the process-group lookup')
+            probe, payload = map(int, fields[:2])
+            group = os.getpgid(payload)
+            run = native_path(fields[2])
+            child.terminate()
+            assert child.wait(timeout=10) == 143, proof.with_suffix('.log').read_text()
+            assert not run.exists(), run
+            if live_processes(probe):
+                os.kill(probe, signal.SIGCONT)
+            for _ in range(200):
+                if not live_group_members(group):
+                    break
+                time.sleep(0.02)
+            assert not live_group_members(group), 'cancelled launch did not exit'
+            group = None
+            assert not run.exists() and not proof.exists(), 'cancelled launch touched scratch or ran the test'
+        finally:
+            if child.poll() is None:
+                child.kill()
+                child.wait(timeout=10)
+            if group is not None and live_group_members(group):
+                os.killpg(group, signal.SIGKILL)
+finally:
+    ps_probe.unlink()
 
 if any(shutil.which(tool) for tool in ('timeout', 'gtimeout')) and os.environ.get('FM_TIMEOUT_MECHANISM_OVERRIDE') != 'bash':
     master, slave = pty.openpty()
