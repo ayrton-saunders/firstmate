@@ -96,7 +96,7 @@ If the updater reports changed instructions, reread `AGENTS.md` before further d
 Persist open work and a handover containing intended source/head/home and remaining per-home actions.
 For a verified standard home layout, give the human one copyable command on one line to run in a fresh terminal: `bin/fm-relaunch-primary.sh <home> <harness>` from the intended source, or use that script's absolute path when starting elsewhere.
 Substitute the exact shell-quoted home and the current primary's verified harness name.
-For an alternate or unverified layout, hand over the usual manual launch with the active layout intact instead of the shortcut.
+For an alternate or unverified layout, hand over the usual manual launch from the intended source with the same explicit home, preserving its deliberate layout overrides and clearing stale source and task overrides, including `FM_ROOT_OVERRIDE`.
 The human quits the old primary normally, proves it exited, and then launches the replacement.
 Do not self-restart the primary or launch a concurrent replacement.
 

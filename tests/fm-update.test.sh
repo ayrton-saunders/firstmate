@@ -1016,7 +1016,22 @@ if [ "$#" -eq 1 ] && [ "$1" = --version ]; then printf '2.0.0\n'; exit 0; fi
 printf 'fake opencode: %s | %s | %s\n' "$(pwd -P)" "$FM_HOME" "$FM_TEST_KEEP"
 SH
   printf '#!/usr/bin/env bash\nprintf "launched Kimi\\n"\n' > "$fakebin/kimi"
-  chmod +x "$fakebin/opencode" "$fakebin/kimi"
+  printf '#!/usr/bin/env bash\nprintf "No Cursor IDE installation found\\n" >&2\nexit 1\n' > "$fakebin/cursor-agent"
+  cat > "$fakebin/agent" <<'SH'
+#!/usr/bin/env bash
+[ "$#" -eq 1 ] || exit 1
+case "$1" in
+  --help) printf 'Start the Cursor Agent\n' ;;
+  --trust) printf 'legacy Cursor launched with --trust\n' ;;
+  *) exit 1 ;;
+esac
+SH
+  cat > "$fakebin/omp" <<'SH'
+#!/usr/bin/env bash
+[ "$#" -eq 0 ] && [ -z "${FM_OMP_HARNESS+x}${CLAUDECODE+x}" ] || exit 1
+printf 'plain omp launched\n'
+SH
+  chmod +x "$fakebin/opencode" "$fakebin/kimi" "$fakebin/cursor-agent" "$fakebin/agent" "$fakebin/omp"
   export PATH="$fakebin:$PATH"
   if out=$("$relaunch" "$home" 2>&1); then fail 'launch accepted an omitted harness'; fi
   assert_contains "$out" 'usage: fm-relaunch-primary.sh <home> <harness>' 'harness argument required despite old pin'
@@ -1075,7 +1090,11 @@ SH
   kill -0 "$reused" 2>/dev/null || fail 'reused PID did not stay live'
   kill "$reused" && wait "$reused" 2>/dev/null
   trap - EXIT
-  pass 'primary relaunch refuses a live holder, accepts dead or reused PIDs, and probes and execs the explicit harness with a clean environment'
+  out=$("$relaunch" "$home" cursor 2>&1) || fail "legacy Cursor did not relaunch: $out"
+  assert_contains "$out" 'legacy Cursor launched with --trust' 'broken preferred Cursor launcher falls through to verified legacy agent'
+  out=$(FM_OMP_HARNESS=omp CLAUDECODE=1 "$relaunch" "$home" omp 2>&1) || fail "plain omp did not relaunch: $out"
+  assert_contains "$out" 'plain omp launched' 'OMP starts without a precedence marker or extra arguments'
+  pass 'primary relaunch checks lock ownership and launches the requested harness with a clean environment'
 )
 
 test_primary_relaunch || exit "$?"

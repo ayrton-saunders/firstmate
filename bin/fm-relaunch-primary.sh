@@ -52,15 +52,16 @@ if [ -e "$lock" ] || [ -L "$lock" ]; then
   fi
 fi
 
-bin=$harness
 args=()
+if [ "$harness" = cursor ]; then
+  executable=$(fm_cursor_resolve_binary) || exit 1
+else
+  executable=$(type -P "$harness") || refuse "primary harness not found on PATH: $harness"
+fi
 case "$harness" in
-  cursor) bin=cursor-agent; args=(--trust) ;;
-  grok) args=(--trust) ;;
+  cursor|grok) args=(--trust) ;;
   pi-signed) export FM_PI_HARNESS=pi-signed ;;
-  omp) export FM_OMP_HARNESS=omp ;;
 esac
-executable=$(type -P "$bin") || refuse "primary harness not found on PATH: $bin"
 if [ "$harness" = opencode ]; then
   version=$("$executable" --version) || refuse 'cannot determine OpenCode version'
   case "$version" in
