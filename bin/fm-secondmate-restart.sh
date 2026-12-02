@@ -186,10 +186,6 @@ restart_mate() {  # <array-index>
     return
   fi
 
-  if [ "${PLACEMENT[i]}" = remote ] && [ "$restart_rc" -eq 4 ]; then
-    report_unreached "$id" "${restart_out#error: }"
-    return
-  fi
   restart_reason=$(first_reported_line "$restart_out")
   [ -n "$restart_reason" ] || restart_reason="the restart failed without a reported reason"
   report_unreached "$id" "the restart outcome is unknown: $restart_reason"

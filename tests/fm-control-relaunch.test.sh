@@ -980,7 +980,7 @@ SH
 }
 
 test_codex_modes_refuse_before_worker_shutdown() {
-  local dir kind target file out rc mode setting value
+  local dir kind target file out rc mode
   for target in claude codex; do
     dir=$(new_case "codex-admission-$target" rl-codex)
     add_ship_task "$dir" rl-codex claude
@@ -1005,24 +1005,7 @@ test_codex_modes_refuse_before_worker_shutdown() {
       [ "$(cat "$dir/fake/command")" = claude ] || fail "mode refusal stopped the worker"
       cmp "$dir/prior.meta" "$dir/home/state/rl-codex.meta" || fail "mode refusal changed the record"
     done
-    rm -f "$file"
-    for setting in codex-approval-mode claude-permission-mode launch-env-allowlist lavish-axi-host; do
-      case "$setting" in
-        codex-approval-mode) value=approve-for-m ;;
-        claude-permission-mode) value=atuo ;;
-        launch-env-allowlist) value='NAME=value' ;;
-        lavish-axi-host) value='two hosts' ;;
-      esac
-      file="$dir/home/config/$setting"
-      printf '%s\n' "$value" > "$file"
-      out=$(run_control "$dir" rl-codex relaunch --harness "$target" --note "replace worker"); rc=$?
-      [ "$rc" -ne 0 ] || fail "invalid $setting accepted on $target relaunch"
-      assert_contains "$out" "config/$setting" "admission must identify the setting"
-      [ -z "$(cat "$dir/fake/literal")" ] || fail "$setting refusal sent worker input"
-      [ "$(cat "$dir/fake/command")" = claude ] || fail "$setting refusal stopped the worker"
-      cmp "$dir/prior.meta" "$dir/home/state/rl-codex.meta" || fail "$setting refusal changed the record"
-      rm -f "$file"
-    done
+    chmod 600 "$file"
   done
   for mode in bypass restricted; do
     dir=$(new_case "codex-valid-$mode" rl-codex)

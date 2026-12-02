@@ -26,25 +26,16 @@ TMP=$(fm_test_tmproot fm-remote-secondmate-relaunch)
 HOME_DIR="$TMP/home"
 FAKEBIN=$(fm_fakebin "$TMP/fake")
 REMOTE_HOME="$TMP/remote-home"
-ROUTE_HOME='/srv/fm-home'
-mkdir -p "$HOME_DIR/data" "$HOME_DIR/state" "$HOME_DIR/config" "$REMOTE_HOME/config" \
-  "$REMOTE_HOME/bin" "$REMOTE_HOME/state/parent-route"
-printf 'ios\n' > "$REMOTE_HOME/.fm-secondmate-home"
-: > "$REMOTE_HOME/AGENTS.md"
-fm_write_meta "$REMOTE_HOME/state/parent-route/ios.meta" \
-  "endpoint_task_id=ios" "kind=secondmate" "backend=herdr" \
-  "home=$REMOTE_HOME" "worktree=$REMOTE_HOME" "project=$REMOTE_HOME" \
-  "window=Fleet.A:w1:p1" "herdr_session=Fleet.A" \
-  "herdr_workspace_id=w1" "herdr_tab_id=t1" "herdr_pane_id=w1:p1"
+mkdir -p "$HOME_DIR/data" "$HOME_DIR/state" "$HOME_DIR/config" "$REMOTE_HOME/config"
 
-printf -- '- ios - iOS delivery (host: remote-mac; root: /srv/fm; home: %s; session: Fleet.A; scope: iOS; projects: alpha; added 2026-08-01)\n' "$ROUTE_HOME" \
+printf -- '- ios - iOS delivery (host: remote-mac; root: /srv/fm; home: /srv/fm-home; scope: iOS; projects: alpha; added 2026-08-01)\n' \
   > "$HOME_DIR/data/secondmates.md"
 
 reset_meta() {
   fm_write_meta "$HOME_DIR/state/ios.meta" \
     "window=remote:ios" \
     "endpoint_task_id=ios" \
-    "worktree=$ROUTE_HOME" \
+    "worktree=/srv/fm-home" \
     "project=/srv/fm" \
     "harness=pi" \
     "kind=secondmate" \
@@ -52,13 +43,13 @@ reset_meta() {
     "yolo=off" \
     "model=openai-codex/gpt-5.6-sol" \
     "effort=medium" \
-    "home=$ROUTE_HOME" \
+    "home=/srv/fm-home" \
     "projects=alpha" \
     "remote_host=remote-mac" \
     "remote_root=/srv/fm" \
     "remote_backend=herdr" \
-    "remote_herdr_session=Fleet.A" \
-    "remote_target=Fleet.A:w1:p1"
+    "remote_herdr_session=fm-remote" \
+    "remote_target=fm-remote:w1:p1"
 }
 
 cat > "$FAKEBIN/fake-ssh" <<'SH'
@@ -71,45 +62,32 @@ entry=$2
 shift 2
 [ "$host" = remote-mac ] || exit 91
 [ "$entry" = fm-remote-entrypoint.sh ] || exit 92
-[ "$(perl -MMIME::Base64=decode_base64 -e 'print decode_base64($ARGV[0])' "$3")" = "$FM_FAKE_ROUTE_HOME" ] || exit 92
 argv_b64=$4
-args=()
-while IFS= read -r -d '' arg; do args+=("$arg"); done < <(
-  perl -MMIME::Base64=decode_base64 -e 'print decode_base64($ARGV[0])' "$argv_b64")
-if [ "${args[0]}" = fm-remote-inherit.sh ]; then
-  FM_HOME="$FM_FAKE_REMOTE_HOME" exec "$FM_FAKE_INHERIT" "${args[@]:1}"
-fi
-[ "${args[0]}" = fm-remote-secondmate-control.sh ] || exit 93
-set -- "${args[@]:1}"
-while :; do
-  case "$1" in --herdr-session|--expected-backend|--expected-target) shift 2 ;; *) break ;; esac
-done
+command_fields=$(perl -MMIME::Base64=decode_base64 -e '
+  my $data=decode_base64($ARGV[0]);
+  my @args=split(/\0/, $data);
+  splice @args, 1, 2 while (($args[1] // "") =~ /^(--herdr-session|--expected-backend|--expected-target|--route-id)$/);
+  print join("\t", map { defined $_ ? $_ : "" } @args[0..5]);
+' "$argv_b64")
+IFS=$'\t' read -r cmd action id harness model effort <<EOF
+$command_fields
+EOF
 export FM_HOME="$FM_FAKE_REMOTE_HOME"
-action=$1 id=$2 harness=${3:-} model=${4:-} effort=${5:-}
-if [ "$action" = inherit ]; then
-  if [ "$FM_FAKE_RELAUNCH_MODE" = old-peer ]; then
-    if [ -n "${FM_TEST_OLD_CONTROL:-}" ]; then
-      exec "$FM_TEST_OLD_CONTROL" "${args[@]:1}"
-    fi
-    [ "$#" -eq 7 ] || exit 2
-  fi
-  if [ "$FM_FAKE_RELAUNCH_MODE" = fail-push ] && [ "$harness" = put ]; then
+if [ "$cmd" = fm-remote-inherit.sh ]; then
+  if [ "$FM_FAKE_RELAUNCH_MODE" = fail-push ] && [ "$action" = put ]; then
     echo 'injected inheritance failure' >&2
     exit 1
   fi
-  case "$FM_FAKE_RELAUNCH_MODE:$harness" in
-    lost-70:put|lost-124:put)
-      "$FM_FAKE_CONTROL" "${args[@]:1}" >/dev/null || exit $?
-      exit "${FM_FAKE_RELAUNCH_MODE#lost-}"
-      ;;
-  esac
-  exec "$FM_FAKE_CONTROL" "${args[@]:1}"
+  if [ "$action" = generation ]; then
+    exec "$FM_FAKE_INHERIT" generation
+  fi
+  exec "$FM_FAKE_INHERIT" "$action" "$id" "$harness" "$model" "$effort"
 fi
+[ "$cmd" = fm-remote-secondmate-control.sh ] || exit 93
 [ "$id" = ios ] || exit 94
 if [ "$action" = send-stdin ]; then
   : > "$FM_HOME/reread-attempted"
-  [ "$FM_FAKE_RELAUNCH_MODE" != fail-send ] || exit 1
-  exit 0
+  exit 1
 fi
 [ "$action" = relaunch ] || exit 94
 if [ -f "$FM_HOME/config/codex-approval-mode" ]; then
@@ -128,36 +106,25 @@ case "$FM_FAKE_RELAUNCH_MODE" in
     effort=medium
     ;;
 esac
-session=Fleet.A target=Fleet.A:w1:p1
-if [ "$FM_FAKE_RELAUNCH_MODE" = old-peer ]; then
-  session=fm-remote target=fm-remote:w1:p2
-fi
-printf 'relaunched %s harness=%s from=pi model=%s effort=%s backend=herdr endpoint=%s worktree=/srv/fm-home\n' \
-  "$id" "$harness" "$model" "$effort" "$target"
+printf 'relaunched %s harness=%s from=pi model=%s effort=%s backend=herdr endpoint=fm-remote:w1:p1 worktree=/srv/fm-home\n' \
+  "$id" "$harness" "$model" "$effort"
 printf 'schema=fm-remote-secondmate-control.v1\n'
 printf 'backend=herdr\n'
-printf 'target=%s\n' "$target"
-printf 'herdr_session=%s\n' "$session"
+printf 'target=fm-remote:w1:p1\n'
+printf 'herdr_session=fm-remote\n'
 printf 'harness=%s\n' "$harness"
 printf 'model=%s\n' "$model"
 printf 'effort=%s\n' "$effort"
 SH
 chmod +x "$FAKEBIN/fake-ssh"
 
-run_command() {
-  local command=$1; shift
-  env HOME="$TMP" FM_HOME="$HOME_DIR" FM_SSH_BIN="$FAKEBIN/fake-ssh" \
-    FM_FAKE_ROUTE_HOME="$ROUTE_HOME" \
+run_relaunch() {  # <args...>
+  env FM_HOME="$HOME_DIR" FM_SSH_BIN="$FAKEBIN/fake-ssh" \
     FM_FAKE_RELAUNCH_MODE="${FM_FAKE_RELAUNCH_MODE:-}" \
-    FM_FAKE_CONTROL="$ROOT/bin/fm-remote-secondmate-control.sh" \
     FM_FAKE_INHERIT="$ROOT/bin/fm-remote-inherit.sh" \
     FM_FAKE_REMOTE_HOME="$REMOTE_HOME" \
     FM_INHERITABLE_CONFIG=codex-approval-mode FM_SEND_SETTLE=0 \
-    "$ROOT/bin/$command" "$@" 2>&1
-}
-
-run_relaunch() {
-  run_command fm-remote-secondmate-relaunch.sh "$@"
+    "$ROOT/bin/fm-remote-secondmate-relaunch.sh" "$@" 2>&1
 }
 
 # --- relaunch sees inherited changes and removals, and refuses a failed push ---
@@ -168,82 +135,14 @@ printf -- '- sibling - Other delivery (host: sibling-mac; root: /srv/fm; home: /
   >> "$HOME_DIR/data/secondmates.md"
 awk '{gsub(/ios/, "sibling"); gsub(/remote-mac/, "sibling-mac"); gsub(/fm-home/, "sibling"); print}' \
   "$HOME_DIR/state/ios.meta" > "$HOME_DIR/state/sibling.meta"
-printf 'bypass\n' > "$TMP/prior-approval"
-PRIOR_HASH=$(shasum -a 256 "$TMP/prior-approval" | awk '{print $1}')
-FM_HOME="$REMOTE_HOME" FM_INHERITABLE_CONFIG=codex-approval-mode \
-  "$ROOT/bin/fm-remote-secondmate-control.sh" --herdr-session Fleet.A \
-  inherit ios put config/codex-approval-mode 7 "$PRIOR_HASH" 40 < "$TMP/prior-approval" \
-  || fail 'cannot establish receiver generation 40'
+printf 'bypass\n' > "$REMOTE_HOME/config/codex-approval-mode"
 printf 'approve-for-me\n' > "$HOME_DIR/config/codex-approval-mode"
-OUT=$(FM_REMOTE_INHERIT_PUSH_JOBS=00 FM_FAKE_RELAUNCH_MODE=fail-send run_relaunch ios codex - -); RC=$?
-expect_code 0 "$RC" "relaunch must recover the sender counter and transfer with a zero-padded job count"$'\n'"$OUT"
+OUT=$(run_relaunch ios codex - -); RC=$?
+expect_code 0 "$RC" "a remote relaunch with an inherited change should succeed"$'\n'"$OUT"
 grep -Fxq 'approve-for-me' "$REMOTE_HOME/approval-at-relaunch" \
   || fail "the changed approval mode was not in place at relaunch"
-assert_absent "$REMOTE_HOME/reread-attempted" "relaunch must not deliver a reread to the outgoing agent"
+assert_absent "$REMOTE_HOME/reread-attempted" 'relaunch must not depend on delivery to the outgoing agent'
 pass "a remote relaunch sees the changed inherited approval mode"
-
-rm -f "$HOME_DIR/state/sibling.meta"
-OUT=$(FM_FAKE_RELAUNCH_MODE=fail-send run_command fm-config-push.sh); RC=$?
-expect_code 0 "$RC" "an unchanged fleet push must not nudge a confirmed replacement"$'\n'"$OUT"
-assert_absent "$REMOTE_HOME/reread-attempted" "a confirmed relaunch left a redundant reread"
-
-printf 'bypass\n' > "$HOME_DIR/config/codex-approval-mode"
-OUT=$(FM_FAKE_RELAUNCH_MODE=refuse run_relaunch ios codex - -); RC=$?
-expect_code 1 "$RC" "the fixture must refuse relaunch after applying the new config"$'\n'"$OUT"
-assert_contains "$OUT" 'unverified remote secondmate harness' 'the refusal must come from the host relaunch'
-grep -Fxq bypass "$REMOTE_HOME/config/codex-approval-mode" || fail 'the refused relaunch did not transfer the change'
-OUT=$(FM_FAKE_RELAUNCH_MODE=fail-send run_command fm-config-push.sh); RC=$?
-expect_code 1 "$RC" "fleet push must still report failed reread delivery"$'\n'"$OUT"
-assert_present "$REMOTE_HOME/reread-attempted" "fleet push did not try the owed reread"
-assert_contains "$OUT" 'config-reread: send failed; retry retained' "failed fleet delivery must remain owed"
-OUT=$(run_command fm-config-push.sh); RC=$?
-expect_code 0 "$RC" "fleet push should deliver the retained reread"$'\n'"$OUT"
-assert_contains "$OUT" 'config-reread: sent' "an unchanged fleet push should retry the owed reread"
-OUT=$(run_command fm-config-push.sh --remote ios); RC=$?
-expect_code 2 "$RC" "fleet push must not expose a targeted mode"
-pass "fleet push keeps and retries the reread obligation"
-
-for lost_status in 70 124; do
-  printf 'approve-for-me\n' > "$HOME_DIR/config/codex-approval-mode"
-  printf 'bypass\n' > "$REMOTE_HOME/config/codex-approval-mode"
-  rm -f "$REMOTE_HOME/approval-at-relaunch" "$REMOTE_HOME/reread-attempted"
-  OUT=$(FM_FAKE_RELAUNCH_MODE="lost-$lost_status" run_relaunch ios codex - -); RC=$?
-  expect_code 4 "$RC" "a lost transfer result must gate relaunch: $OUT"
-  assert_absent "$REMOTE_HOME/approval-at-relaunch" 'a lost result allowed host relaunch'
-  grep -Fxq 'approve-for-me' "$REMOTE_HOME/config/codex-approval-mode" || fail 'fixture did not commit the transfer before losing the result'
-  OUT=$(run_command fm-config-push.sh); RC=$?
-  expect_code 0 "$RC" "fleet push must retry a reread after a lost transfer result: $OUT"
-  assert_present "$REMOTE_HOME/reread-attempted" 'an unconfirmed transfer lost its reread obligation'
-done
-pass 'lost transfer results leave a reread owed to the old agent'
-
-cp "$HOME_DIR/data/secondmates.md" "$TMP/custom-registry"
-sed 's/session: Fleet[.]A; //' "$TMP/custom-registry" > "$HOME_DIR/data/secondmates.md"
-cp "$HOME_DIR/state/ios.meta" "$TMP/custom-parent"
-sed 's/Fleet[.]A/fm-remote/g' "$TMP/custom-parent" > "$HOME_DIR/state/ios.meta"
-cp "$REMOTE_HOME/state/parent-route/ios.meta" "$TMP/custom-endpoint"
-sed -e 's/Fleet[.]A/fm-remote/g' -e 's/w1:p1/w1:p2/g' "$TMP/custom-endpoint" \
-  > "$REMOTE_HOME/state/parent-route/ios.meta"
-printf 'different-mate\n' > "$REMOTE_HOME/.fm-secondmate-home"
-sed -e 's/endpoint_task_id=ios/endpoint_task_id=different-mate/' -e 's/Fleet[.]A/fm-remote/g' \
-  "$REMOTE_HOME/state/parent-route/ios.meta" > "$REMOTE_HOME/state/parent-route/different-mate.meta"
-printf 'bypass\n' > "$REMOTE_HOME/config/codex-approval-mode"
-OUT=$(run_relaunch ios codex - -); RC=$?
-expect_code 4 "$RC" "relaunch must refuse a reassigned legacy home: $OUT"
-assert_contains "$OUT" 'remote home belongs to different-mate, not ios' 'legacy relaunch writes must bind the requested mate'
-grep -Fxq bypass "$REMOTE_HOME/config/codex-approval-mode" || fail "relaunch changed another mate's config"
-printf 'ios\n' > "$REMOTE_HOME/.fm-secondmate-home"
-pass 'legacy relaunch refuses a reassigned home before writing'
-
-printf '1\n' > "$HOME_DIR/state/.remote-inherit-ios.generation"
-OUT=$(FM_FAKE_RELAUNCH_MODE=old-peer run_relaunch ios codex - -); RC=$?
-expect_code 0 "$RC" "older legacy receiver must recover its generation without the old pane: $OUT"
-grep -Fxq 'approve-for-me' "$REMOTE_HOME/approval-at-relaunch" || fail 'legacy relaunch did not apply config at the recovered generation'
-assert_grep 'remote_target=fm-remote:w1:p2' "$HOME_DIR/state/ios.meta" 'relaunch did not publish the confirmed pane'
-cp "$TMP/custom-registry" "$HOME_DIR/data/secondmates.md"
-cp "$TMP/custom-parent" "$HOME_DIR/state/ios.meta"
-cp "$TMP/custom-endpoint" "$REMOTE_HOME/state/parent-route/ios.meta"
-pass 'older legacy receiver recovers generation with a changed pane'
 
 rm -f "$HOME_DIR/config/codex-approval-mode" "$REMOTE_HOME/approval-at-relaunch"
 OUT=$(run_relaunch ios codex - -); RC=$?
@@ -361,7 +260,7 @@ OUT=$(run_relaunch ios claude claude-opus-5-5 medium); RC=$?
 expect_code 0 "$RC" "a fully proved pre-Rex parent should retain relaunch compatibility"$'\n'"$OUT"
 assert_grep 'harness=claude' "$HOME_DIR/state/ios.meta" "legacy relaunch did not publish the confirmed runtime"
 if grep -q '^remote_backend=' "$HOME_DIR/state/ios.meta"; then fail "legacy readability proof filled a missing backend field"; fi
-assert_grep 'remote_herdr_session=Fleet.A' "$HOME_DIR/state/ios.meta" "legacy relaunch lost its explicit session evidence"
+assert_grep 'remote_herdr_session=fm-remote' "$HOME_DIR/state/ios.meta" "legacy relaunch lost its explicit session evidence"
 pass "a pre-Rex parent relaunch uses exact existing session/target proof without filling backend metadata"
 
 echo "ALL TESTS PASSED"

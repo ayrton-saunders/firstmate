@@ -1000,7 +1000,7 @@ relaunch_rollback() {
 }
 
 resolve_relaunch_profile() {
-  ( fm_read_launch_config "${FM_CONFIG_OVERRIDE:-$FM_HOME/config}" ) || return 1
+  fm_codex_permission_mode "${FM_CONFIG_OVERRIDE:-$FM_HOME/config}" >/dev/null || return 1
   PRIOR_HARNESS=$HARNESS
   PRIOR_RECORDED_HARNESS=$RECORDED_HARNESS
   PRIOR_MODEL=$(fm_meta_get "$META" model)

@@ -602,11 +602,7 @@ case "${1:-}" in
   update) shift; [ "$#" -eq 1 ] || usage; cmd_update "$@" ;;
   retire) shift; [ "$#" -ge 1 ] && [ "$#" -le 2 ] || usage; cmd_retire "$@" ;;
   file) shift; [ "$#" -ge 2 ] || usage; cmd_home_transfer fm-remote-file.sh "$@" ;;
-  inherit)
-    shift
-    [ "$#" -eq 6 ] || { [ "$#" -eq 2 ] && [ "$2" = generation ]; } || usage
-    cmd_home_transfer fm-remote-inherit.sh "$@"
-    ;;
+  inherit) shift; [ "$#" -eq 6 ] || usage; cmd_home_transfer fm-remote-inherit.sh "$@" ;;
   ''|-h|--help|help) usage ;;
   *) die "unknown command: $1" ;;
 esac
