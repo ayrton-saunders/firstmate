@@ -634,6 +634,73 @@ test_pinned_consumption() {
   pass 'pinned consumption rejects moving/unsafe targets before all secondmate effects'
 }
 
+test_pinned_primary_activation() {
+  local w target out handover
+  w=$(new_world primary-activation)
+  handover="$w/home/state/update-handover"
+  bump_origin "$w" readme
+  target=$(git -C "$w/seed" rev-parse HEAD)
+  out=$(run_update "$w" --consume-origin "$target") || fail 'docs-only consumption refused'
+  assert_contains "$out" 'primary-restart: no' 'docs-only advance needs no primary restart'
+  assert_contains "$out" 'reread-firstmate: no' 'docs-only advance does not need a reread'
+
+  mkdir -p "$w/seed/.pi/extensions"
+  printf '// launch-time code\n' > "$w/seed/.pi/extensions/watch.ts"
+  bump_origin "$w" launch
+  target=$(git -C "$w/seed" rev-parse HEAD)
+  out=$(run_update "$w" --consume-origin "$target") || fail 'launch-resource consumption refused'
+  assert_contains "$out" 'primary-restart: launch-resources-changed' 'launch resource requires handover'
+
+  # The skill persists this same home-local handover after either origin path.
+  printf 'primary-restart: pending\nsource: %s\nhead: %s\nhome: %s\nreason: launch resources changed\nremaining per-home actions: none\n' \
+    "$w/main" "$target" "$w/home" > "$handover"
+  out=$(run_update "$w" --consume-origin "$target") || fail 'same-pin consumption refused'
+  assert_contains "$out" 'primary-restart: pending' 'same-pin consumption preserves deferred handover'
+  bump_origin "$w" readme
+  target=$(git -C "$w/seed" rev-parse HEAD)
+  out=$(run_update "$w" --consume-origin "$target") || fail 'later docs-only consumption refused'
+  assert_contains "$out" 'primary-restart: pending' 'later docs-only advance preserves deferred handover'
+  assert_contains "$out" 'reread-firstmate: no' 'known docs-only range still skips reread'
+
+  # Model the skill marking that same record complete after verified activation.
+  printf 'primary-restart: complete\nsource: %s\nhead: %s\nhome: %s\nreason: launch resources changed\nremaining per-home actions: none\n' \
+    "$w/main" "$target" "$w/home" > "$handover"
+  bump_origin "$w" instr
+  target=$(git -C "$w/seed" rev-parse HEAD)
+  out=$(run_update "$w" --consume-origin "$target") || fail 'instruction-only activation refused'
+  assert_contains "$out" 'primary-restart: no' 'completed handover and live/instruction changes need no restart'
+  assert_contains "$out" 'reread-firstmate: yes' 'changed AGENTS.md needs a reread'
+  pass 'pinned activation distinguishes docs, instructions, changed launch resources and pending handover'
+}
+
+test_pinned_primary_unknown_changes() {
+  local w target out real_git
+  w=$(new_world primary-unknown)
+  bump_origin "$w" instr
+  target=$(git -C "$w/seed" rev-parse HEAD)
+  # Simulate interruption after the fast-forward, before the caller could reread.
+  git -C "$w/main" pull -q --ff-only origin main || fail 'could not advance interrupted checkout'
+  out=$(run_update "$w" --consume-origin "$target") || fail 'interrupted consumption retry refused'
+  assert_contains "$out" 'firstmate: already current' 'retry is at the same SHA'
+  assert_contains "$out" 'reread-firstmate: yes' 'same-SHA retry rereads current instructions'
+  assert_contains "$out" 'primary-restart: activation-unproved' 'same-SHA retry cannot prove loaded activation'
+
+  real_git=$(command -v git)
+  cat > "$w/fakebin/git" <<'SH'
+#!/usr/bin/env bash
+if [ "$1" = -C ] && [ "$3" = diff ] && [ "$4" = --quiet ]; then exit 128; fi
+exec "$FM_TEST_REAL_GIT" "$@"
+SH
+  chmod +x "$w/fakebin/git"
+  bump_origin "$w" readme
+  target=$(git -C "$w/seed" rev-parse HEAD)
+  out=$(FM_TEST_REAL_GIT="$real_git" run_update "$w" --consume-origin "$target") || fail 'advance with unavailable diff refused'
+  [ "$(git -C "$w/main" rev-parse HEAD)" = "$target" ] || fail 'diff error prevented advance'
+  assert_contains "$out" 'reread-firstmate: yes' 'unavailable diff requires reread'
+  assert_contains "$out" 'primary-restart: activation-unproved' 'unavailable diff cannot prove activation'
+  pass 'pinned consumption rereads when the range or its diff is unavailable'
+}
+
 prepare_world() {
   local w=$1
   git clone -q --bare "$w/origin.git" "$w/canonical.git"
@@ -800,6 +867,8 @@ test_standalone_secondmate_keeps_own_origin() {
 test_upstream_preparation
 test_preparation_refusals_preserve_active_sources
 test_pinned_consumption
+test_pinned_primary_activation
+test_pinned_primary_unknown_changes
 test_standalone_secondmate_keeps_own_origin
 # --- self-update source helpers -------------------------------------------
 

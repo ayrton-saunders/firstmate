@@ -2,7 +2,7 @@
 name: updatefirstmate
 description: >-
   Update Firstmate when the captain invokes /updatefirstmate or asks to update Firstmate.
-  On the personal fork, prepare and land checked canonical integrations separately from verified origin consumption; preserve independent secondmate origins and finish primary activation by human-owned fresh-process handover.
+  On the personal fork, prepare and land checked canonical integrations separately from verified origin consumption; preserve independent secondmate origins and ask for a human-owned primary handover only when needed.
 user-invocable: true
 metadata:
   internal: true
@@ -73,6 +73,8 @@ For the contained case, pin the independently verified intended landed origin in
 The primary must safely advance to that exact advertised origin commit; movement, dirty/wrong-branch/active-operation/shallow/divergent conditions refuse before any secondmate action.
 Never silently substitute a newer origin revision; reconcile it first.
 No-argument origin-only callers retain their older best-effort skip behavior and are not a substitute for this pinned path.
+After confirmed consumption, reread the current `AGENTS.md` and its `CLAUDE.md` import pointer before further decisions unless the updater explicitly reports `reread-firstmate: no` with a recognized primary verdict.
+A missing result or unknown changes require the reread, which does not reload skills or extensions.
 
 Read actual per-home results and only the emitted action sets.
 Linked and standalone local homes retain their own origin semantics; remote routes update their configured code root from its own origin, then sync the persistent home.
@@ -92,12 +94,18 @@ Do not restart skipped homes or reconstruct an unreachable remote locally.
 
 ## 6. Finish activation truthfully
 
-If the updater reports changed instructions, reread `AGENTS.md` before further decisions, but do not claim this reloads skills/extensions.
-Persist open work and a handover containing intended source/head/home and remaining per-home actions.
-Primary activation is a separate human-owned fresh-process handover: the human quits the old primary normally, proves it exited, then launches a fresh ordinary process from the intended source with the same explicit home and no stale source/task overrides.
+For both origin paths, use only `$FM_HOME/state/update-handover` to look up, persist and complete the primary handover.
+After confirmed consumption and any required reread, `primary-restart: no` with no outstanding handover means the update is live with no primary restart.
+A pending handover stays open across later advances or same-SHA retries until fresh activation is verified.
+If launch resources changed or activation remains unproved (including a missing or unrecognized result after confirmed consumption), ask for a fresh process unless the recorded handover has already been carried out and verified for the intended revision.
+
+Before asking, persist open work and atomically write or update the handover with first line `primary-restart: pending`, intended source/head/home, the restart reason and remaining per-home actions.
+Preserve any existing outstanding reason and reconcile its identity before updating the intended head.
+The human quits the old primary normally, proves it exited, then launches a fresh ordinary process from the intended source with the same explicit home and no stale source/task overrides.
 Do not self-restart the primary or launch a concurrent replacement.
 
-After that fresh launch, verify source/head/home, new process ownership, intended loaded resource paths and source/turnend/watch hashes.
+After that fresh launch, verify the saved source/head/home, new process ownership, intended loaded resource paths and source/turnend/watch hashes before marking the same record `primary-restart: complete` on its first line.
+Retain the remaining per-home actions in that record until reconciled.
 A branch marker is PID evidence only; child capability probes or arbitrary marker writes cannot establish primary activation.
 Keep the original home and its current private work/journals rather than rolling back operational records.
 
