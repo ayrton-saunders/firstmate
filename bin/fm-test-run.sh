@@ -2212,13 +2212,20 @@ interrupt_run() {
 stop_owned_workers() {
   local slot work pid record
   local -a owner_records=()
+  for slot in "$@"; do : >"$RUN_TMP/w$slot/stopping"; done
   for slot in "$@"; do
     work="$RUN_TMP/w$slot"
     pid=${WORKER_PIDS[$slot]:-}
-    : >"$work/stopping"
     if [ -n "$pid" ]; then
       record=$(awk -F '|' -v pid="$pid" '$2 == pid && $3 == pid { print; exit }' "$RUN_TMP/.fm-test-run-owner")
-      if [ -n "$record" ]; then owner_records+=("$record"); fi
+      if [ -n "$record" ]; then
+        owner_records+=("$record")
+        # A fallback timeout's worker must reap its own helper before we
+        # drain the separate payload group or remove scratch.
+        if [ -e "$work/timeout-worker" ] && owned_group_live "$pid" "${record##*|}" "$RUN_TMP"; then
+          if kill -TERM "$pid" 2>/dev/null; then wait "$pid" 2>/dev/null || true; fi
+        fi
+      fi
     fi
     if [ -f "$work/timed-owner" ] && IFS= read -r record <"$work/timed-owner"; then
       owner_records+=("$record")
@@ -2670,9 +2677,15 @@ register_timed_owner() {
   [ ! -e "$work/stopping" ] && kill -0 "$worker" 2>/dev/null
 }
 
+# Called in the worker, before either fallback can fork a timeout helper.
+register_timeout_worker() {
+  : >"$1/timeout-worker" && [ ! -e "$1/stopping" ]
+}
+
 run_owned_timed() {
-  local work=$1 worker=$2
-  shift 2
+  local work=$1 worker=$2 foreground=$3 fm_timeout_owned_work=
+  shift 3
+  [ "$foreground" -eq 1 ] || fm_timeout_owned_work=$work
   export ROOT RUN_TMP
   export -f register_timed_owner record_run_owner fm_test_owner_start
   # shellcheck disable=SC2016 # Expand arguments in the timed child shell.
@@ -2705,7 +2718,7 @@ execute_worker() {
   if [ "$stream" -eq 1 ]; then
     if [ "$PER_SCRIPT_TIMEOUT_SECS" -gt 0 ]; then
       # shellcheck disable=SC2016
-      run_owned_timed "$work" "$pid" bash -c \
+      run_owned_timed "$work" "$pid" "$foreground" bash -c \
         'bash "$1" 2>&1 | tee "$2"; exit "${PIPESTATUS[0]}"' _ "$script" "$work/output"
       rc=$?
     else
@@ -2713,7 +2726,7 @@ execute_worker() {
       rc=${PIPESTATUS[0]}
     fi
   elif [ "$PER_SCRIPT_TIMEOUT_SECS" -gt 0 ]; then
-    run_owned_timed "$work" "$pid" bash "$script" >"$work/output" 2>&1
+    run_owned_timed "$work" "$pid" "$foreground" bash "$script" >"$work/output" 2>&1
     rc=$?
   else
     bash "$script" >"$work/output" 2>&1

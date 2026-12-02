@@ -143,11 +143,35 @@ fm_bash_timeout_child() {
   exit "$command_rc"
 }
 
+# The test runner sends TERM to the worker before draining the payload group.
+# Reap the watchdog here, while its parent still owns it.
+fm_bash_timeout_stop_watchdog() {
+  kill -TERM -- "-$1" 2>/dev/null || kill "$1" 2>/dev/null || true
+  wait "$1" 2>/dev/null || true
+}
+
+fm_bash_timeout_interrupt() {
+  local watchdog_pid=$1
+  trap '' TERM
+  # The child may already have finished; use the job table, not kill -0 on
+  # an unowned PID, before signaling its group from an interruption trap.
+  case $'\n'$(jobs -pr; jobs -ps)$'\n' in
+    *$'\n'"$watchdog_pid"$'\n'*) fm_bash_timeout_stop_watchdog "$watchdog_pid" ;;
+  esac
+  exit 143
+}
+
 fm_run_bash_timeout() {
-  local seconds=$1 command_status deadline_status child_pid watchdog_pid command_rc recorded_rc monitor_was_on=0
+  local seconds=$1 command_status deadline_status child_pid watchdog_pid='' command_rc recorded_rc monitor_was_on=0
+  local timeout_interrupted=0
   shift
   command_status=$(mktemp "${TMPDIR:-/tmp}/fm-bash-timeout-command.XXXXXX" 2>/dev/null) || return 124
   deadline_status="${command_status}.deadline"
+  if [ -n "${fm_timeout_owned_work:-}" ]; then
+    # TERM between the fork and $! must not exit before the PID is captured.
+    trap 'timeout_interrupted=1
+      if [ -n "$watchdog_pid" ]; then fm_bash_timeout_interrupt "$watchdog_pid"; fi' TERM
+  fi
   case $- in *m*) monitor_was_on=1 ;; esac
   set -m
   fm_timeout_background fm_bash_timeout_child "$command_status" "$@"
@@ -163,6 +187,7 @@ fm_run_bash_timeout() {
   ) &
   watchdog_pid=$!
   [ "$monitor_was_on" -eq 1 ] || set +m
+  if [ "$timeout_interrupted" -eq 1 ]; then fm_bash_timeout_interrupt "$watchdog_pid"; fi
 
   if wait "$child_pid" 2>/dev/null; then
     command_rc=0
@@ -173,11 +198,11 @@ fm_run_bash_timeout() {
     wait "$watchdog_pid" 2>/dev/null || true
     command_rc=124
   else
-    kill -TERM -- "-$watchdog_pid" 2>/dev/null || kill "$watchdog_pid" 2>/dev/null || true
-    wait "$watchdog_pid" 2>/dev/null || true
+    fm_bash_timeout_stop_watchdog "$watchdog_pid"
     recorded_rc=$(cat "$command_status" 2>/dev/null || true)
     case "$recorded_rc" in ''|*[!0-9]*) ;; *) command_rc=$recorded_rc ;; esac
   fi
+  if [ -n "${fm_timeout_owned_work:-}" ]; then trap - TERM; fi
   rm -f "$command_status" "$deadline_status" 2>/dev/null || true
   return "$command_rc"
 }
@@ -232,9 +257,18 @@ fm_run_external_timeout() {
 }
 
 fm_run_timed() {  # <seconds> <command...>
-  local seconds=$1 timeout_path
+  local seconds=$1 timeout_path mechanism
   shift
-  case "$(fm_timeout_mechanism)" in
+  mechanism=$(fm_timeout_mechanism)
+  # The runner opts in only for workers it can signal and wait for.
+  case "$mechanism" in
+    bash|perl)
+      if [ -n "${fm_timeout_owned_work:-}" ]; then
+        register_timeout_worker "$fm_timeout_owned_work" || return 1
+      fi
+      ;;
+  esac
+  case "$mechanism" in
     timeout|gtimeout)
       timeout_path=$(fm_external_timeout_path) || return 127
       fm_run_external_timeout "$timeout_path" "$seconds" "$@"

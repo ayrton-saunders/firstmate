@@ -2938,6 +2938,65 @@ for name, bounded in (('unbounded-term', False), ('bounded-term', True)):
             except ProcessLookupError:
                 pass
 
+# Hide the external timeout programs without substituting the Perl supervisor.
+perl_bin = tmp / 'perl-fallback-bin'
+perl_bin.mkdir()
+for tool in ('awk', 'bash', 'basename', 'cat', 'chmod', 'date', 'dirname', 'find', 'git', 'grep',
+             'mkdir', 'mktemp', 'mv', 'perl', 'ps', 'rm', 'sed', 'sleep', 'sort', 'stat', 'tail', 'tar', 'tee', 'touch', 'uname'):
+    executable = shutil.which(tool)
+    if executable:
+        (perl_bin / tool).symlink_to(executable)
+
+for mechanism in ('bash', 'perl'):
+    if mechanism == 'perl' and not (perl_bin / 'perl').exists():
+        print('skip: Perl timeout interruption requires perl')
+        continue
+    name = mechanism + '-watchdog-term'
+    saved_env = fixture_env.copy()
+    fixture_env['FM_TIMEOUT_MECHANISM_OVERRIDE'] = 'bash' if mechanism == 'bash' else ''
+    if mechanism == 'perl':
+        fixture_env['PATH'] = str(fakebin) + os.pathsep + str(perl_bin)
+    child, proof = launch(name, 'hang', bounded=True)
+    fixture_env.clear()
+    fixture_env.update(saved_env)
+    helper = None
+    try:
+        _, run = scratch(proof)
+        payload = int((tmp / (name + '.pid')).read_text())
+        group = os.getpgid(payload)
+        for _ in range(200):
+            rows = subprocess.check_output(['ps', '-e', '-o', 'pid=', '-o', 'ppid=', '-o', 'pgid='], text=True)
+            tree = {pid: (parent, pgid) for pid, parent, pgid in
+                    (map(int, row.split()) for row in rows.splitlines() if row.strip())}
+            parent, _ = tree[group]
+            if mechanism == 'perl':
+                candidates = [parent] if tree[parent][1] == parent else []
+            else:
+                candidates = [pid for pid, (ppid, pgid) in tree.items()
+                              if ppid == parent and pid == pgid and pid != group]
+            if len(candidates) == 1:
+                helper = candidates[0]
+                break
+            time.sleep(0.02)
+        assert helper is not None, 'timeout helper was never started'
+        (tmp / (name + '.child')).write_text(str(helper) + '\n')
+        child.terminate()
+        assert child.wait(timeout=10) == 143, (tmp / (name + '.log')).read_text()
+        assert not live_processes(helper, payload), 'timeout helper or payload outlived its run'
+        helper = None
+        assert (tmp / (name + '.removing')).exists()
+        assert not (tmp / (name + '.removed-live')).exists(), 'scratch was removed with timeout helper alive'
+        assert not run.exists(), run
+    finally:
+        if child.poll() is None:
+            child.kill()
+            child.wait(timeout=10)
+        if helper is not None and live_processes(helper):
+            try:
+                os.killpg(helper, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+
 if any(shutil.which(tool) for tool in ('timeout', 'gtimeout')) and os.environ.get('FM_TIMEOUT_MECHANISM_OVERRIDE') != 'bash':
     import pty
     master, slave = pty.openpty()
