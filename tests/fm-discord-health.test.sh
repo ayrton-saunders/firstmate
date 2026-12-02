@@ -68,7 +68,7 @@ check_has() { [[ "$1" == *"$2"* ]] || fail "missing expected text: $2"; }
 check_no_edge() { [[ "$1" != *discord-health:* ]] || fail 'unexpected incident edge'; }
 
 helper_cases() {
-  local result previous current
+  local result previous current role sibling outage recovery
   [ -z "$(sample "$home" 1000)" ] || fail 'absent binding not silent'
   printf '{"enabled":false}\n' > "$binding"
   [ -z "$(sample "$home" 1000)" ] || fail 'disabled binding not silent'
@@ -124,6 +124,45 @@ helper_cases() {
   cp "$case_dir/enabled" "$binding"
   mode transport ok
   check_no_edge "$(sample "$home" 1740)"
+  for role in parent transport; do
+    rm -f "$binding"
+    sample "$home" 1800 >/dev/null
+    cp "$case_dir/enabled" "$binding"
+    mode parent ok; mode transport ok
+    mode "$role" wrong
+    sibling=parent
+    [ "$role" != parent ] || sibling=transport
+    check_no_edge "$(sample "$home" 1800)"
+    result=$(sample "$home" 1860)
+    check_has "$result" "could not read $role health (invalid health answer)"
+    [ -z "$(edge "$result" "$sibling")" ] || fail 'wrong-role envelope affected the other role'
+  done
+
+  rm -f "$binding"
+  sample "$home" 1920 >/dev/null
+  cp "$case_dir/enabled" "$binding"
+  mode parent refuse; mode transport ok
+  check_no_edge "$(sample "$home" 1920)"
+  result=$(sample "$home" 1980)
+  check_has "$result" 'parent health check refused'
+  outage=$(edge "$result" parent)
+  mode parent ok
+  [ "$(edge "$(sample "$home" 2040)" parent)" = "$outage" ] || fail 'first good read replaced pending outage'
+  result=$(sample "$home" 2100)
+  check_has "$result" 'parent health recovered'
+  recovery=$(edge "$result" parent)
+  [ "$recovery" = "${outage%:outage}:recovery" ] || fail 'recovery did not replace pending outage'
+  receipt "$outage"
+  mode parent refuse
+  [ "$(edge "$(sample "$home" 2160)" parent)" = "$recovery" ] || fail 'pending recovery did not survive stale receipt and first failure'
+  result=$(sample "$home" 2220)
+  check_has "$result" 'parent health check refused'
+  current=$(edge "$result" parent)
+  [ -n "$current" ] && [ "$current" != "$outage" ] || fail 'pending recovery suppressed a new episode'
+  receipt "$recovery"
+  [ "$(edge "$(sample "$home" 2220)" parent)" = "$current" ] || fail 'stale recovery receipt cleared the new outage'
+  receipt "$current"
+  check_no_edge "$(sample "$home" 2220)"
   pass 'strict private health envelopes, bounded reads and independent episodes'
 }
 
@@ -141,7 +180,7 @@ descendants_gone() {
 }
 
 watch_cases() {
-  local pid epoch
+  local pid epoch result reads
   epoch=$(date +%s)
   {
     printf '#!/bin/sh\nreal_python="%s"\n' "$python"
@@ -174,7 +213,14 @@ SH
   start_watch; pid=$!
   wait_poll_cycle "$state" "$pid" || fail 'disabled watcher did not complete a poll'
   reap "$pid"
-  [ ! -e "$case_dir/helper-calls" ] || fail 'disabled binding invoked helper'
+  [ ! -e "$case_dir/reads" ] || fail 'disabled binding ran a probe'
+  [ ! -s "$case_dir/wake" ] || fail 'disabled binding woke supervision'
+
+  printf '{"enabled":true,"enabled":false}\n' > "$binding"
+  start_watch; pid=$!
+  wait_for_exit "$pid" 200 || fail 'duplicate enable flag was treated as disabled'
+  [ ! -e "$case_dir/reads" ] || fail 'ambiguous binding ran a probe'
+  drain_and_ack 'configuration is invalid'
 
   cp "$case_dir/enabled" "$binding"
   mode parent ok; mode transport ok
@@ -236,6 +282,33 @@ SH
   wait_lines "$case_dir/parent.pids" 1 || fail 'cancellation fixture did not start'
   reap "$pid"
   descendants_gone parent
+
+  mode parent refuse; mode transport route
+  set_clock 360
+  start_watch; pid=$!
+  wait_poll_cycle "$state" "$pid" || fail 'first failed pair woke supervision'
+  reap "$pid"
+
+  mode parent ok; mode transport hang
+  rm -f "$case_dir/transport.pids"
+  set_clock 420
+  start_watch; pid=$!
+  wait_lines "$case_dir/transport.pids" 1 || fail 'cancellation fixture did not reach transport'
+  reap "$pid"
+  descendants_gone transport
+  reads=$(line_count "$case_dir/reads")
+  result=$(sample "$home" "$((epoch + 420))")
+  check_has "$result" $'due\t'"$((epoch + 480))"
+  check_no_edge "$result"
+  [ "$(line_count "$case_dir/reads")" = "$reads" ] || fail 'rearm replayed a partially sampled minute'
+
+  mode parent refuse; mode transport ok
+  set_clock 480
+  start_watch; pid=$!
+  wait_lines "$case_dir/reads" "$((reads + 2))" || fail 'next sample did not run both probes'
+  wait_poll_cycle "$state" "$pid" || fail 'completed healthy parent read was lost on stop'
+  [ ! -s "$case_dir/wake" ] || fail 'interrupted minute produced a false outage'
+  reap "$pid"
   pass 'default-off watch, early tick, rearm, durable queue retry and cancellation'
 }
 
@@ -294,9 +367,4 @@ wait_budget_cases() (
   pass 'terminal sleep, event wait and fallback respect the health deadline'
 )
 
-case "${1:-}" in
-  --watch) fm_test_run watch_cases ;;
-  --wait-budget) fm_test_run wait_budget_cases ;;
-  '') fm_test_run helper_cases watch_cases wait_budget_cases ;;
-  *) fail 'unknown fixture selection' ;;
-esac
+fm_test_run helper_cases watch_cases wait_budget_cases

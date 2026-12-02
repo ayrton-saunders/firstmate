@@ -19,7 +19,6 @@ import uuid
 INTERVAL = 60
 TIMEOUT = 5
 LIMIT = 16384
-ROLES = ("parent", "transport")
 DOMAIN = re.compile(r"[a-z0-9][a-z0-9_-]{0,47}")
 REASONS = {
     "refused": "health check refused",
@@ -187,11 +186,6 @@ def store(path, state):
 
 
 def observe(side, failure):
-    # At most one unpublished edge per side. Keep it intact if the queue is
-    # unavailable; both reads still run on cadence and debounce resumes after
-    # publication. An episode id ties its outage and recovery together.
-    if "pending" in side:
-        return
     if bool(side.get("episode")) != (failure is None):
         side.pop("streak", None)
         return
@@ -221,17 +215,17 @@ def tick(home, config, path, now):
             state["sides"]["config"] = {"pending": [uuid.uuid4().hex, "invalid", None]}
             store(path, state)
     if cfg is not None and not STOP and (now >= state["due"] or state["due"] - now > INTERVAL):
-        # Reserve before either read: a stopped watcher does not immediately
-        # replay a partly sampled minute on rearm, or count it as evidence.
         state["due"] = now + INTERVAL
         store(path, state)
-        parent = read_answer([cfg["parent_health"], cfg["parent_manifest"], "--role", "parent"], "parent")
-        transport = read_answer([cfg["transport_adapter"]], "transport")
-        if STOP:
-            return
-        for role, failure in zip(ROLES, (parent, transport)):
+        for role, argv in (
+            ("parent", [cfg["parent_health"], cfg["parent_manifest"], "--role", "parent"]),
+            ("transport", [cfg["transport_adapter"]]),
+        ):
+            failure = read_answer(argv, role)
+            if STOP:
+                return
             observe(state["sides"].setdefault(role, {}), failure)
-        store(path, state)
+            store(path, state)
     if STOP:
         return
     if cfg is not None:

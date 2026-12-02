@@ -182,7 +182,9 @@ If that contract cannot be confirmed, leave the watch off; do not substitute a g
 
 On the owning Firstmate home only, install the reviewed binding atomically in its resolved config directory after reading `python3 -I /absolute/installed/firstmate-source/bin/fm-discord-health.py --help` for the exact schema and command contract.
 Do not copy the binding to other homes or reuse the dispatch or acknowledgement switches.
-The running watch samples both sides independently, best-effort once a minute; it alerts after two failures and reports recovery after two good answers for the same side.
+The running watch samples both sides independently, best-effort once a minute; it alerts after two consecutive failures and reports recovery after two consecutive good answers for the same side.
+If the durable queue cannot accept a notice, sampling continues and a newer transition replaces any unpublished notice for that side.
+Delivery to the durable check lane is at least once, not exactly once: use the stable episode and transition key to recognize replays.
 A read failure is not evidence that the bot crashed, and a healthy answer is not proof of message delivery.
 Relay actionable outages and recoveries through the existing non-Discord supervision channel, not through the bot under watch.
 

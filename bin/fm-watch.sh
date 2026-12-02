@@ -3634,7 +3634,7 @@ watcher_waited() {  # <command...>
 }
 
 # The private helper persists the deadline before running either probe, so an
-# early wake or watcher rearm doesn't buy another sample. Off never starts it.
+# early wake or watcher rearm doesn't buy another sample.
 DISCORD_HEALTH_DUE=
 discord_health_tick() {
   local config="$CONFIG/discord-health.json" record="$STATE/.discord-health.json"
@@ -3642,13 +3642,6 @@ discord_health_tick() {
   local published=()
   DISCORD_HEALTH_DUE=
   if [ ! -e "$config" ] && [ ! -L "$config" ]; then
-    [ ! -e "$record" ] || rm -f -- "$record"
-    return 0
-  fi
-  # A bounded JSON precheck recognizes explicit disable without invoking the
-  # helper. Everything else (including malformed config) gets full validation.
-  if [ -f "$config" ] && [ ! -L "$config" ] && \
-    head -c 16385 "$config" 2>/dev/null | jq -Rse 'utf8bytelength <= 16384 and (fromjson | type == "object" and .enabled == false)' >/dev/null 2>&1; then
     [ ! -e "$record" ] || rm -f -- "$record"
     return 0
   fi
