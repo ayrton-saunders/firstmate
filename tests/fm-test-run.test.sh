@@ -2910,6 +2910,15 @@ def live_processes(*pids):
     assert str(os.getpid()) in processes, 'incomplete process snapshot'
     return [pid for pid in pids if str(pid) in processes and not processes[str(pid)].startswith('Z')]
 
+def wait_stopped(pid):
+    deadline = time.monotonic() + 5
+    while time.monotonic() < deadline:
+        state = subprocess.run(['ps', '-p', str(pid), '-o', 'stat='], capture_output=True, text=True)
+        if state.returncode == 0 and state.stdout.lstrip().startswith('T'):
+            return
+        time.sleep(0.02)
+    raise AssertionError(f'process {pid} did not stop')
+
 def live_group_members(*groups):
     states = subprocess.check_output(['ps', '-e', '-o', 'pid=', '-o', 'pgid=', '-o', 'stat='], text=True)
     processes = [line.split() for line in states.splitlines() if line.strip()]
@@ -3038,6 +3047,7 @@ for mechanism, mode in itertools.product(mechanisms, ('background', 'foreground'
         if mode == 'stopped':
             stopped_worker = tree[helper][0]
             os.kill(stopped_worker, signal.SIGSTOP)
+            wait_stopped(stopped_worker)
         if foreground:
             os.killpg(child.pid, signal.SIGTERM)
         else:
@@ -3169,6 +3179,7 @@ try:
             probe, payload = map(int, fields[:2])
             group = os.getpgid(payload)
             run = native_path(fields[2])
+            wait_stopped(probe)
             child.terminate()
             assert child.wait(timeout=10) == 143, proof.with_suffix('.log').read_text()
             assert not run.exists(), run
