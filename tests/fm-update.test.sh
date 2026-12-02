@@ -650,6 +650,15 @@ test_pinned_primary_activation() {
   assert_pinned_verdict "$out" 'primary-restart: no' 'docs-only advance needs no primary restart'
   assert_pinned_verdict "$out" 'reread-firstmate: no' 'docs-only advance does not need a reread'
 
+  mkdir -p "$w/seed/docs/supervision-protocols"
+  printf 'Pi startup supervision instructions\n' > "$w/seed/docs/supervision-protocols/pi.md"
+  git -C "$w/seed" add -- docs/supervision-protocols/pi.md \
+    && git -C "$w/seed" commit -qm pi-protocol-only \
+    && git -C "$w/seed" push -q origin main || fail 'could not publish Pi protocol-only advance'
+  target=$(git -C "$w/seed" rev-parse HEAD)
+  out=$(run_update "$w" --consume-origin "$target") || fail 'Pi protocol-only consumption refused'
+  assert_pinned_verdict "$out" 'primary-restart: launch-resources-changed' 'Pi startup protocol requires handover'
+
   mkdir -p "$w/seed/.claude"
   printf '{"hooks":{}}\n' > "$w/seed/.claude/settings.example.json"
   bump_origin "$w" settings-example
