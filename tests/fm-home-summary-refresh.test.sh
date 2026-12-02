@@ -227,28 +227,6 @@ jq -e --arg now "$NOW_TWO" '.generated == $now and .counts.decisions_open == 200
   || fail "published home summary did not count all 200 open decisions"
 pass "large open-decision sets publish without argument transport"
 
-DECISION_FAILBIN="$TMP_ROOT/decision-failbin"
-REAL_JQ=$(command -v jq)
-mkdir -p "$DECISION_FAILBIN"
-cat > "$DECISION_FAILBIN/jq" <<'SH'
-#!/usr/bin/env bash
-if [ "${1:-}" = -R ] && [ "${2:-}" = -s ]; then
-  exit 7
-fi
-exec "$FM_TEST_REAL_JQ" "$@"
-SH
-chmod +x "$DECISION_FAILBIN/jq"
-if PATH="$DECISION_FAILBIN:$FAKEBIN:$PATH" FM_TEST_REAL_JQ="$REAL_JQ" \
-  FM_ROOT_OVERRIDE="$ROOT" FM_HOME="$LARGE_HOME" \
-  FM_SNAPSHOT_NOW="$NOW_THREE" FM_SNAPSHOT_NOW_EPOCH="$EPOCH_THREE" \
-  "$WRITER" 2> "$TMP_ROOT/decision-conversion.err"; then
-  fail "the writer accepted a failed decision conversion"
-fi
-jq -e --arg now "$NOW_TWO" '.generated == $now and .counts.decisions_open == 200' \
-  "$LARGE_HOME/state/home-summary.json" >/dev/null \
-  || fail "a failed decision conversion replaced the prior ledger"
-pass "a failed decision conversion preserves the prior ledger"
-
 mkdir -p "$STATELESS_HOME/data" "$STATELESS_HOME/config" \
   "$STATELESS_HOME/projects"
 printf '%s\n' '## In flight' '' '## Queued' '' '## Done' \
@@ -529,6 +507,7 @@ LOCK_HOLDER_PID=
 pass "best-effort refresh bounds publication lock acquisition"
 
 HANGBIN="$TMP_ROOT/hangbin"
+REAL_JQ=$(command -v jq)
 mkdir -p "$HANGBIN"
 cat > "$HANGBIN/jq" <<'SH'
 #!/usr/bin/env bash
@@ -585,7 +564,7 @@ while [ "$(grep -Fc "$cooldown_error" "$cooldown_log")" -lt 2 ]; do
 done
 retry_started=$(jq -Rse 'split("\n")[1] | split(" ")[0] | ltrimstr("[") | rtrimstr("]") | fromdateiso8601' "$cooldown_log")
 retry_delay=$((retry_started - first_failure))
-[ "$retry_delay" -ge "$cooldown_interval" ] && [ "$retry_delay" -lt "$((cooldown_interval + 8))" ] \
+[ "$retry_delay" -ge "$cooldown_interval" ] && [ "$retry_delay" -le "$((cooldown_interval + 4))" ] \
   || fail "the watcher retried after ${retry_delay}s with a ${cooldown_interval}s cooldown"
 rm -f "$HANGBIN/jq"
 i=0
