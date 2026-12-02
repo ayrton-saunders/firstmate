@@ -305,7 +305,8 @@ classify_primary_activation() { # <before> <pin> <status>
       # and Pi's session-start supervisor child run from disk on demand.
       local launch_status=0
       git -C "$FM_ROOT" diff --quiet --no-ext-diff --no-textconv "$1" "$2" -- \
-        ':(glob).claude/settings*.json' .claude/skills .agents/skills/firstmate-calm .claude/mods/firstmate-calm \
+        ':(glob).claude/settings*.json' .claude/skills .agents/skills/firstmate-calm \
+        .claude/mods/firstmate-calm/.claude-plugin .claude/mods/firstmate-calm/hooks .claude/mods/firstmate-calm/lib \
         .codex/hooks.json .cursor/hooks.json .grok/hooks .agents/hooks.json .opencode/plugins \
         .pi/extensions .omp/extensions ':(exclude).pi/extensions/lib/fm-sessionstart-supervisor.mjs' || launch_status=$?
       if [ "$launch_status" -le 1 ]; then

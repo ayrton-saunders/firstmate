@@ -644,6 +644,22 @@ test_pinned_primary_activation() {
   assert_contains "$out" 'primary-restart: no' 'docs-only advance needs no primary restart'
   assert_contains "$out" 'reread-firstmate: no' 'docs-only advance does not need a reread'
 
+  mkdir -p "$w/seed/.claude/mods/firstmate-calm/tests"
+  printf '// test-only code\n' > "$w/seed/.claude/mods/firstmate-calm/tests/working-ship.test.ts"
+  git -C "$w/seed" add .claude/mods/firstmate-calm/tests
+  git -C "$w/seed" commit -qm calm-test-only
+  git -C "$w/seed" push -q origin main
+  target=$(git -C "$w/seed" rev-parse HEAD)
+  out=$(run_update "$w" --consume-origin "$target") || fail 'Calm test-only consumption refused'
+  assert_contains "$out" 'primary-restart: no' 'Calm test-only advance needs no primary restart'
+
+  mkdir -p "$w/seed/.claude/mods/firstmate-calm/hooks"
+  printf '// launch-time code\n' > "$w/seed/.claude/mods/firstmate-calm/hooks/register.ts"
+  bump_origin "$w" calm-hook
+  target=$(git -C "$w/seed" rev-parse HEAD)
+  out=$(run_update "$w" --consume-origin "$target") || fail 'Calm hook consumption refused'
+  assert_contains "$out" 'primary-restart: launch-resources-changed' 'Calm hook requires handover'
+
   mkdir -p "$w/seed/.pi/extensions"
   printf '// launch-time code\n' > "$w/seed/.pi/extensions/watch.ts"
   bump_origin "$w" launch
