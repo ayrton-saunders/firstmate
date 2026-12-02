@@ -277,6 +277,7 @@ $caller_trap"
       fi
       case $- in *m*) monitor_was_on=1 ;; esac
       set -m
+      # shellcheck disable=SC2016 # Perl, not Bash, expands these variables.
       local perl_program='
         my ($bound, $owned) = (shift, shift);
         my ($signal, $kill_at, $result) = (0, 0, 0);

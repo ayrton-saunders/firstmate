@@ -2149,8 +2149,9 @@ if [ "$LIST_LANES" -eq 1 ]; then
 fi
 
 record_run_owner() {
-  local pid=$1 group=${2:-0} marker=${3:-$RUN_TMP/.fm-test-run-owner} start
-  start=$(fm_test_owner_start "$pid" "$RUN_TMP") || start=unknown
+  local pid=$1 group=${2:-0} scratch=${4:-$RUN_TMP} marker start
+  marker=${3:-$scratch/.fm-test-run-owner}
+  start=$(fm_test_owner_start "$pid" "$scratch") || start=unknown
   printf '%s|%s|%s|%s\n' "$UID" "$pid" "$group" "$start" >>"$marker"
 }
 
@@ -2683,10 +2684,10 @@ register_timed_owner() {
 }
 
 register_timeout_group() (
-  local work=$1 group=$2 owner_file=$3 RUN_TMP=.
+  local work=$1 group=$2 owner_file=$3
   case "$group" in ''|0*|*[!0-9]*) return 1 ;; esac
   cd "$work" && [ -f admit ] &&
-    record_run_owner "$group" "$group" "$owner_file" && [ -f admit ]
+    record_run_owner "$group" "$group" "$owner_file" . && [ -f admit ]
 )
 
 run_owned_timed() {
