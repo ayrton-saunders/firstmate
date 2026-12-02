@@ -626,6 +626,7 @@ test_pinned_consumption() {
       assert_contains "$out" 'restart-secondmates: fm-sm1' 'successful pin includes settled mate'
     else
       [ "$rc" -ne 0 ] || fail "unsafe pinned $mode succeeded"
+      assert_not_contains "$out" 'primary-restart:' "unsafe pinned $mode emitted a primary activation verdict"
       [ "$(git -C "$w/main" rev-parse HEAD)" = "$local_before" ] || fail "unsafe pinned $mode moved primary"
       [ "$(git -C "$w/sm1" rev-parse HEAD)" = "$old" ] || fail "unsafe pinned $mode moved mate"
       case "$out" in *'restart-secondmates: fm-'*|*'nudge-secondmates: fm-'*) fail 'refusal emitted actions' ;; esac
@@ -643,6 +644,19 @@ test_pinned_primary_activation() {
   out=$(run_update "$w" --consume-origin "$target") || fail 'docs-only consumption refused'
   assert_contains "$out" 'primary-restart: no' 'docs-only advance needs no primary restart'
   assert_contains "$out" 'reread-firstmate: no' 'docs-only advance does not need a reread'
+
+  mkdir -p "$w/seed/.claude"
+  printf '{"hooks":{}}\n' > "$w/seed/.claude/settings.example.json"
+  bump_origin "$w" settings-example
+  target=$(git -C "$w/seed" rev-parse HEAD)
+  out=$(run_update "$w" --consume-origin "$target") || fail 'Claude settings example consumption refused'
+  assert_contains "$out" 'primary-restart: no' 'Claude settings example does not require handover'
+
+  cp "$w/seed/.claude/settings.example.json" "$w/seed/.claude/settings.json"
+  bump_origin "$w" settings-registration
+  target=$(git -C "$w/seed" rev-parse HEAD)
+  out=$(run_update "$w" --consume-origin "$target") || fail 'Claude settings registration consumption refused'
+  assert_contains "$out" 'primary-restart: launch-resources-changed' 'Claude settings registration requires handover'
 
   mkdir -p "$w/seed/.claude/mods/firstmate-calm/tests"
   printf '// test-only code\n' > "$w/seed/.claude/mods/firstmate-calm/tests/working-ship.test.ts"

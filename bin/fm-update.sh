@@ -54,8 +54,8 @@
 #   - reread-firstmate: yes|no (on a successful pinned consumption, yes if
 #     AGENTS.md or CLAUDE.md changed or the changes are unknown; no-argument
 #     mode retains its broader instruction-surface check)
-#   - primary-restart: no|launch-resources-changed|activation-unproved|pending|skipped
-#     (pinned only; no means no fresh process needed, skipped means no consumption)
+#   - primary-restart: no|launch-resources-changed|activation-unproved|pending
+#     (successful pinned consumption only; no means no fresh process needed)
 #   - restart-secondmates: fm-<id>...|none (every live secondmate this pass left
 #     on its own update target - advanced OR already there - whose recorded
 #     runtime can prove a restart)
@@ -305,7 +305,7 @@ classify_primary_activation() { # <before> <pin> <status>
       # and Pi's session-start supervisor child run from disk on demand.
       local launch_status=0
       git -C "$FM_ROOT" diff --quiet --no-ext-diff --no-textconv "$1" "$2" -- \
-        ':(glob).claude/settings*.json' .claude/skills .agents/skills/firstmate-calm \
+        .claude/settings.json .claude/skills .agents/skills/firstmate-calm \
         .claude/mods/firstmate-calm/.claude-plugin .claude/mods/firstmate-calm/hooks .claude/mods/firstmate-calm/lib \
         .codex/hooks.json .cursor/hooks.json .grok/hooks .agents/hooks.json .opencode/plugins \
         .pi/extensions .omp/extensions ':(exclude).pi/extensions/lib/fm-sessionstart-supervisor.mjs' || launch_status=$?
@@ -344,7 +344,6 @@ else
 fi
 if [ -n "$expected_origin" ]; then
   if [ "$FF_STATUS" = skipped ]; then
-    echo 'primary-restart: skipped'
     echo 'reread-firstmate: no'
     echo 'restart-secondmates: none'
     echo 'nudge-secondmates: none'
