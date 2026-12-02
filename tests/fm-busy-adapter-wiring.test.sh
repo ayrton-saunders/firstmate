@@ -714,6 +714,26 @@ run_claude_hook() {  # <settings.json> <hook-event>
   sh -c "$cmd"
 }
 
+run_claude_tool_hook() {  # <settings.json> <tool-name> <hook-PATH>
+  node - "$@" <<'JS'
+const { readFileSync } = require('node:fs');
+const { spawnSync } = require('node:child_process');
+const [settings, tool, path] = process.argv.slice(2);
+const hooks = JSON.parse(readFileSync(settings, 'utf8')).hooks.PreToolUse
+  .filter(({matcher}) => new RegExp(matcher).test(tool))
+  .flatMap(({hooks}) => hooks);
+if (hooks.length !== 1 || hooks[0].type !== 'command') {
+  throw new Error(`expected exactly one command hook for ${tool}`);
+}
+const run = spawnSync('/bin/sh', ['-c', hooks[0].command], {
+  env: {...process.env, PATH: path},
+  input: JSON.stringify({tool_name: tool}),
+  stdio: ['pipe', 'inherit', 'inherit'],
+});
+process.exit(run.status ?? 1);
+JS
+}
+
 test_claude_hooks_semantic_lifecycle() {
   local rec id=busy-cl-1 out state settings
   rec=$(make_spawn_case claude-lifecycle claude "$id")
@@ -1085,17 +1105,22 @@ test_secondmate_claude_spawn_arms_busy_for_the_stall_gate() {
     || fail "a secondmate inside an armed turn published a durable stall notification"
 
   rm -f "$state/$id.turn-ended"
+  local hook_path="$case_dir/hook-path" exe
+  mkdir "$hook_path" || fail "could not make hook PATH"
+  for exe in bash date dirname head mkdir mv rm rmdir sleep stat uname; do
+    ln -s "$(type -P "$exe")" "$hook_path/$exe" || fail "could not provide $exe on hook PATH"
+  done
   run_claude_hook "$settings" UserPromptSubmit || fail "mate prompt hook failed"
-  run_claude_hook "$settings" PreToolUse <<<'{"tool_name":"Bash"}' || fail "mate tool hook failed"
-  fm_busy_claude_tool_progress_fresh "$state" "$id" || fail "mate tool hook did not record fresh progress"
-  run_claude_hook "$settings" PreToolUse <<<'{"tool_name":"AskUserQuestion"}' || fail "mate question hook failed"
+  run_claude_tool_hook "$settings" Bash "$hook_path" || fail "mate tool hook failed"
+  fm_busy_claude_tool_progress_fresh "$state" "$id" || fail "mate tool hook did not record fresh progress without jq"
+  run_claude_tool_hook "$settings" AskUserQuestion "$hook_path" || fail "mate question hook failed"
   ! fm_busy_claude_tool_progress_fresh "$state" "$id" || fail "waiting on a human question retained fresh progress"
   out=$(classify claude "$id" "$state")
   [ "$out" = "busy claude-hook" ] || fail "a human question must leave the turn busy, got '$out'"
   [ ! -e "$state/$id.turn-ended" ] || fail "a tool hook signaled a turn end"
   fire_secondmate_stop "$sm" parallel "$settings" || fail "secondmate Stop was blocked with nothing to supervise"
-  run_claude_hook "$settings" PreToolUse <<<'{"tool_name":"Bash"}' || fail "late tool hook must be harmless"
-  run_claude_hook "$settings" PreToolUse <<<'{"tool_name":"AskUserQuestion"}' || fail "late question hook must be harmless"
+  run_claude_tool_hook "$settings" Bash "$hook_path" || fail "late tool hook must be harmless"
+  run_claude_tool_hook "$settings" AskUserQuestion "$hook_path" || fail "late question hook must be harmless"
   [ ! -e "$state/$id.turn-ended" ] || fail "a secondmate Stop touched the parent's turn-ended marker"
   out=$(classify claude "$id" "$state")
   [ "$out" = "idle claude-hook" ] || fail "secondmate Stop must classify idle claude-hook, got '$out'"

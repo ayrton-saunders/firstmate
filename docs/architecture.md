@@ -309,7 +309,7 @@ Delivery checks deliberately remain outside this contract: pane-backed submit ac
 Rendered delivery guards are harness-scoped rather than a global pattern union, and none is a recorded worker state source.
 
 For Claude secondmates, a working tool's `PreToolUse` event resets the steering inbox's busy-deferral streak when the watcher sees it less than 30 seconds later. `AskUserQuestion` ends that progress credit without ending the turn, so the normal busy budget applies while the question is open.
-A single long-running tool call or model-only span can outlast the progress window and still trigger a stuck-busy wake. While progress is fresh, the record-scoped reset can also miss an unreadable inbox busy counter; the normal idle reset still reports a failure to remove it.
+A single long-running tool call or model-only span can outlast the progress window and still trigger a stuck-busy wake. A tool event that arrives after the watcher's final progress check but before it queues the wake can also be missed for that escalation. While progress is fresh, the record-scoped reset can also miss an unreadable inbox busy counter; the normal idle reset still reports a failure to remove it.
 
 ## Runtime session backends
 
