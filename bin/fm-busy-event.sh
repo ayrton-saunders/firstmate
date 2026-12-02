@@ -333,6 +333,14 @@ if [ "$CMD" = stream ]; then
   lock_release
   exit 0
 fi
+# The Claude mate's tool boundary refreshes an open turn; a late hook
+# after a turn settled must not resurrect it.
+if [ "$SOURCE:$EVENT" = claude-hook:pre-tool-use ]; then
+  case "$(fm_busy_record_read "$STATE" "$ID")" in
+    'busy claude-hook '*) ;;
+    *) lock_release; exit 1 ;;
+  esac
+fi
 OLD_SEQ=0
 if [ -f "$REC" ]; then
   old_line=$(head -n 1 "$REC" 2>/dev/null || true)

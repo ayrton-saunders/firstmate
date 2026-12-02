@@ -922,6 +922,38 @@ test_watcher_waits_on_busy_pane() {
   pass "watcher: busy deferrals survive restart, escalate once at the bound, and never type"
 }
 
+test_watcher_claude_mate_tool_progress() {
+  local dir state gen writer now
+  dir=$(busy_case claude-mate-progress)
+  state="$dir/state"
+  writer="$ROOT/bin/fm-busy-event.sh"
+  fm_write_meta "$state/t1.meta" "window=sess:fm-t1" "kind=secondmate" "harness=claude"
+  gen=$("$writer" arm "$state" t1) || fail "could not arm Claude mate"
+  "$writer" apply "$state" t1 busy --gen "$gen" --source claude-hook --event user-prompt-submit || fail "could not open turn"
+  now=$(date +%s)
+  cat > "$dir/fakebin/date" <<'EOF'
+#!/usr/bin/env bash
+if [ "${1:-}" = +%s ]; then
+  printf '%s\n' "$FM_TEST_POLL_TIME"
+else
+  exec /bin/date "$@"
+fi
+EOF
+  chmod +x "$dir/fakebin/date"
+  export FM_TEST_POLL_TIME=$now
+  PATH="$dir/fakebin:$PATH" "$writer" apply "$state" t1 busy --gen "$gen" --source claude-hook --event pre-tool-use || fail "could not record tool progress"
+  FM_FAKE_TMUX_AGENT=claude busy_steer_check "$dir"
+  FM_TEST_POLL_TIME=$((now + 15)) FM_FAKE_TMUX_AGENT=claude busy_steer_check "$dir"
+  [ ! -s "$state/.wake-queue" ] || fail "fresh tool progress escalated an uninterrupted turn"
+  FM_TEST_POLL_TIME=$((now + 30)) FM_FAKE_TMUX_AGENT=claude busy_steer_check "$dir"
+  [ ! -s "$state/.wake-queue" ] || fail "stale tool progress escalated on its first due poll"
+  FM_TEST_POLL_TIME=$((now + 45)) FM_FAKE_TMUX_AGENT=claude busy_steer_check "$dir"
+  unset FM_TEST_POLL_TIME
+  grep -q 'stuck-busy after 2 consecutive' "$state/.wake-queue" || fail "stale tool progress suppressed escalation"
+  [ ! -s "$dir/send.log" ] || fail "the watcher typed into a busy Claude mate"
+  pass "watcher: fresh Claude mate tool progress defers escalation, stale progress restores the busy budget"
+}
+
 test_watcher_busy_budget_resets_on_ring_and_ack() {
   local dir rec
   dir=$(busy_case busy-reset)
@@ -1393,6 +1425,7 @@ test_fire_and_forget_retry_is_quiet_without_the_flag
 test_ring_ladder_policy
 test_watcher_rerings_idle_pane_quietly
 test_watcher_waits_on_busy_pane
+test_watcher_claude_mate_tool_progress
 test_watcher_busy_budget_resets_on_ring_and_ack
 test_watcher_busy_bookkeeping_failure_surfaces
 test_watcher_successor_busy_reset_failure_surfaces idle
