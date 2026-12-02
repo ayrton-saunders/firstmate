@@ -678,7 +678,7 @@ remote_target=fm-remote:pane-a
 EOF
 out=$(fm_on ios fm-remote-secondmate-control.sh state ios)
 [ "$out" = legacy-only ] || fail "legacy transport changed"
-for command in fm-remote-doctor.sh fm-remote-file.sh; do
+for command in fm-remote-doctor.sh fm-remote-file.sh fm-remote-inherit.sh; do
   cat > "$REMOTE_ROOT/bin/$command" <<'SH'
 #!/usr/bin/env bash
 printf '%s\0' "$@" > "$FM_HOME/legacy-argv"
@@ -687,7 +687,7 @@ SH
 done
 git -C "$REMOTE_ROOT" add bin
 git -C "$REMOTE_ROOT" commit -qm 'Install legacy wire probes'
-for command in fm-remote-doctor.sh fm-remote-file.sh; do
+for command in fm-remote-doctor.sh fm-remote-file.sh fm-remote-inherit.sh; do
   printf '%s\0' legacy-probe '' 'two words' > "$TMP_ROOT/legacy-expected"
   fm_on ios "$command" legacy-probe '' 'two words' || fail "legacy $command refused"
   cmp -s "$TMP_ROOT/legacy-expected" "$REMOTE_HOME/legacy-argv" || fail "legacy $command arguments changed with published parent"

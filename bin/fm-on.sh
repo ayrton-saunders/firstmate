@@ -144,20 +144,16 @@ if [ -n "${PARENT_BINDING:-}" ]; then
   EXPECTED_TARGET=$(secondmate_registry_meta_field "$PARENT_META" remote_target) || die "parent endpoint target is missing"
   [ -n "$EXPECTED_TARGET" ] || die "parent endpoint target is empty"
 fi
-INHERIT_TRANSFER=0
-case "$COMMAND" in
-  fm-remote-inherit.sh)
-    INHERIT_TRANSFER=1
-    set -- inherit "$ROUTE_ID" "$@"
-    COMMAND=fm-remote-secondmate-control.sh
-    ;;
-  fm-remote-file.sh)
-    if [ "$SESSION" != "$FM_REMOTE_HERDR_LEGACY_SESSION" ]; then
-      set -- file "$ROUTE_ID" "$@"
-      COMMAND=fm-remote-secondmate-control.sh
-    fi
-    ;;
-esac
+if [ "$SESSION" != "$FM_REMOTE_HERDR_LEGACY_SESSION" ]; then
+  case "$COMMAND" in
+    fm-remote-file.sh) set -- file "$ROUTE_ID" "$@"; COMMAND=fm-remote-secondmate-control.sh ;;
+    fm-remote-inherit.sh) set -- inherit "$ROUTE_ID" "$@"; COMMAND=fm-remote-secondmate-control.sh ;;
+  esac
+elif [ "${FM_REMOTE_INHERIT_BIND_WRITES:-0}" = 1 ] && [ "$COMMAND" = fm-remote-inherit.sh ]; then
+  case "${1:-}" in
+    put|absent) set -- inherit "$ROUTE_ID" "$@"; COMMAND=fm-remote-secondmate-control.sh ;;
+  esac
+fi
 case "$COMMAND" in
   fm-remote-doctor.sh|fm-remote-secondmate-control.sh|fm-remote-home-provision.sh|fm-remote-delta-read.sh|fm-backlog-receive.sh|fm-public-followup-collect.sh|fm-x-followup.sh|fm-extension.sh|fm-startup-memory-budget.sh)
     SESSION_OPTION_ARGS=("$@")
@@ -168,7 +164,7 @@ case "$COMMAND" in
     for arg in ${SESSION_OPTION_ARGS[@]+"${SESSION_OPTION_ARGS[@]}"}; do
       case "$arg" in --herdr-session|--herdr-session=*|--expected-backend|--expected-backend=*|--expected-target|--expected-target=*|--route-id|--route-id=*) die "route session cannot be overridden by a caller" ;; esac
     done
-    if { [ "$INHERIT_TRANSFER" -eq 1 ] || [ "$SESSION" != "$FM_REMOTE_HERDR_LEGACY_SESSION" ]; } && [ -n "$EXPECTED_TARGET" ]; then
+    if [ "$SESSION" != "$FM_REMOTE_HERDR_LEGACY_SESSION" ] && [ -n "$EXPECTED_TARGET" ]; then
       set -- --expected-backend "$EXPECTED_BACKEND" --expected-target "$EXPECTED_TARGET" "$@"
     fi
     if [ "$SESSION" != "$FM_REMOTE_HERDR_LEGACY_SESSION" ]; then

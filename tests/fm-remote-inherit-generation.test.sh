@@ -29,8 +29,7 @@ root=$(decode "$2")
 receiver=$(decode "$3")
 args=()
 while IFS= read -r -d '' arg; do args+=("$arg"); done < <(decode "$4")
-[ "${args[0]}:${args[1]}:${args[2]}" = fm-remote-secondmate-control.sh:inherit:fixture ] || exit 93
-args=(fm-remote-inherit.sh "${args[@]:3}")
+[ "${args[0]}" = fm-remote-inherit.sh ] || exit 93
 [ -d "$FM_FIXTURE_SENDER_LOCK" ] || { echo 'sender transaction is unlocked' >&2; exit 94; }
 if [ -n "${FM_FIXTURE_PROBE_MODE:-}" ] && [ "${args[1]}" = generation ]; then
   case "$FM_FIXTURE_PROBE_MODE" in

@@ -58,7 +58,8 @@ BINDING=$(secondmate_registry_parent_binding "$META") || die "parent binding is 
 INHERIT_LOCK=$(fm_remote_inherit_transaction_lock_path "$STATE" "$ID") && fm_lock_acquire_wait "$INHERIT_LOCK" \
   || die "cannot lock inherited config for $ID; relaunch not attempted" 4
 trap 'fm_lock_release "$INHERIT_LOCK" || true' EXIT
-if ! PUSH_OUT=$(FM_REMOTE_EXPECTED_PARENT_BINDING="$BINDING" FM_REMOTE_EXPECTED_ROUTE_LINE="$ROUTE_LINE" \
+if ! PUSH_OUT=$(FM_REMOTE_INHERIT_BIND_WRITES=1 \
+  FM_REMOTE_EXPECTED_PARENT_BINDING="$BINDING" FM_REMOTE_EXPECTED_ROUTE_LINE="$ROUTE_LINE" \
   fm_push_live_remote_inheritance "$ID" "$SECONDMATE_REGISTRY_HOME" relaunch 2>&1); then
   die "inherited config push failed for $ID; relaunch not attempted"$'\n'"$PUSH_OUT" 4
 fi

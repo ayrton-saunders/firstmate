@@ -487,10 +487,13 @@ while :; do
     *) break ;;
   esac
 done
+if [ "${rargs[0]}:${rargs[1]:-}" = fm-remote-inherit.sh:generation ]; then
+  printf '0\n'
+  exit 0
+fi
 if [ "${rargs[1]:-}" = inherit ]; then
   rargs=("${rargs[0]}" "${rargs[@]:3}")
   case "${rargs[1]:-}" in
-    generation) printf '0\n' ;;
     absent)
       if [ "$FM_FAKE_SSH_MODE" = fail-push ] && [ "${rargs[2]}" = config/codex-approval-mode ]; then
         printf 'error: injected inheritance failure\n' >&2

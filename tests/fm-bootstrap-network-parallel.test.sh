@@ -444,16 +444,10 @@ if [ "$command_name" = fm-remote-inherit.sh ] && [ -n "${FM_FAKE_OLDER_RECEIVER_
   argv=()
   while IFS= read -r -d '' part; do argv+=("$part"); done \
     < <(python3 -c 'import sys, base64; sys.stdout.buffer.write(base64.b64decode(sys.argv[1]))' "$argv_b64")
-  set -- "${argv[@]:1}"
-  while :; do
-    case "$1" in --herdr-session|--expected-backend|--expected-target) shift 2 ;; *) break ;; esac
-  done
-  [ "$1" = inherit ] || exit 93
-  shift 2
   rc=0
   env -i PATH="$PATH" HOME="$remote_home" FM_HOME="$remote_home" \
     FM_INHERITABLE_CONFIG="$FM_FAKE_OLDER_RECEIVER_CONFIG" \
-    "${FM_FAKE_RECEIVER_BIN:?}/fm-remote-inherit.sh" "$@" || rc=$?
+    "${FM_FAKE_RECEIVER_BIN:?}/${argv[0]}" "${argv[@]:1}" || rc=$?
   printf 'END %s %s %s %s\n' "$host" "$command_name" "$subcommand" "$item_rel" >> "$log"
   exit "$rc"
 fi
