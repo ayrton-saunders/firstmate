@@ -4110,6 +4110,7 @@ fi
 # whole supervision chain rests on.
 HOME_SUMMARY_PID=
 home_summary_refresh_detached() {
+  local failure_log="$STATE/.home-summary-refresh.log"
   if [ -n "$HOME_SUMMARY_PID" ]; then
     if kill -0 "$HOME_SUMMARY_PID" 2>/dev/null; then
       return 0
@@ -4119,7 +4120,10 @@ home_summary_refresh_detached() {
   fi
   # A failed attempt appends to the refresh log; wait one interval so a
   # home that cannot publish is not retried on every poll.
-  [ "$(age_of "$STATE/.home-summary-refresh.log")" -ge "$HOME_SUMMARY_INTERVAL" ] || return 0
+  if [ -f "$failure_log" ] && [ -s "$failure_log" ] &&
+     [ "$(age_of "$failure_log")" -lt "$HOME_SUMMARY_INTERVAL" ]; then
+    return 0
+  fi
   FM_HOME_SUMMARY_IF_IDLE=1 \
     "$SCRIPT_DIR/fm-home-summary-refresh.sh" --best-effort </dev/null >/dev/null 2>&1 &
   HOME_SUMMARY_PID=$!

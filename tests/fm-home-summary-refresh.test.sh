@@ -213,6 +213,8 @@ pass "large backlog snapshots and home-summary publication stay within exec limi
 # The notes alone exceed Linux MAX_ARG_STRLEN in a single secondmate's row.
 fm_write_secondmate_meta "$LARGE_HOME/state/decision-child.meta" \
   "$TMP_ROOT/decision-child" "fmtest:fm-decision-child" firstmate claude
+fm_write_secondmate_meta "$LARGE_HOME/state/decision-child.open-decisions.meta" \
+  "$TMP_ROOT/decision-child.open-decisions" "fmtest:fm-decision-child.open-decisions" firstmate claude
 large_note=$(printf '%0800d' 0)
 [ "$((200 * ${#large_note}))" -gt 131072 ] \
   || fail "open decision notes did not exceed the per-argument limit"
@@ -222,10 +224,34 @@ done > "$LARGE_HOME/state/decision-child.status"
 PATH="$FAKEBIN:$PATH" FM_ROOT_OVERRIDE="$ROOT" FM_HOME="$LARGE_HOME" \
   FM_SNAPSHOT_NOW="$NOW_TWO" FM_SNAPSHOT_NOW_EPOCH="$EPOCH_TWO" \
   "$WRITER" || fail "home-summary writer failed for a large open-decision set"
+jq -e --arg now "$NOW_TWO" '
+  .generated == $now and .counts.decisions_open == 200
+  and ([.endpoints[].id] | index("decision-child.open-decisions") != null)
+' "$LARGE_HOME/state/home-summary.json" >/dev/null \
+  || fail "published home summary lost decisions or the similarly named task"
+pass "large open-decision sets publish without argument transport or task collisions"
+
+DECISION_FAILBIN="$TMP_ROOT/decision-failbin"
+REAL_JQ=$(command -v jq)
+mkdir -p "$DECISION_FAILBIN"
+cat > "$DECISION_FAILBIN/jq" <<'SH'
+#!/usr/bin/env bash
+if [ "${1:-}" = -R ] && [ "${2:-}" = -s ]; then
+  exit 7
+fi
+exec "$FM_TEST_REAL_JQ" "$@"
+SH
+chmod +x "$DECISION_FAILBIN/jq"
+if PATH="$DECISION_FAILBIN:$FAKEBIN:$PATH" FM_TEST_REAL_JQ="$REAL_JQ" \
+  FM_ROOT_OVERRIDE="$ROOT" FM_HOME="$LARGE_HOME" \
+  FM_SNAPSHOT_NOW="$NOW_THREE" FM_SNAPSHOT_NOW_EPOCH="$EPOCH_THREE" \
+  "$WRITER" 2> "$TMP_ROOT/decision-conversion.err"; then
+  fail "the writer accepted a failed decision conversion"
+fi
 jq -e --arg now "$NOW_TWO" '.generated == $now and .counts.decisions_open == 200' \
   "$LARGE_HOME/state/home-summary.json" >/dev/null \
-  || fail "published home summary did not count all 200 open decisions"
-pass "large open-decision sets publish without argument transport"
+  || fail "a failed decision conversion replaced the prior ledger"
+pass "a failed decision conversion preserves the prior ledger"
 
 mkdir -p "$STATELESS_HOME/data" "$STATELESS_HOME/config" \
   "$STATELESS_HOME/projects"
@@ -507,7 +533,6 @@ LOCK_HOLDER_PID=
 pass "best-effort refresh bounds publication lock acquisition"
 
 HANGBIN="$TMP_ROOT/hangbin"
-REAL_JQ=$(command -v jq)
 mkdir -p "$HANGBIN"
 cat > "$HANGBIN/jq" <<'SH'
 #!/usr/bin/env bash
@@ -531,8 +556,6 @@ grep -F 'refresh exceeded its 1-second deadline' \
   || fail "publication validation timeout was not logged"
 pass "best-effort refresh bounds validation and publication"
 
-# Leave the failing writer enabled across several polls on a fresh home.
-# Advancing the failure log's age lets the same watcher recover.
 COOLDOWN_HOME="$TMP_ROOT/cooldown-home"
 mkdir -p "$COOLDOWN_HOME/state" "$COOLDOWN_HOME/data" "$COOLDOWN_HOME/config" \
   "$COOLDOWN_HOME/projects"
@@ -540,25 +563,35 @@ cp "$CADENCE_HOME/AGENTS.md" "$COOLDOWN_HOME/AGENTS.md"
 cp "$CADENCE_HOME/data/backlog.md" "$COOLDOWN_HOME/data/backlog.md"
 printf 'cooldown\n' > "$COOLDOWN_HOME/.fm-secondmate-home"
 cooldown_log="$COOLDOWN_HOME/state/.home-summary-refresh.log"
+cooldown_interval=5
+cooldown_error='refresh exceeded its 4-second deadline'
 PATH="$HANGBIN:$FAKEBIN:$PATH" FM_TEST_REAL_JQ="$REAL_JQ" \
   FM_ROOT_OVERRIDE="$ROOT" FM_HOME="$COOLDOWN_HOME" \
   FM_SNAPSHOT_NOW="$NOW_ONE" FM_SNAPSHOT_NOW_EPOCH="$EPOCH_ONE" \
-  FM_POLL=1 FM_HOME_SUMMARY_INTERVAL=30 FM_HOME_SUMMARY_TIMEOUT=4 \
+  FM_POLL=1 FM_HOME_SUMMARY_INTERVAL="$cooldown_interval" FM_HOME_SUMMARY_TIMEOUT=4 \
   FM_SIGNAL_GRACE=0 FM_CHECK_INTERVAL=9999999 FM_HEARTBEAT=9999999 \
   "$WATCH" > "$TMP_ROOT/cooldown-watch.out" 2> "$TMP_ROOT/cooldown-watch.err" &
 WATCH_PID=$!
 i=0
-while ! grep -Fq 'refresh exceeded its 4-second deadline' "$cooldown_log" 2>/dev/null; do
+while ! grep -Fq "$cooldown_error" "$cooldown_log" 2>/dev/null; do
   kill -0 "$WATCH_PID" 2>/dev/null && [ "$i" -lt 200 ] \
     || fail "the cooldown watcher did not log its first failed refresh"
   sleep 0.1
   i=$((i + 1))
 done
-sleep 12
-attempts=$(grep -Fc 'refresh exceeded its 4-second deadline' "$cooldown_log")
-[ "$attempts" -eq 1 ] || fail "the watcher logged $attempts deadlines within one retry interval"
+first_failure=$(python3 -c 'import os,sys; print(int(os.stat(sys.argv[1]).st_mtime))' "$cooldown_log")
+i=0
+while [ "$(grep -Fc "$cooldown_error" "$cooldown_log")" -lt 2 ]; do
+  kill -0 "$WATCH_PID" 2>/dev/null && [ "$i" -lt 220 ] \
+    || fail "the cooldown watcher did not retry while the fault remained active"
+  sleep 0.1
+  i=$((i + 1))
+done
+retry_started=$(jq -Rse 'split("\n")[1] | split(" ")[0] | ltrimstr("[") | rtrimstr("]") | fromdateiso8601' "$cooldown_log")
+retry_delay=$((retry_started - first_failure))
+[ "$retry_delay" -ge "$cooldown_interval" ] && [ "$retry_delay" -lt "$((cooldown_interval + 8))" ] \
+  || fail "the watcher retried after ${retry_delay}s with a ${cooldown_interval}s cooldown"
 rm -f "$HANGBIN/jq"
-touch -t 200001010000 "$cooldown_log"
 i=0
 while ! jq -e --arg now "$NOW_ONE" '.generated == $now' \
   "$COOLDOWN_HOME/state/home-summary.json" >/dev/null 2>&1; do
