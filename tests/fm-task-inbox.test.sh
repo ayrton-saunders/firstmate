@@ -1001,20 +1001,14 @@ test_watcher_busy_budget_resets_on_ring_and_ack() {
 }
 
 test_watcher_busy_bookkeeping_failure_surfaces() {
-  local mode=$1 dir capture reason
-  dir=$(busy_case "busy-unwritable-$mode")
+  local dir
+  dir=$(busy_case busy-unwritable)
   mkdir "$dir/state/t1.inbox/.busy-state"
-  if [ "$mode" = idle ]; then
-    capture=$(idle_capture "$dir")
-    reason='cannot be reset after a non-busy check'
-  else
-    capture="$dir/busy.capture"
-    reason='cannot be written'
-  fi
-  busy_steer_check "$dir" "$capture"
-  grep -qF "$reason" "$dir/state/.wake-queue" || fail "$mode check hid the busy bookkeeping fault"
-  [ ! -s "$dir/send.log" ] || fail "$mode bookkeeping failure typed into pane"
-  pass "watcher: $mode check reports unwritable busy bookkeeping without typing"
+  busy_steer_check "$dir"
+  grep -q 'bookkeeping unwritable' "$dir/state/.wake-queue" \
+    || fail "unwritable busy budget silently deferred forever"
+  [ ! -s "$dir/send.log" ] || fail "bookkeeping failure typed into busy pane"
+  pass "watcher: unwritable busy bookkeeping surfaces without typing"
 }
 
 # Fail only the busy-state unlink, leaving reads and escalation-marker writes
@@ -1032,42 +1026,38 @@ SH
   chmod +x "$1/fakebin/rm"
 }
 
-test_watcher_idle_successor_reports_reset_failure() {
-  local dir rec capture
-  dir=$(busy_case successor-idle-reset-failure)
+test_watcher_successor_busy_reset_failure_surfaces() {
+  local mode=$1 dir rec check capture
+  dir=$(busy_case "successor-reset-failure-$mode")
   busy_steer_check "$dir"
   rec=$(inbox_lib "$dir/state" fm_task_inbox_write "$dir/state" t1 "queued successor")
   mv "$dir/state/t1.inbox/001.msg" "$dir/state/t1.inbox/handled/"
   block_busy_reset "$dir"
   capture=$(idle_capture "$dir")
-  busy_steer_check "$dir" "$capture"
-  busy_steer_check "$dir" "$capture"
-  [ "$(grep -c 'cannot be reset after a non-busy check' "$dir/state/.wake-queue")" = 1 ] \
-    || fail "idle successor did not report the reset failure once"
-  [ "$(cat "$dir/state/t1.inbox/.escalated")" = "${rec##*/}" ] || fail "idle successor was not marked escalated"
-  [ "$(cut -f1 "$dir/state/t1.inbox/.busy-state")" = 001.msg ] || fail "successor fixture did not retain predecessor state"
-  [ ! -s "$dir/send.log" ] || fail "idle reset failure tried delivery"
-  [ -f "$rec" ] || fail "idle reset failure lost the queued successor"
-  pass "watcher: an idle successor reports unremovable predecessor bookkeeping once"
-}
-
-test_watcher_busy_successor_gets_own_budget() {
-  local dir rec
-  dir=$(busy_case successor-busy-budget)
-  busy_steer_check "$dir"
-  rec=$(inbox_lib "$dir/state" fm_task_inbox_write "$dir/state" t1 "queued successor")
-  mv "$dir/state/t1.inbox/001.msg" "$dir/state/t1.inbox/handled/"
-  block_busy_reset "$dir"
-  busy_steer_check "$dir"
-  [ ! -s "$dir/state/.wake-queue" ] || fail "successor inherited its predecessor's busy count"
-  busy_steer_check "$dir"
-  busy_steer_check "$dir"
-  [ "$(grep -c 'stuck-busy after 2 consecutive' "$dir/state/.wake-queue")" = 1 ] \
-    || fail "successor did not escalate once on its own busy budget"
-  [ "$(cat "$dir/state/t1.inbox/.escalated")" = "${rec##*/}" ] || fail "successor was not marked escalated"
-  [ ! -s "$dir/send.log" ] || fail "busy successor received a doorbell"
-  [ -f "$rec" ] || fail "busy escalation lost the queued successor"
-  pass "watcher: a busy successor gets its own budget despite retained predecessor bookkeeping"
+  [ "$mode" != busy ] || capture="$dir/busy.capture"
+  for check in 1 2 3; do
+    busy_steer_check "$dir" "$capture"
+    if [ "$mode" = busy ] && [ "$check" = 1 ]; then
+      [ ! -s "$dir/state/.wake-queue" ] || fail "successor inherited its predecessor's busy count"
+      continue
+    fi
+    [ "$(wc -l < "$dir/state/.wake-queue" 2>/dev/null | tr -d ' ')" = 1 ] \
+      || fail "$mode successor must surface once, including check $check"
+  done
+  [ "$(cat "$dir/state/t1.inbox/.escalated")" = "${rec##*/}" ] \
+    || fail "reset failure did not mark the successor as escalated"
+  case "$mode" in
+    idle)
+      grep -q 'steering-inbox busy bookkeeping unwritable' "$dir/state/.wake-queue" || fail "successor lost the reset failure reason"
+      [ "$(cut -f1 "$dir/state/t1.inbox/.busy-state")" = 001.msg ] || fail "successor fixture did not retain predecessor state"
+      ;;
+    busy)
+      grep -q 'stuck-busy after 2 consecutive' "$dir/state/.wake-queue" || fail "successor did not get its own busy budget"
+      ;;
+  esac
+  [ ! -s "$dir/send.log" ] || fail "reset failure tried delivery before reporting the error"
+  [ -f "$rec" ] || fail "reset failure lost the queued successor"
+  pass "watcher: $mode successor surfaces once despite unremovable predecessor bookkeeping"
 }
 
 test_watcher_nonbusy_reset_failure_escalates_once() {
@@ -1467,10 +1457,9 @@ test_watcher_claude_mate_tool_progress reset
 test_watcher_claude_mate_tool_progress reset-failure
 test_watcher_claude_mate_tool_progress successor
 test_watcher_busy_budget_resets_on_ring_and_ack
-test_watcher_busy_bookkeeping_failure_surfaces busy
-test_watcher_busy_bookkeeping_failure_surfaces idle
-test_watcher_idle_successor_reports_reset_failure
-test_watcher_busy_successor_gets_own_budget
+test_watcher_busy_bookkeeping_failure_surfaces
+test_watcher_successor_busy_reset_failure_surfaces idle
+test_watcher_successor_busy_reset_failure_surfaces busy
 test_watcher_nonbusy_reset_failure_escalates_once idle
 test_watcher_nonbusy_reset_failure_escalates_once protected
 test_watcher_busy_limit_validation 999999999999999999999999999999 2
