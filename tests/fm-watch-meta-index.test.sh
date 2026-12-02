@@ -139,6 +139,8 @@ test_index_hit_reads_no_other_meta() {
   fm_write_meta "$state/november.meta" window=sess:w8:p8 terminal=term-november
   fm_write_meta "$state/oscar.meta" window=sess:w9:p9 t3_thread_id=thread-oscar
   fm_write_meta "$state/papa.meta" window=sess:w10:p10 terminal=term-papa t3_thread_id=thread-papa
+  # Keep unchanged records strictly older than the build even on coarse clocks.
+  touch -t 200001010000 "$state"/*.meta || fail "could not age the stable metas"
   fm_backend_meta_index_build "$state"
   # A FIFO meta that sorts first blocks any scan that opens it, so a lookup
   # that finishes proves it never walked the other records.
@@ -176,13 +178,16 @@ test_index_hit_reads_no_other_meta() {
 }
 
 test_index_yields_to_earlier_changed_meta() {
-  local state="$TMP_ROOT/earlier/state" want
+  local state="$TMP_ROOT/earlier/state"
   mkdir -p "$state"
   fm_write_meta "$state/bravo.meta" window=sess:w1:p1
   fm_backend_meta_index_build "$state"
   fm_write_meta "$state/alpha.meta" window=sess:w1:p1
-  want=$(scan_meta sess:w1:p1 "$state")
-  [ "$(fm_backend_meta_for_window sess:w1:p1 "$state")" = "$want" ] \
+  # Force the build and the new record to share a filesystem clock tick.
+  # shellcheck disable=SC2153 # Set by fm_backend_meta_index_build in the sourced backend.
+  touch -t 200001010000 "$FM_BACKEND_META_INDEX_STAMP" "$state/alpha.meta" \
+    || fail "could not set equal timestamps on the index stamp and new meta"
+  [ "$(fm_backend_meta_for_window sess:w1:p1 "$state")" = "$state/alpha.meta" ] \
     || fail "a new earlier meta did not win over the cached hit"
   [ "$(window_to_task sess:w1:p1 "$state")" = alpha ] \
     || fail "window_to_task kept the cached later meta"
