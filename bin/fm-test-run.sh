@@ -94,19 +94,29 @@
 #   backed up; the runner does not configure Time Machine exclusions.
 #   The private per-UID directory holds marked runs with per-worker temp dirs.
 #   Keep requested reports and redirected logs outside runner scratch.
-#   EXIT, HUP, INT, QUIT and TERM trigger cleanup. The runner drains recorded
-#   worker and timed-command groups; detached groups and private services are
-#   the test's responsibility. See bin/fm-test-scratch-lib.sh for private tmux
-#   teardown limits.
+#   EXIT, HUP, INT, QUIT and TERM trigger cleanup. The runner closes worker
+#   admission before scanning ownership records, then drains recorded worker,
+#   timed-command, and timeout-helper groups (Bash watchdog or Perl supervisor).
+#   Detached groups and private services are the test's responsibility. See
+#   bin/fm-test-scratch-lib.sh for private tmux teardown limits.
 #   PID-directed TERM/HUP waits for a foreground TTY test to finish or time
 #   out, or for blocked output replay to return. Background worker waits are
 #   interruptible, but PID reuse can select an older ownership record, causing
 #   cleanup to wait for the worker rather than signal an unverified group.
-#   Cleanup retains scratch if it cannot confirm that a recorded group exited.
+#   A fallback helper interrupted before registration may still be unwinding
+#   when cleanup finishes, without having armed a deadline. If a Bash worker
+#   is stopped after launching the payload but before publishing watchdog
+#   ownership, the deadline does not start until the worker resumes.
+#   If unlinking the admission marker fails, cleanup retains scratch and still
+#   tries to drain known groups, but groups registered after the scan can escape
+#   that drain. Cleanup does not signal a group whose identity it cannot verify,
+#   to avoid signaling a reused group ID, and retains scratch if it cannot
+#   confirm that a recorded group exited.
 #   A subsequent run can recover aged, marked roots, including nested runs,
-#   once recorded owners are gone. Recovery requires a usable process-group
-#   inventory, which Git Bash/MSYS does not provide. Roots marked for
-#   unverified teardown require manual removal once nothing is using them.
+#   once recorded owners (including timeout helpers) are gone. Recovery requires
+#   a usable process-group inventory, which Git Bash/MSYS does not provide.
+#   Roots marked for unverified teardown require manual removal once nothing
+#   is using them.
 #   See tests/fm-test-run.test.sh for placement and lifecycle regressions.
 #
 # Per-script machine-parseable markers (stdout):

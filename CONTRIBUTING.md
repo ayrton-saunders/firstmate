@@ -177,8 +177,6 @@ EOF
 
 `bin/fm-test-run.sh` is the single owner of behavior-suite selection, portable CI lane composition, bounded concurrency admission, per-script timing markers, family totals, the coverage guard, and the optional JSON timing artifact.
 See the [runner header](bin/fm-test-run.sh) for its flags, OS scratch selection, and cleanup and recovery limits.
-Interruption cleanup drains registered timeout helper groups, but a TTY worker or blocked output replay can defer the runner's signal trap. A fallback helper interrupted before ownership is published may still be unwinding when cleanup finishes. With the Bash fallback, stopping a worker between payload launch and watchdog registration delays the deadline until the worker resumes. If cleanup cannot unlink the admission marker, it retains scratch and drains known groups, but a group registered after the cleanup scan may escape that drain.
-If the runner cannot verify a group's process start identity, it may leave the group unsignaled and retain scratch rather than risk signaling a reused group ID.
 For standalone tests and probes, see the [shared scratch library](bin/fm-test-scratch-lib.sh) for temp placement and the [fixture library](tests/lib.sh) for fixture recovery limits.
 The terminal-managed preservation copier has no tracked implementation in this fork and is outside the scope of these safeguards.
 `bin/fm-test-isolation-proof.sh` remains the single owner of the portable candidate proof and reusable family proof harness; see `docs/fm-test-isolation-proof.md`.

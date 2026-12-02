@@ -31,19 +31,14 @@
 #       command on every mechanism. The timeout and bash mechanisms background
 #       the command and restore that redirected stdin afterwards; they do not
 #       attach a terminal, and a closed stdin does not fail the call.
-#       On caller INT/HUP/TERM, the Perl fallback reaps its command group with
-#       up to 0.2s TERM-to-KILL grace, then restores traps active in the current
-#       process and redelivers the signal. In a command substitution, inherited
-#       but inactive parent handlers stay disabled. If the caller continues,
-#       it returns 128+n.
-#       Its deadline and cleanup grace use a monotonic clock.
-#       In fm-test-run, interruption cleanup owns registered fallback groups.
-#       Cleanup may be deferred while a TTY worker or output replay blocks the
-#       runner. A fallback helper interrupted before registration can briefly
-#       outlive cleanup without an armed deadline; a Bash worker stopped before
-#       publishing its watchdog also delays the deadline until it resumes.
-#       If unlinking the admission marker fails, scratch is retained and known
-#       groups are drained, but a group registered after the scan may escape.
+#       Outside fm-test-run's owned-worker mode, on caller INT/HUP/TERM the
+#       Perl fallback reaps its command group with up to 0.2s TERM-to-KILL
+#       grace, then restores traps active in the current process and redelivers
+#       the signal. In a command substitution, inherited but inactive parent
+#       handlers stay disabled. If the caller continues, it returns 128+n.
+#       The Perl fallback uses a monotonic clock for its deadline and grace.
+#       For owned workers, see the fm-test-run.sh header for interruption
+#       cleanup and its limits.
 #
 #   fm_exec_timed <seconds> <grace-seconds> <command> [args...]
 #       Replaces the calling shell with the bounded command, so it must be the
