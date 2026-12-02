@@ -150,9 +150,11 @@ fm_task_inbox_record_busy() {  # <state-dir> <task-id> <record-path>
   printf '%s' "$count"
 }
 
-fm_task_inbox_clear_busy() {  # <state-dir> <task-id>
-  local dir
+fm_task_inbox_clear_busy() {  # <state-dir> <task-id> <record-path>
+  local dir previous
   dir=$(fm_task_inbox_dir "$1" "$2")
+  { IFS=$'\t' read -r previous _ < "$dir/.busy-state"; } 2>/dev/null || true
+  [ "${previous:-}" = "${3##*/}" ] || return 0
   rm -f "$dir/.busy-state" 2>/dev/null
 }
 

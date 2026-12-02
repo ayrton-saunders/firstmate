@@ -693,7 +693,7 @@ inbox_steer_check() {  # <window> <task>
   if inbox_steer_busy "$w" "$backend" "$task" "$tail40"; then
     [ "$verb" != retry ] || return 0
     if inbox_steer_mate_progress_fresh "$w" "$task"; then
-      fm_task_inbox_clear_busy "$STATE" "$task" && return 0
+      fm_task_inbox_clear_busy "$STATE" "$task" "$rec" && return 0
       reason="stale: $w (steering-inbox busy bookkeeping unwritable: ${rec%/*}/.busy-state cannot be reset after fresh tool progress; inspect the inbox directory)"
     elif ! count=$(fm_task_inbox_record_busy "$STATE" "$task" "$rec"); then
       [ -f "$rec" ] || return 0
@@ -704,7 +704,7 @@ inbox_steer_check() {  # <window> <task>
       return 0
     fi
     verb=escalate
-  elif [ "$verb" != retry ] && ! fm_task_inbox_clear_busy "$STATE" "$task"; then
+  elif [ "$verb" != retry ] && ! fm_task_inbox_clear_busy "$STATE" "$task" "$rec"; then
     reason="stale: $w (steering-inbox busy bookkeeping unwritable: ${rec%/*}/.busy-state cannot be reset after a non-busy check; inspect the inbox directory)"
     verb=escalate
   fi
