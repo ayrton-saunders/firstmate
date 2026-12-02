@@ -42,6 +42,8 @@
 #       runner. A fallback helper interrupted before registration can briefly
 #       outlive cleanup without an armed deadline; a Bash worker stopped before
 #       publishing its watchdog also delays the deadline until it resumes.
+#       If unlinking the admission marker fails, scratch is retained and known
+#       groups are drained, but a group registered after the scan may escape.
 #
 #   fm_exec_timed <seconds> <grace-seconds> <command> [args...]
 #       Replaces the calling shell with the bounded command, so it must be the

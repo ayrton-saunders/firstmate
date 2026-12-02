@@ -3078,21 +3078,61 @@ esac
 exec "$REAL_MKTEMP" "$@"
 ''')
 allocator.chmod(0o755)
+sleep_probe = fakebin / 'sleep'
+sleep_probe.write_bytes(b'''#!/usr/bin/env bash
+if [ "$1" = 0.01 ] && [ -d timeout-owner ] && [ ! -e "$PROOF.watchdog-group" ]; then
+    group=$(ps -p "$$" -o pgid=) || exit 1
+    printf '%s\\n' "$group" > "$PROOF.watchdog-group"
+fi
+exec "$REAL_SLEEP" "$@"
+''')
+sleep_probe.chmod(0o755)
+uname_probe = fakebin / 'uname'
+uname_probe.write_bytes(b'''#!/usr/bin/env bash
+if [ -d timeout-owner ]; then
+    for ((i=0; i<200; ++i)); do
+        [ ! -s "$PROOF.watchdog-group" ] || break
+        "$REAL_SLEEP" 0.01
+    done
+fi
+exec "$REAL_UNAME" "$@"
+''')
+uname_probe.chmod(0o755)
 saved_env = fixture_env.copy()
-fixture_env.update(FM_TIMEOUT_MECHANISM_OVERRIDE='bash', REAL_MKTEMP=shutil.which('mktemp'))
+fixture_env.update(FM_TIMEOUT_MECHANISM_OVERRIDE='bash', REAL_MKTEMP=shutil.which('mktemp'),
+                   REAL_SLEEP=shutil.which('sleep'), REAL_UNAME=shutil.which('uname'))
 try:
-    child, proof = launch('watchdog-registration-failure', 'hang', bounded=True)
-    try:
-        assert child.wait(timeout=10) == 1, proof.with_suffix('.log').read_text()
-        assert not list(base.glob('fm*/r.*')), 'registration failure left run scratch behind'
-    finally:
-        if child.poll() is None:
-            child.terminate()
-            child.wait(timeout=10)
+    for fail_unlink in (False, True):
+        fixture_env['FAIL_ADMISSION_UNLINK'] = str(int(fail_unlink))
+        name = 'watchdog-registration-failure' + ('-unlink' if fail_unlink else '')
+        child, proof = launch(name, 'hang', bounded=True)
+        group_file = proof.with_suffix('.watchdog-group')
+        try:
+            assert child.wait(timeout=10) == 1, proof.with_suffix('.log').read_text()
+            watchdog_group = int(group_file.read_text())
+            assert not live_group_members(watchdog_group), 'unregistered watchdog group survived runner exit'
+            runs = list(base.glob('fm*/r.*'))
+            if fail_unlink:
+                run, = runs
+                assert (run / 'w1/admit').is_file(), 'failed unlink did not leave admission open'
+                subprocess.run([bash, '-c', '. bin/fm-test-scratch-lib.sh; fm_test_remove_tree "$1"',
+                                '_', shell_path(run)], cwd=repo, check=True)
+            else:
+                assert not runs, 'registration failure left run scratch behind'
+        finally:
+            if child.poll() is None:
+                child.terminate()
+                child.wait(timeout=10)
+            if group_file.exists() and group_file.read_text().strip():
+                watchdog_group = int(group_file.read_text())
+                if live_group_members(watchdog_group):
+                    os.killpg(watchdog_group, signal.SIGKILL)
 finally:
     fixture_env.clear()
     fixture_env.update(saved_env)
     allocator.unlink()
+    sleep_probe.unlink()
+    uname_probe.unlink()
 
 ps_probe = fakebin / 'ps'
 ps_probe.write_bytes(b'''#!/usr/bin/env bash
