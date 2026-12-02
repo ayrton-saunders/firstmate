@@ -178,6 +178,8 @@ fm_run_bash_timeout() {
   [ "$monitor_was_on" -eq 1 ] || set +m
   if [ -n "${fm_timeout_owned_work:-}" ] &&
       ! register_timeout_group "$fm_timeout_owned_work" "$watchdog_pid" timeout-owner; then
+    kill -TERM -- "-$watchdog_pid" 2>/dev/null || kill "$watchdog_pid" 2>/dev/null || true
+    wait "$watchdog_pid" 2>/dev/null || true
     return 1
   fi
 
