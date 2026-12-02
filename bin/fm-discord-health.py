@@ -42,7 +42,8 @@ The parent receives MANIFEST --role parent; the transport adapter receives no
 arguments and must fix the transport role and manifest in the approved route.
 Use installed executables (absolute interpreter paths in wrappers), without
 interactive prompts or detached descendants. The adapter must forward the one
-JSON answer and exit status. Missing config or {"enabled":false} disables
+JSON answer and exit status. Transport exit 255 means the route failed, even
+if stdout contains an answer. Missing config or {"enabled":false} disables
 monitoring. Do not share a binding between homes.
 
 Internal protocol (owned by the singleton watch): tick HOME CONFIG STATE NOW
@@ -155,6 +156,8 @@ def read_answer(argv, role):
             except ProcessLookupError:
                 pass
             proc.wait()
+    if role == "transport" and rc == 255:
+        return "unavailable"
     if not raw:
         return "unavailable" if rc else "invalid"
     try:

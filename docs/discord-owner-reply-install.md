@@ -185,6 +185,7 @@ Do not copy the binding to other homes or reuse the dispatch or acknowledgement 
 The running watch samples both sides independently, best-effort once a minute; it alerts after two consecutive failures and reports recovery after two consecutive good answers for the same side.
 If the durable queue cannot accept a notice, sampling continues and a newer transition replaces any unpublished notice for that side.
 Delivery to the durable check lane is at least once, not exactly once: use the stable episode and transition key to recognize replays.
+A watcher stop during a state write may drop that minute's reading.
 A read failure is not evidence that the bot crashed, and a healthy answer is not proof of message delivery.
 Relay actionable outages and recoveries through the existing non-Discord supervision channel, not through the bot under watch.
 

@@ -33,9 +33,9 @@ mode = (base / (ROLE + '.mode')).read_text().strip()
 answer = {'role': ROLE, 'ok': True, 'check': None, 'diagnostic': 'FAKE_SECRET'}
 print('FAKE_SECRET stderr', file=sys.stderr)
 rc = 0
-if mode == 'refuse':
+if mode in ('refuse', 'refuse-255'):
     answer.update(ok=False, check='FAKE_SECRET reason')
-    rc = 1
+    rc = 1 if mode == 'refuse' else 255
 elif mode == 'wrong':
     answer['role'] = 'parent' if ROLE == 'transport' else 'transport'
 elif mode == 'contradict':
@@ -206,6 +206,15 @@ PY
     check_no_edge "$(sample "$home" 2420)"
     check_has "$(sample "$home" 2480)" "$role health check refused"
   done
+  rm -f "$binding"
+  sample "$home" 2540 >/dev/null
+  cp "$case_dir/enabled" "$binding"
+  mode parent refuse-255; mode transport refuse-255
+  check_no_edge "$(sample "$home" 2540)"
+  result=$(sample "$home" 2600)
+  check_has "$result" 'parent health check refused'
+  check_has "$result" 'could not read transport health (route or executable unavailable)'
+  [[ "$result" != *'transport health check refused'* && "$result" != *FAKE_SECRET* ]] || fail 'transport route failure surfaced an unconfirmed refusal or raw output'
   pass 'strict private health envelopes, bounded reads and independent episodes'
 }
 
