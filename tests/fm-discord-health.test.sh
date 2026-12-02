@@ -70,7 +70,7 @@ check_has() { [[ "$1" == *"$2"* ]] || fail "missing expected text: $2"; }
 check_no_edge() { [[ "$1" != *discord-health:* ]] || fail 'unexpected incident edge'; }
 
 helper_cases() {
-  local result previous current role sibling outage recovery reads
+  local result previous current role sibling outage recovery reads queued_outage queue_state="$case_dir/cancel-queue"
   [ -z "$(sample "$home" 1000)" ] || fail 'absent binding not silent'
   printf '{"enabled":false}\n' > "$binding"
   [ -z "$(sample "$home" 1000)" ] || fail 'disabled binding not silent'
@@ -143,28 +143,37 @@ helper_cases() {
   rm -f "$binding"
   sample "$home" 1920 >/dev/null
   cp "$case_dir/enabled" "$binding"
-  mode parent refuse; mode transport ok
+  mode parent refuse; mode transport refuse
   check_no_edge "$(sample "$home" 1920)"
-  result=$(sample "$home" 1980)
+  result=$(sample "$home" 1980) || fail 'outage sample failed'
   check_has "$result" 'parent health check refused'
+  check_has "$result" 'transport health check refused'
   outage=$(edge "$result" parent)
-  mode parent ok
-  [ "$(edge "$(sample "$home" 2040)" parent)" = "$outage" ] || fail 'first good read replaced pending outage'
-  result=$(sample "$home" 2100)
-  check_has "$result" 'parent health recovered'
-  recovery=$(edge "$result" parent)
-  [ "$recovery" = "${outage%:outage}:recovery" ] || fail 'recovery did not replace pending outage'
-  receipt "$outage"
-  mode parent refuse
-  [ "$(edge "$(sample "$home" 2160)" parent)" = "$recovery" ] || fail 'pending recovery did not survive stale receipt and first failure'
-  result=$(sample "$home" 2220)
+  queued_outage=$(edge "$result" transport)
+  mkdir "$queue_state"
+  FM_HOME="$home" append_wake "$queue_state" check "$queued_outage" 'check: transport health check refused' || fail 'could not append outage without receipt'
+  mode parent ok; mode transport ok
+  [ "$(edge "$(sample "$home" 2040)" parent)" = "$outage" ] || fail 'first good read cleared pending outage'
+  result=$(FM_WAKE_QUEUE="$queue_state/.wake-queue" sample "$home" 2100) || fail 'recovery sample failed'
+  [ -z "$(edge "$result" parent)" ] || fail 'unqueued outage produced a notice after recovery'
+  check_has "$result" 'transport health recovered'
+  recovery=$(edge "$result" transport)
+  [ "$recovery" = "${queued_outage%:outage}:recovery" ] || fail 'queued outage without receipt lost its recovery'
+  receipt "$queued_outage"
+  mode parent refuse; mode transport refuse
+  [ "$(edge "$(sample "$home" 2160)" transport)" = "$recovery" ] || fail 'first failure or stale receipt cleared pending recovery'
+  result=$(sample "$home" 2220) || fail 'renewed outage sample failed'
   check_has "$result" 'parent health check refused'
   current=$(edge "$result" parent)
-  [ -n "$current" ] && [ "$current" != "$outage" ] || fail 'pending recovery suppressed a new episode'
-  receipt "$recovery"
-  [ "$(edge "$(sample "$home" 2220)" parent)" = "$current" ] || fail 'stale recovery receipt cleared the new outage'
+  [ "$current" != "$outage" ] || fail 'canceled outage reused its episode key'
+  [ -z "$(edge "$result" transport)" ] || fail 'unqueued recovery produced a second outage notice'
+  receipt "$outage"
+  [ "$(edge "$(sample "$home" 2220)" parent)" = "$current" ] || fail 'stale outage receipt cleared the new outage'
   receipt "$current"
-  check_no_edge "$(sample "$home" 2220)"
+  mode transport ok
+  check_no_edge "$(sample "$home" 2280)"
+  result=$(sample "$home" 2340) || fail 'later recovery sample failed'
+  [ "$(edge "$result" transport)" = "$recovery" ] || fail 'canceled recovery did not keep the original episode open'
 
   rm -f "$binding"
   sample "$home" 1000 >/dev/null

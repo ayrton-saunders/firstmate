@@ -3645,7 +3645,7 @@ discord_health_tick() {
     [ ! -e "$record" ] || rm -f -- "$record"
     return 0
   fi
-  watcher_waited python3 -I "$SCRIPT_DIR/fm-discord-health.py" tick "$FM_HOME" "$CONFIG" "$STATE" "$(date +%s)" 2>/dev/null || return 0
+  FM_WAKE_QUEUE="$FM_WAKE_QUEUE" watcher_waited python3 -I "$SCRIPT_DIR/fm-discord-health.py" tick "$FM_HOME" "$CONFIG" "$STATE" "$(date +%s)" 2>/dev/null || return 0
   while IFS=$'\t' read -r key reason; do
     case "$key" in
       due) DISCORD_HEALTH_DUE=$reason ;;

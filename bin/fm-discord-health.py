@@ -196,12 +196,29 @@ def store(path, state):
         Path(name).unlink(missing_ok=True)
 
 
-def observe(side, failure):
+def is_queued(queue, key):
+    fields = [b"check", key.encode()]
+    try:
+        with queue.open("rb") as rows:
+            return any(row.endswith(b"\n") and row.split(b"\t", 4)[2:4] == fields for row in rows)
+    except FileNotFoundError:
+        return False
+
+
+def observe(side, role, failure, queue):
     if bool(side.get("episode")) != (failure is None):
         side.pop("streak", None)
         return
     if not side.pop("streak", None):
         side["streak"] = True
+        return
+    pending = side.get("pending")
+    if pending and not is_queued(queue, key_for(role, pending)):
+        del side["pending"]
+        if failure is None:
+            del side["episode"]
+        else:
+            side["episode"] = pending[0]
     elif failure is None:
         side["pending"] = [side.pop("episode"), "recovery", None]
     else:
@@ -231,6 +248,7 @@ def tick(home, config, path, now):
     elif cfg is not None and not STOP and now >= state["due"]:
         state["due"] = now + INTERVAL
         store(path, state)
+        queue = Path(os.environ.get("FM_WAKE_QUEUE") or path.with_name(".wake-queue"))
         for role, argv in (
             ("parent", [cfg["parent_health"], cfg["parent_manifest"], "--role", "parent"]),
             ("transport", [cfg["transport_adapter"]]),
@@ -238,7 +256,7 @@ def tick(home, config, path, now):
             failure = read_answer(argv, role)
             if failure is CANCELLED:
                 return
-            observe(state["sides"].setdefault(role, {}), failure)
+            observe(state["sides"].setdefault(role, {}), role, failure, queue)
             store(path, state)
             if STOP:
                 return
