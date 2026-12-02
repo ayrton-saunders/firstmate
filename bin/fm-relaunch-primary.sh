@@ -64,9 +64,10 @@ case "$harness" in
 esac
 if [ "$harness" = opencode ]; then
   version=$("$executable" --version) || refuse 'cannot determine OpenCode version'
-  case "$version" in
-    1.*) ;;
-    [2-9].*|[1-9][0-9]*.*) args=(--standalone) ;;
+  [[ "$version" =~ ([0-9]+)\.[0-9]+\.[0-9]+ ]] || refuse 'unrecognized OpenCode version'
+  case "${BASH_REMATCH[1]}" in
+    1) ;;
+    [2-9]|[1-9][0-9]*) args=(--standalone) ;;
     *) refuse 'unrecognized OpenCode version' ;;
   esac
 fi

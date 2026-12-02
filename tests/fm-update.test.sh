@@ -1011,9 +1011,9 @@ for var in FM_ROOT_OVERRIDE FM_ROOT FM_STATE_OVERRIDE FM_DATA_OVERRIDE FM_CONFIG
   if [ "${!var+x}" ]; then printf 'leaked %s during %s\n' "$var" "$*" >&2; exit 4; fi
 done
 [ "$FM_TEST_KEEP" = retained ] || exit 5
-if [ "$#" -eq 1 ] && [ "$1" = --version ]; then printf '2.0.0\n'; exit 0; fi
-[ "$#" -eq 1 ] && [ "$1" = --standalone ] && [ "$$" = "$FM_TEST_LAUNCH_PID" ] || exit 6
-printf 'fake opencode: %s | %s | %s\n' "$(pwd -P)" "$FM_HOME" "$FM_TEST_KEEP"
+if [ "$#" -eq 1 ] && [ "$1" = --version ]; then printf '%s\n' "$FM_TEST_OC_VERSION"; exit 0; fi
+[ "$$" = "$FM_TEST_LAUNCH_PID" ] || exit 6
+printf 'fake opencode: %s | %s | %s\nargc: %s\nargs: %s\n' "$(pwd -P)" "$FM_HOME" "$FM_TEST_KEEP" "$#" "$*"
 SH
   printf '#!/usr/bin/env bash\nprintf "launched Kimi\\n"\n' > "$fakebin/kimi"
   printf '#!/usr/bin/env bash\nprintf "No Cursor IDE installation found\\n" >&2\nexit 1\n' > "$fakebin/cursor-agent"
@@ -1072,24 +1072,34 @@ SH
   trap 'kill "$reused" 2>/dev/null; wait "$reused" 2>/dev/null' EXIT
   root=$(cd -P "$ROOT" && pwd -P)
   revision=$(git -C "$root" rev-parse HEAD) || fail 'fixture checkout revision'
-  expected=$(printf 'source HEAD: %s\nsource: %s\nhome: %s\nharness: opencode\nfake opencode: %s | %s | retained' \
-    "$revision" "$root" "$home" "$root" "$home")
   for pid in "$holder" "$reused"; do
+    if [ "$pid" = "$holder" ]; then
+      oc_version='OpenCode v1.2.3' argc=0 launch_args=''
+    else
+      oc_version='OpenCode v2.0.21' argc=1 launch_args=--standalone
+    fi
+    expected=$(printf 'source HEAD: %s\nsource: %s\nhome: %s\nharness: opencode\nfake opencode: %s | %s | retained\nargc: %s\nargs: %s' \
+      "$revision" "$root" "$home" "$root" "$home" "$argc" "$launch_args")
     printf '%s\n' "$pid" > "$home/state/.lock"
     out=$(cd "$world" && env FM_HOME=/wrong FM_ROOT_OVERRIDE=/wrong FM_ROOT=/wrong \
       FM_TASK_ID=worker FM_TASK_INBOX=/wrong \
       FM_SUPERVISION_ACTOR=branch FM_PI_HARNESS=pi-signed FM_SUPERVISION_PRIMARY_HARNESS=claude \
       FM_SESSIONSTART_SUPERVISOR_PID=1 COMPACT_ADVISER_DISABLE=1 CLAUDECODE=1 \
       GOTMPDIR=/worker/gotmp TRACEPARENT=worker-trace LAVISH_AXI_HOST=worker-browser \
-      FM_TEST_KEEP=retained \
+      FM_TEST_KEEP=retained FM_TEST_OC_VERSION="$oc_version" \
       bash -c 'export FM_TEST_LAUNCH_PID=$$; exec "$@"' _ "$relaunch" 'explicit home' opencode 2>&1) \
       || fail "explicit OpenCode did not exec cleanly with recorded PID $pid: $out"
-    assert_equals "$expected" "$out" 'printed revision before exec with explicit source/home/harness'
+    assert_equals "$expected" "$out" "printed revision before exec with the launch flags for $oc_version"
     assert_equals "$pid" "$(< "$home/state/.lock")" 'relaunch left reclaimable lock untouched'
   done
   kill -0 "$reused" 2>/dev/null || fail 'reused PID did not stay live'
   kill "$reused" && wait "$reused" 2>/dev/null
   trap - EXIT
+  if out=$(FM_TEST_KEEP=retained FM_TEST_OC_VERSION=1.dev "$relaunch" "$home" opencode 2>&1); then
+    fail 'launch accepted an unrecognized OpenCode version'
+  fi
+  assert_contains "$out" 'unrecognized OpenCode version' 'incomplete version refused'
+  assert_not_contains "$out" 'source HEAD:' 'incomplete version refused before launch'
   out=$("$relaunch" "$home" cursor 2>&1) || fail "legacy Cursor did not relaunch: $out"
   assert_contains "$out" 'legacy Cursor launched with --trust' 'broken preferred Cursor launcher falls through to verified legacy agent'
   out=$(FM_OMP_HARNESS=omp CLAUDECODE=1 "$relaunch" "$home" omp 2>&1) || fail "plain omp did not relaunch: $out"
