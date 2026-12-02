@@ -959,6 +959,8 @@ task_json_row() {  # <captured-meta> <id>
       | select(. != null) ]')
   pending_decision=$(printf '%s' "$open_decisions_json" | jq 'if any(.[]; .verb == "needs-decision") then 1 else 0 end')
   blocked_event=$(printf '%s' "$open_decisions_json" | jq 'if any(.[]; .verb == "blocked") then 1 else 0 end')
+  # The set can exceed Linux's per-argument limit (128 KiB).
+  printf '%s' "$open_decisions_json" > "$SNAPSHOT_TASK_DIR/$id.open-decisions.json" || return 1
 
   endpoint_exists=null
   agent_alive=not_checked
@@ -1014,7 +1016,7 @@ task_json_row() {  # <captured-meta> <id>
     --argjson worktree_path "$worktree_json" \
     --argjson home_path "$home_json" \
     --argjson endpoint_exists "$endpoint_exists" \
-    --argjson open_decisions "$open_decisions_json" \
+    --slurpfile open_decisions "$SNAPSHOT_TASK_DIR/$id.open-decisions.json" \
     --argjson pending_decision "$(bool_json "$pending_decision")" \
     --argjson blocked_event "$(bool_json "$blocked_event")" \
     --argjson report_present "$(bool_json "$report_present")" \
@@ -1050,7 +1052,7 @@ task_json_row() {  # <captured-meta> <id>
       hints:{
         pending_decision:$pending_decision,
         blocked_event:$blocked_event,
-        open_decisions:$open_decisions,
+        open_decisions:$open_decisions[0],
         scout_report_present:$report_present,
         last_event_text:$last_event_raw
       },

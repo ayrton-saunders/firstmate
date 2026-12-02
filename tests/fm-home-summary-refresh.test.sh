@@ -210,6 +210,23 @@ jq -e '.schema == "fm-secondmate-home-summary.v1"' \
   || fail "large secondmate home-summary was not published"
 pass "large backlog snapshots and home-summary publication stay within exec limits"
 
+# The notes alone exceed Linux MAX_ARG_STRLEN in a single secondmate's row.
+fm_write_secondmate_meta "$LARGE_HOME/state/decision-child.meta" \
+  "$TMP_ROOT/decision-child" "fmtest:fm-decision-child" firstmate claude
+large_note=$(printf '%0800d' 0)
+[ "$((200 * ${#large_note}))" -gt 131072 ] \
+  || fail "open decision notes did not exceed the per-argument limit"
+for i in $(seq 1 200); do
+  printf 'needs-decision [key=decision-%s]: %s\n' "$i" "$large_note"
+done > "$LARGE_HOME/state/decision-child.status"
+PATH="$FAKEBIN:$PATH" FM_ROOT_OVERRIDE="$ROOT" FM_HOME="$LARGE_HOME" \
+  FM_SNAPSHOT_NOW="$NOW_TWO" FM_SNAPSHOT_NOW_EPOCH="$EPOCH_TWO" \
+  "$WRITER" || fail "home-summary writer failed for a large open-decision set"
+jq -e --arg now "$NOW_TWO" '.generated == $now and .counts.decisions_open == 200' \
+  "$LARGE_HOME/state/home-summary.json" >/dev/null \
+  || fail "published home summary did not count all 200 open decisions"
+pass "large open-decision sets publish without argument transport"
+
 mkdir -p "$STATELESS_HOME/data" "$STATELESS_HOME/config" \
   "$STATELESS_HOME/projects"
 printf '%s\n' '## In flight' '' '## Queued' '' '## Done' \
@@ -513,6 +530,47 @@ grep -F 'refresh exceeded its 1-second deadline' \
   "$HOME_DIR/state/.home-summary-refresh.log" >/dev/null \
   || fail "publication validation timeout was not logged"
 pass "best-effort refresh bounds validation and publication"
+
+# Leave the failing writer enabled across several polls on a fresh home.
+# Advancing the failure log's age lets the same watcher recover.
+COOLDOWN_HOME="$TMP_ROOT/cooldown-home"
+mkdir -p "$COOLDOWN_HOME/state" "$COOLDOWN_HOME/data" "$COOLDOWN_HOME/config" \
+  "$COOLDOWN_HOME/projects"
+cp "$CADENCE_HOME/AGENTS.md" "$COOLDOWN_HOME/AGENTS.md"
+cp "$CADENCE_HOME/data/backlog.md" "$COOLDOWN_HOME/data/backlog.md"
+printf 'cooldown\n' > "$COOLDOWN_HOME/.fm-secondmate-home"
+cooldown_log="$COOLDOWN_HOME/state/.home-summary-refresh.log"
+PATH="$HANGBIN:$FAKEBIN:$PATH" FM_TEST_REAL_JQ="$REAL_JQ" \
+  FM_ROOT_OVERRIDE="$ROOT" FM_HOME="$COOLDOWN_HOME" \
+  FM_SNAPSHOT_NOW="$NOW_ONE" FM_SNAPSHOT_NOW_EPOCH="$EPOCH_ONE" \
+  FM_POLL=1 FM_HOME_SUMMARY_INTERVAL=30 FM_HOME_SUMMARY_TIMEOUT=4 \
+  FM_SIGNAL_GRACE=0 FM_CHECK_INTERVAL=9999999 FM_HEARTBEAT=9999999 \
+  "$WATCH" > "$TMP_ROOT/cooldown-watch.out" 2> "$TMP_ROOT/cooldown-watch.err" &
+WATCH_PID=$!
+i=0
+while ! grep -Fq 'refresh exceeded its 4-second deadline' "$cooldown_log" 2>/dev/null; do
+  kill -0 "$WATCH_PID" 2>/dev/null && [ "$i" -lt 200 ] \
+    || fail "the cooldown watcher did not log its first failed refresh"
+  sleep 0.1
+  i=$((i + 1))
+done
+sleep 12
+attempts=$(grep -Fc 'refresh exceeded its 4-second deadline' "$cooldown_log")
+[ "$attempts" -eq 1 ] || fail "the watcher logged $attempts deadlines within one retry interval"
+rm -f "$HANGBIN/jq"
+touch -t 200001010000 "$cooldown_log"
+i=0
+while ! jq -e --arg now "$NOW_ONE" '.generated == $now' \
+  "$COOLDOWN_HOME/state/home-summary.json" >/dev/null 2>&1; do
+  kill -0 "$WATCH_PID" 2>/dev/null && [ "$i" -lt 200 ] \
+    || fail "the cooldown watcher did not publish after recovery"
+  sleep 0.1
+  i=$((i + 1))
+done
+kill "$WATCH_PID" >/dev/null 2>&1 || true
+wait "$WATCH_PID" >/dev/null 2>&1 || true
+WATCH_PID=
+pass "watcher backs off after a logged failure and publishes after recovery"
 
 MKBIN="$TMP_ROOT/mkdir-hangbin"
 REAL_MKDIR=$(command -v mkdir)
