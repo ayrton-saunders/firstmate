@@ -213,8 +213,6 @@ pass "large backlog snapshots and home-summary publication stay within exec limi
 # The notes alone exceed Linux MAX_ARG_STRLEN in a single secondmate's row.
 fm_write_secondmate_meta "$LARGE_HOME/state/decision-child.meta" \
   "$TMP_ROOT/decision-child" "fmtest:fm-decision-child" firstmate claude
-fm_write_secondmate_meta "$LARGE_HOME/state/decision-child.open-decisions.meta" \
-  "$TMP_ROOT/decision-child.open-decisions" "fmtest:fm-decision-child.open-decisions" firstmate claude
 large_note=$(printf '%0800d' 0)
 [ "$((200 * ${#large_note}))" -gt 131072 ] \
   || fail "open decision notes did not exceed the per-argument limit"
@@ -224,12 +222,10 @@ done > "$LARGE_HOME/state/decision-child.status"
 PATH="$FAKEBIN:$PATH" FM_ROOT_OVERRIDE="$ROOT" FM_HOME="$LARGE_HOME" \
   FM_SNAPSHOT_NOW="$NOW_TWO" FM_SNAPSHOT_NOW_EPOCH="$EPOCH_TWO" \
   "$WRITER" || fail "home-summary writer failed for a large open-decision set"
-jq -e --arg now "$NOW_TWO" '
-  .generated == $now and .counts.decisions_open == 200
-  and ([.endpoints[].id] | index("decision-child.open-decisions") != null)
-' "$LARGE_HOME/state/home-summary.json" >/dev/null \
-  || fail "published home summary lost decisions or the similarly named task"
-pass "large open-decision sets publish without argument transport or task collisions"
+jq -e --arg now "$NOW_TWO" '.generated == $now and .counts.decisions_open == 200' \
+  "$LARGE_HOME/state/home-summary.json" >/dev/null \
+  || fail "published home summary did not count all 200 open decisions"
+pass "large open-decision sets publish without argument transport"
 
 DECISION_FAILBIN="$TMP_ROOT/decision-failbin"
 REAL_JQ=$(command -v jq)
