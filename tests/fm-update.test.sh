@@ -635,6 +635,11 @@ test_pinned_consumption() {
   pass 'pinned consumption rejects moving/unsafe targets before all secondmate effects'
 }
 
+assert_pinned_verdict() {
+  local expected=$2
+  assert_equals "$expected" "$(grep "^${expected%%:*}:" <<< "$1")" "$3"
+}
+
 test_pinned_primary_activation() {
   local w target out handover
   w=$(new_world primary-activation)
@@ -642,21 +647,21 @@ test_pinned_primary_activation() {
   bump_origin "$w" readme
   target=$(git -C "$w/seed" rev-parse HEAD)
   out=$(run_update "$w" --consume-origin "$target") || fail 'docs-only consumption refused'
-  assert_contains "$out" 'primary-restart: no' 'docs-only advance needs no primary restart'
-  assert_contains "$out" 'reread-firstmate: no' 'docs-only advance does not need a reread'
+  assert_pinned_verdict "$out" 'primary-restart: no' 'docs-only advance needs no primary restart'
+  assert_pinned_verdict "$out" 'reread-firstmate: no' 'docs-only advance does not need a reread'
 
   mkdir -p "$w/seed/.claude"
   printf '{"hooks":{}}\n' > "$w/seed/.claude/settings.example.json"
   bump_origin "$w" settings-example
   target=$(git -C "$w/seed" rev-parse HEAD)
   out=$(run_update "$w" --consume-origin "$target") || fail 'Claude settings example consumption refused'
-  assert_contains "$out" 'primary-restart: no' 'Claude settings example does not require handover'
+  assert_pinned_verdict "$out" 'primary-restart: no' 'Claude settings example does not require handover'
 
   cp "$w/seed/.claude/settings.example.json" "$w/seed/.claude/settings.json"
   bump_origin "$w" settings-registration
   target=$(git -C "$w/seed" rev-parse HEAD)
   out=$(run_update "$w" --consume-origin "$target") || fail 'Claude settings registration consumption refused'
-  assert_contains "$out" 'primary-restart: launch-resources-changed' 'Claude settings registration requires handover'
+  assert_pinned_verdict "$out" 'primary-restart: launch-resources-changed' 'Claude settings registration requires handover'
 
   mkdir -p "$w/seed/.claude/mods/firstmate-calm/tests"
   printf '// test-only code\n' > "$w/seed/.claude/mods/firstmate-calm/tests/working-ship.test.ts"
@@ -665,32 +670,32 @@ test_pinned_primary_activation() {
   git -C "$w/seed" push -q origin main
   target=$(git -C "$w/seed" rev-parse HEAD)
   out=$(run_update "$w" --consume-origin "$target") || fail 'Calm test-only consumption refused'
-  assert_contains "$out" 'primary-restart: no' 'Calm test-only advance needs no primary restart'
+  assert_pinned_verdict "$out" 'primary-restart: no' 'Calm test-only advance needs no primary restart'
 
   mkdir -p "$w/seed/.claude/mods/firstmate-calm/hooks"
   printf '// launch-time code\n' > "$w/seed/.claude/mods/firstmate-calm/hooks/register.ts"
   bump_origin "$w" calm-hook
   target=$(git -C "$w/seed" rev-parse HEAD)
   out=$(run_update "$w" --consume-origin "$target") || fail 'Calm hook consumption refused'
-  assert_contains "$out" 'primary-restart: launch-resources-changed' 'Calm hook requires handover'
+  assert_pinned_verdict "$out" 'primary-restart: launch-resources-changed' 'Calm hook requires handover'
 
   mkdir -p "$w/seed/.pi/extensions"
   printf '// launch-time code\n' > "$w/seed/.pi/extensions/watch.ts"
   bump_origin "$w" launch
   target=$(git -C "$w/seed" rev-parse HEAD)
   out=$(run_update "$w" --consume-origin "$target") || fail 'launch-resource consumption refused'
-  assert_contains "$out" 'primary-restart: launch-resources-changed' 'launch resource requires handover'
+  assert_pinned_verdict "$out" 'primary-restart: launch-resources-changed' 'launch resource requires handover'
 
   # The skill persists this same home-local handover after either origin path.
   printf 'primary-restart: pending\nsource: %s\nhead: %s\nhome: %s\nreason: launch resources changed\nremaining per-home actions: none\n' \
     "$w/main" "$target" "$w/home" > "$handover"
   out=$(run_update "$w" --consume-origin "$target") || fail 'same-pin consumption refused'
-  assert_contains "$out" 'primary-restart: pending' 'same-pin consumption preserves deferred handover'
+  assert_pinned_verdict "$out" 'primary-restart: pending' 'same-pin consumption preserves deferred handover'
   bump_origin "$w" readme
   target=$(git -C "$w/seed" rev-parse HEAD)
   out=$(run_update "$w" --consume-origin "$target") || fail 'later docs-only consumption refused'
-  assert_contains "$out" 'primary-restart: pending' 'later docs-only advance preserves deferred handover'
-  assert_contains "$out" 'reread-firstmate: no' 'known docs-only range still skips reread'
+  assert_pinned_verdict "$out" 'primary-restart: pending' 'later docs-only advance preserves deferred handover'
+  assert_pinned_verdict "$out" 'reread-firstmate: no' 'known docs-only range still skips reread'
 
   # Model the skill marking that same record complete after verified activation.
   printf 'primary-restart: complete\nsource: %s\nhead: %s\nhome: %s\nreason: launch resources changed\nremaining per-home actions: none\n' \
@@ -698,13 +703,13 @@ test_pinned_primary_activation() {
   bump_origin "$w" instr
   target=$(git -C "$w/seed" rev-parse HEAD)
   out=$(run_update "$w" --consume-origin "$target") || fail 'instruction-only activation refused'
-  assert_contains "$out" 'primary-restart: no' 'completed handover and live/instruction changes need no restart'
-  assert_contains "$out" 'reread-firstmate: yes' 'changed AGENTS.md needs a reread'
+  assert_pinned_verdict "$out" 'primary-restart: no' 'completed handover and live/instruction changes need no restart'
+  assert_pinned_verdict "$out" 'reread-firstmate: yes' 'changed AGENTS.md needs a reread'
   pass 'pinned activation distinguishes docs, instructions, changed launch resources and pending handover'
 }
 
 test_pinned_primary_unknown_changes() {
-  local w target out real_git
+  local w target out real_git diff_scope
   w=$(new_world primary-unknown)
   bump_origin "$w" instr
   target=$(git -C "$w/seed" rev-parse HEAD)
@@ -712,22 +717,31 @@ test_pinned_primary_unknown_changes() {
   git -C "$w/main" pull -q --ff-only origin main || fail 'could not advance interrupted checkout'
   out=$(run_update "$w" --consume-origin "$target") || fail 'interrupted consumption retry refused'
   assert_contains "$out" 'firstmate: already current' 'retry is at the same SHA'
-  assert_contains "$out" 'reread-firstmate: yes' 'same-SHA retry rereads current instructions'
-  assert_contains "$out" 'primary-restart: activation-unproved' 'same-SHA retry cannot prove loaded activation'
+  assert_pinned_verdict "$out" 'reread-firstmate: yes' 'same-SHA retry rereads current instructions'
+  assert_pinned_verdict "$out" 'primary-restart: activation-unproved' 'same-SHA retry cannot prove loaded activation'
 
   real_git=$(command -v git)
   cat > "$w/fakebin/git" <<'SH'
 #!/usr/bin/env bash
-if [ "$1" = -C ] && [ "$3" = diff ] && [ "$4" = --quiet ]; then exit 128; fi
+if [ "$1" = -C ] && [ "$3" = diff ] && [ "$4" = --quiet ]; then
+  case "${*: -2}" in
+    'AGENTS.md CLAUDE.md') scope=instructions ;;
+    *) scope=launch ;;
+  esac
+  if [ "$scope" = "$FM_TEST_FAIL_DIFF" ]; then exit 128; fi
+fi
 exec "$FM_TEST_REAL_GIT" "$@"
 SH
   chmod +x "$w/fakebin/git"
-  bump_origin "$w" readme
-  target=$(git -C "$w/seed" rev-parse HEAD)
-  out=$(FM_TEST_REAL_GIT="$real_git" run_update "$w" --consume-origin "$target") || fail 'advance with unavailable diff refused'
-  [ "$(git -C "$w/main" rev-parse HEAD)" = "$target" ] || fail 'diff error prevented advance'
-  assert_contains "$out" 'reread-firstmate: yes' 'unavailable diff requires reread'
-  assert_contains "$out" 'primary-restart: activation-unproved' 'unavailable diff cannot prove activation'
+  for diff_scope in instructions launch; do
+    bump_origin "$w" readme
+    target=$(git -C "$w/seed" rev-parse HEAD)
+    out=$(FM_TEST_REAL_GIT="$real_git" FM_TEST_FAIL_DIFF="$diff_scope" run_update "$w" --consume-origin "$target") \
+      || fail "advance with unavailable $diff_scope diff refused"
+    [ "$(git -C "$w/main" rev-parse HEAD)" = "$target" ] || fail "$diff_scope diff error prevented advance"
+    assert_pinned_verdict "$out" 'reread-firstmate: yes' "unavailable $diff_scope diff requires reread"
+    assert_pinned_verdict "$out" 'primary-restart: activation-unproved' "unavailable $diff_scope diff cannot prove activation"
+  done
   pass 'pinned consumption rereads when the range or its diff is unavailable'
 }
 
