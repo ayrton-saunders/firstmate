@@ -224,6 +224,11 @@ fi
 EOF
 }
 
+render_chain_hook() {
+  printf '#!/usr/bin/env bash\nset -u\n'
+  runtime_chain_body "$1"
+}
+
 # Client-side hook names git invokes by name from core.hooksPath, per
 # githooks(5) in git 2.50. The receive-side names, the config-invoked
 # fsmonitor-watchman, and the git-p4 names are left out because git never looks
@@ -334,11 +339,7 @@ EOF
 
   for name in $FM_GIT_CLIENT_HOOKS; do
     [ -z "$guard_src" ] || [ "$name" != pre-push ] || continue
-    write_executable "$hooks_dir/$name" <<EOF
-#!/usr/bin/env bash
-set -u
-$(runtime_chain_body "$hooks_dir")
-EOF
+    write_executable "$hooks_dir/$name" < <(render_chain_hook "$hooks_dir")
   done
   chmod 500 "$hooks_dir"
 }
@@ -369,6 +370,10 @@ install)
 env-file)
   [ "$#" -eq 3 ] || usage
   write_env_file "$2" "$3"
+  ;;
+--is-installed-hook-dir)
+  [ "$#" -eq 2 ] && [[ "$2" = /* ]] && [ -f "$2/pre-commit" ] &&
+    cmp -s "$2/pre-commit" <(render_chain_hook "$2")
   ;;
 -h | --help)
   usage

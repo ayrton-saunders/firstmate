@@ -7,23 +7,20 @@ set -eu
 
 refuse() { printf 'fm-relaunch-primary: %s\n' "$*" >&2; exit 1; }
 
-if [ "${1:-}" = --help ] && [ "$#" -eq 1 ]; then
-  printf '%s\n' 'Usage: fm-relaunch-primary.sh <home> <harness>' \
-    'Run the copy in the intended checkout after quitting the old primary.' \
-    'Harnesses: claude, codex, opencode, pi, pi-signed, grok, cursor, omp, agy.'
-  exit 0
-fi
 [ "$EUID" -ne 0 ] || refuse 'do not launch a primary as root'
-[ "$#" -eq 2 ] && [ -n "$1" ] || refuse 'expected <home> <harness>; see --help'
+for var in FM_STATE_OVERRIDE FM_DATA_OVERRIDE FM_CONFIG_OVERRIDE FM_PROJECTS_OVERRIDE; do
+  [ -z "${!var+x}" ] || refuse 'this shortcut supports only the standard home layout; relaunch the usual way'
+done
+usage='usage: fm-relaunch-primary.sh <home> <harness>'
+[ "$#" -eq 2 ] && [ -n "$1" ] || refuse "$usage"
 harness=$2
 case "$harness" in
   claude|codex|opencode|pi|pi-signed|grok|cursor|omp|agy) ;;
-  *) refuse 'select a supported primary harness; see --help' ;;
+  *) refuse "select a supported primary harness; $usage" ;;
 esac
 
 # Keep user preferences and credentials, not inherited path or session identity.
-unset CDPATH FM_ROOT_OVERRIDE FM_ROOT FM_STATE_OVERRIDE FM_DATA_OVERRIDE \
-  FM_CONFIG_OVERRIDE FM_PROJECTS_OVERRIDE FM_TASK_ID FM_TASK_INBOX \
+unset CDPATH FM_ROOT_OVERRIDE FM_ROOT FM_TASK_ID FM_TASK_INBOX \
   FM_SUPERVISION_ACTOR FM_SUPERVISION_PRIMARY_HARNESS FM_SESSIONSTART_SUPERVISOR_PID \
   FM_BRANCH_REPORT_TURN FM_WATCH_PREDECESSOR_ARM_PID COMPACT_ADVISER_DISABLE \
   GOTMPDIR TRACEPARENT LAVISH_AXI_HOST FM_PI_HARNESS FM_OMP_HARNESS FM_HERMES_HARNESS \
@@ -52,8 +49,9 @@ strip_worker_hooks() {
   for ((i=0; i<count; i++)); do
     key=GIT_CONFIG_KEY_$i value=GIT_CONFIG_VALUE_$i
     [ "${!key+x}${!value+x}" = xx ] || refuse 'incomplete GIT_CONFIG_COUNT entries'
-    if [ "${!key}" = core.hooksPath ]; then
-      case "${!value}" in /*/?*.git-hooks) continue ;; esac
+    if [ "${!key}" = core.hooksPath ] &&
+      "$SCRIPT_DIR/fm-git-strip-ai-trailers.sh" --is-installed-hook-dir "${!value}"; then
+      continue
     fi
     if [ "$kept" -ne "$i" ]; then
       export "GIT_CONFIG_KEY_$kept=${!key}" "GIT_CONFIG_VALUE_$kept=${!value}"

@@ -999,8 +999,16 @@ test_primary_relaunch() (
   echo '# SKIP primary relaunch root refusal: test runner is not root'
 
   mkdir -p "$home/config" "$home/state" "$fakebin" || fail 'fixture directories'
+  world=$(cd -P "$world" && pwd -P)
   home=$(cd -P "$home" && pwd -P)
   printf 'pi\n' > "$home/config/primary-harness"
+  worker_hooks="$home/state/worker.git-hooks"
+  mate_hooks="$world/other state/mate.git-hooks"
+  operator_hooks="$world/operator/company.git-hooks"
+  mkdir -p "$world/other state" "$operator_hooks" || fail 'fixture hook directories'
+  printf '#!/bin/sh\nexit 0\n' > "$operator_hooks/pre-commit"
+  "$ROOT/bin/fm-git-strip-ai-trailers.sh" install "$worker_hooks" "$ROOT" || fail 'install worker hooks'
+  "$ROOT/bin/fm-git-strip-ai-trailers.sh" install --no-strip "$mate_hooks" "$ROOT" || fail 'install mate hooks'
   cat > "$fakebin/opencode" <<'SH'
 #!/usr/bin/env bash
 for var in FM_ROOT_OVERRIDE FM_ROOT FM_STATE_OVERRIDE FM_DATA_OVERRIDE FM_CONFIG_OVERRIDE \
@@ -1012,7 +1020,7 @@ done
 [ "$FM_TEST_KEEP" = retained ] || exit 5
 helpers=$(git -C "$FM_HOME" config --get-all credential.helper) || exit 6
 hooks=$(git -C "$FM_HOME" config --get-all core.hooksPath) || exit 7
-if [ "$helpers" != $'\noperator helper' ] || [ "$hooks" != 'operator/hooks' ]; then
+if [ "$helpers" != $'\noperator helper' ] || [ "$hooks" != "$FM_TEST_OPERATOR_HOOKS" ]; then
   printf 'wrong Git config during %s\n' "$*" >&2
   exit 8
 fi
@@ -1024,11 +1032,16 @@ SH
   chmod +x "$fakebin/opencode" "$fakebin/kimi"
   export PATH="$fakebin:$PATH"
   if out=$("$relaunch" "$home" 2>&1); then fail 'launch accepted an omitted harness'; fi
-  assert_contains "$out" 'expected <home> <harness>' 'harness argument required despite old pin'
+  assert_contains "$out" 'usage: fm-relaunch-primary.sh <home> <harness>' 'harness argument required despite old pin'
   if out=$("$relaunch" "$home" kimi 2>&1); then fail 'launch accepted Kimi as a primary'; fi
   assert_contains "$out" 'select a supported primary harness' 'Kimi refused even when installed'
-  out=$("$relaunch" --help) || fail 'relaunch help failed'
-  assert_not_contains "$out" 'kimi' 'help does not advertise Kimi as a primary'
+  for override in FM_STATE_OVERRIDE FM_DATA_OVERRIDE FM_CONFIG_OVERRIDE FM_PROJECTS_OVERRIDE; do
+    if out=$(env "$override=$world/alternate" "$relaunch" "$home" opencode 2>&1); then
+      fail "launch accepted $override"
+    fi
+    assert_contains "$out" 'this shortcut supports only the standard home layout; relaunch the usual way' "$override refused"
+    assert_not_contains "$out" 'source HEAD:' "$override refused before launch"
+  done
 
   # Real process evidence, not a stub of the session-lock verdict.
   ln -s "$(command -v bash)" "$fakebin/claude" || fail 'fake holder alias'
@@ -1043,7 +1056,7 @@ SH
     sleep 0.05
   done
   assert_equals "$holder" "$(< "$home/state/.lock")" 'live holder recorded its PID'
-  if out=$(FM_STATE_OVERRIDE="$world/other-state" "$relaunch" "$home" opencode 2>&1); then
+  if out=$("$relaunch" "$home" opencode 2>&1); then
     fail 'launch was allowed with the session lock held'
   fi
   assert_contains "$out" "primary still holds the session lock (PID $holder)" 'held-lock refusal'
@@ -1062,18 +1075,17 @@ SH
   for pid in "$holder" "$reused"; do
     printf '%s\n' "$pid" > "$home/state/.lock"
     out=$(cd "$world" && env FM_HOME=/wrong FM_ROOT_OVERRIDE=/wrong FM_ROOT=/wrong \
-      FM_STATE_OVERRIDE=/wrong FM_DATA_OVERRIDE=/wrong FM_CONFIG_OVERRIDE=/wrong \
-      FM_PROJECTS_OVERRIDE=/wrong FM_TASK_ID=worker FM_TASK_INBOX=/wrong \
+      FM_TASK_ID=worker FM_TASK_INBOX=/wrong \
       FM_SUPERVISION_ACTOR=branch FM_PI_HARNESS=pi-signed FM_SUPERVISION_PRIMARY_HARNESS=claude \
       FM_SESSIONSTART_SUPERVISOR_PID=1 COMPACT_ADVISER_DISABLE=1 CLAUDECODE=1 \
       GOTMPDIR=/worker/gotmp TRACEPARENT=worker-trace LAVISH_AXI_HOST=worker-browser \
       GIT_DIR=/wrong GIT_WORK_TREE=/wrong FM_TEST_KEEP=retained \
       GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_SYSTEM=/dev/null GIT_CONFIG_COUNT=5 \
       GIT_CONFIG_KEY_0=credential.helper GIT_CONFIG_VALUE_0='' \
-      GIT_CONFIG_KEY_1=core.hooksPath GIT_CONFIG_VALUE_1=operator/hooks \
-      GIT_CONFIG_KEY_2=core.hooksPath GIT_CONFIG_VALUE_2="$home/state/worker.git-hooks" \
+      GIT_CONFIG_KEY_1=core.hooksPath GIT_CONFIG_VALUE_1="$operator_hooks" \
+      GIT_CONFIG_KEY_2=core.hooksPath GIT_CONFIG_VALUE_2="$worker_hooks" \
       GIT_CONFIG_KEY_3=credential.helper GIT_CONFIG_VALUE_3='operator helper' \
-      GIT_CONFIG_KEY_4=core.hooksPath GIT_CONFIG_VALUE_4="$world/other state/mate.git-hooks" \
+      GIT_CONFIG_KEY_4=core.hooksPath GIT_CONFIG_VALUE_4="$mate_hooks" FM_TEST_OPERATOR_HOOKS="$operator_hooks" \
       bash -c 'export FM_TEST_LAUNCH_PID=$$; exec "$@"' _ "$relaunch" 'explicit home' opencode 2>&1) \
       || fail "explicit OpenCode did not exec cleanly with recorded PID $pid: $out"
     assert_equals "$expected" "$out" 'printed revision before exec with explicit source/home/harness'

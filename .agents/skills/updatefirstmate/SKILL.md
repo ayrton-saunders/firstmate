@@ -94,9 +94,10 @@ Do not restart skipped homes or reconstruct an unreachable remote locally.
 
 If the updater reports changed instructions, reread `AGENTS.md` before further decisions, but do not claim this reloads skills/extensions.
 Persist open work and a handover containing intended source/head/home and remaining per-home actions.
-Give the human one copyable command on one line: `bin/fm-relaunch-primary.sh <home> <harness>` from the intended source, or use that script's absolute path when starting elsewhere.
+For a verified standard home layout, give the human one copyable command on one line: `bin/fm-relaunch-primary.sh <home> <harness>` from the intended source, or use that script's absolute path when starting elsewhere.
 Substitute the exact shell-quoted home and the current primary's verified harness name.
-The human quits the old primary normally, proves it exited, and then runs the command.
+For an alternate or unverified layout, hand over the usual manual launch with the active layout intact instead of the shortcut.
+The human quits the old primary normally, proves it exited, and then launches the replacement.
 Do not self-restart the primary or launch a concurrent replacement.
 
 After that fresh launch, verify source/head/home, new process ownership, intended loaded resource paths and source/turnend/watch hashes.
