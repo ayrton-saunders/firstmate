@@ -11,7 +11,7 @@ refuse() { printf 'fm-relaunch-primary: %s\n' "$*" >&2; exit 1; }
 for var in FM_STATE_OVERRIDE FM_DATA_OVERRIDE FM_CONFIG_OVERRIDE FM_PROJECTS_OVERRIDE; do
   [ -z "${!var+x}" ] || refuse 'this shortcut supports only the standard home layout; relaunch the usual way'
 done
-usage='usage: fm-relaunch-primary.sh <home> <harness>'
+usage='usage: fm-relaunch-primary.sh <home> <harness> (run in a fresh terminal)'
 [ "$#" -eq 2 ] && [ -n "$1" ] || refuse "$usage"
 harness=$2
 case "$harness" in
@@ -32,38 +32,6 @@ root=$(cd -P -- "$SCRIPT_DIR/.." && pwd -P)
 home=$(cd -P -- "$1" && pwd -P) || refuse "cannot open home: $1"
 export FM_HOME="$home"
 
-# The caller's Git environment must not select a different repository or HEAD.
-git_vars=$(git rev-parse --local-env-vars) || refuse 'cannot determine Git environment overrides'
-while IFS= read -r var; do
-  case "$var" in GIT_CONFIG|GIT_CONFIG_COUNT|GIT_CONFIG_PARAMETERS) continue ;; esac
-  unset "$var"
-done <<< "$git_vars"
-unset GIT_NAMESPACE
-
-strip_worker_hooks() {
-  local count=${GIT_CONFIG_COUNT:-0} i kept=0 key value
-  case "$count" in *[!0-9]*) refuse 'invalid GIT_CONFIG_COUNT' ;; esac
-  count=${count#"${count%%[!0]*}"}
-  count=${count:-0}
-  [ "${#count}" -le 10 ] && [ "$count" -le 2147483647 ] || refuse 'invalid GIT_CONFIG_COUNT'
-  for ((i=0; i<count; i++)); do
-    key=GIT_CONFIG_KEY_$i value=GIT_CONFIG_VALUE_$i
-    [ "${!key+x}${!value+x}" = xx ] || refuse 'incomplete GIT_CONFIG_COUNT entries'
-    if [ "${!key}" = core.hooksPath ] &&
-      "$SCRIPT_DIR/fm-git-strip-ai-trailers.sh" --is-installed-hook-dir "${!value}"; then
-      continue
-    fi
-    if [ "$kept" -ne "$i" ]; then
-      export "GIT_CONFIG_KEY_$kept=${!key}" "GIT_CONFIG_VALUE_$kept=${!value}"
-    fi
-    kept=$((kept + 1))
-  done
-  if [ "$kept" -ne "$count" ]; then
-    for ((i=kept; i<count; i++)); do unset "GIT_CONFIG_KEY_$i" "GIT_CONFIG_VALUE_$i"; done
-    export GIT_CONFIG_COUNT=$kept
-  fi
-}
-strip_worker_hooks
 cd -- "$root"
 prefix=$(git rev-parse --show-prefix) || refuse "not in a Git checkout: $root"
 [ -z "$prefix" ] || refuse "not at a Git checkout root: $root"

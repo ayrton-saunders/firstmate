@@ -1002,30 +1002,17 @@ test_primary_relaunch() (
   world=$(cd -P "$world" && pwd -P)
   home=$(cd -P "$home" && pwd -P)
   printf 'pi\n' > "$home/config/primary-harness"
-  worker_hooks="$home/state/worker.git-hooks"
-  mate_hooks="$world/other state/mate.git-hooks"
-  operator_hooks="$world/operator/company.git-hooks"
-  mkdir -p "$world/other state" "$operator_hooks" || fail 'fixture hook directories'
-  printf '#!/bin/sh\nexit 0\n' > "$operator_hooks/pre-commit"
-  "$ROOT/bin/fm-git-strip-ai-trailers.sh" install "$worker_hooks" "$ROOT" || fail 'install worker hooks'
-  "$ROOT/bin/fm-git-strip-ai-trailers.sh" install --no-strip "$mate_hooks" "$ROOT" || fail 'install mate hooks'
   cat > "$fakebin/opencode" <<'SH'
 #!/usr/bin/env bash
 for var in FM_ROOT_OVERRIDE FM_ROOT FM_STATE_OVERRIDE FM_DATA_OVERRIDE FM_CONFIG_OVERRIDE \
   FM_PROJECTS_OVERRIDE FM_TASK_ID FM_TASK_INBOX FM_SUPERVISION_ACTOR FM_PI_HARNESS \
   FM_SUPERVISION_PRIMARY_HARNESS FM_SESSIONSTART_SUPERVISOR_PID COMPACT_ADVISER_DISABLE \
-  GOTMPDIR TRACEPARENT LAVISH_AXI_HOST CLAUDECODE GIT_DIR GIT_WORK_TREE; do
+  GOTMPDIR TRACEPARENT LAVISH_AXI_HOST CLAUDECODE; do
   if [ "${!var+x}" ]; then printf 'leaked %s during %s\n' "$var" "$*" >&2; exit 4; fi
 done
 [ "$FM_TEST_KEEP" = retained ] || exit 5
-helpers=$(git -C "$FM_HOME" config --get-all credential.helper) || exit 6
-hooks=$(git -C "$FM_HOME" config --get-all core.hooksPath) || exit 7
-if [ "$helpers" != $'\noperator helper' ] || [ "$hooks" != "$FM_TEST_OPERATOR_HOOKS" ]; then
-  printf 'wrong Git config during %s\n' "$*" >&2
-  exit 8
-fi
 if [ "$#" -eq 1 ] && [ "$1" = --version ]; then printf '2.0.0\n'; exit 0; fi
-[ "$#" -eq 1 ] && [ "$1" = --standalone ] && [ "$$" = "$FM_TEST_LAUNCH_PID" ] || exit 9
+[ "$#" -eq 1 ] && [ "$1" = --standalone ] && [ "$$" = "$FM_TEST_LAUNCH_PID" ] || exit 6
 printf 'fake opencode: %s | %s | %s\n' "$(pwd -P)" "$FM_HOME" "$FM_TEST_KEEP"
 SH
   printf '#!/usr/bin/env bash\nprintf "launched Kimi\\n"\n' > "$fakebin/kimi"
@@ -1079,13 +1066,7 @@ SH
       FM_SUPERVISION_ACTOR=branch FM_PI_HARNESS=pi-signed FM_SUPERVISION_PRIMARY_HARNESS=claude \
       FM_SESSIONSTART_SUPERVISOR_PID=1 COMPACT_ADVISER_DISABLE=1 CLAUDECODE=1 \
       GOTMPDIR=/worker/gotmp TRACEPARENT=worker-trace LAVISH_AXI_HOST=worker-browser \
-      GIT_DIR=/wrong GIT_WORK_TREE=/wrong FM_TEST_KEEP=retained \
-      GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_SYSTEM=/dev/null GIT_CONFIG_COUNT=5 \
-      GIT_CONFIG_KEY_0=credential.helper GIT_CONFIG_VALUE_0='' \
-      GIT_CONFIG_KEY_1=core.hooksPath GIT_CONFIG_VALUE_1="$operator_hooks" \
-      GIT_CONFIG_KEY_2=core.hooksPath GIT_CONFIG_VALUE_2="$worker_hooks" \
-      GIT_CONFIG_KEY_3=credential.helper GIT_CONFIG_VALUE_3='operator helper' \
-      GIT_CONFIG_KEY_4=core.hooksPath GIT_CONFIG_VALUE_4="$mate_hooks" FM_TEST_OPERATOR_HOOKS="$operator_hooks" \
+      FM_TEST_KEEP=retained \
       bash -c 'export FM_TEST_LAUNCH_PID=$$; exec "$@"' _ "$relaunch" 'explicit home' opencode 2>&1) \
       || fail "explicit OpenCode did not exec cleanly with recorded PID $pid: $out"
     assert_equals "$expected" "$out" 'printed revision before exec with explicit source/home/harness'
