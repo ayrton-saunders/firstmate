@@ -1,0 +1,19 @@
+[2026-12-02T01:20:21Z] refresh exceeded its 4-second deadline
+[2026-12-02T01:20:31Z] refresh exceeded its 4-second deadline
+Retry started 5s after first failure was logged (configured interval: 5s).
+Status sent 0s after first failure was logged.
+[2026-12-02T01:20:26+0000] absorbed benign signal: /private/var/folders/fw/sxjfzyxn1w58yrhpvd5mctvh0000gn/T/l.A8bjgF/t/fm-home-summary-refresh.VgeIvM/cooldown-home/state/cooldown-task.status
+{
+  "schema": "fm-secondmate-home-summary.v1",
+  "generated": "2026-08-28T10:00:00Z",
+  "valid": true,
+  "counts": {
+    "active_children": 0,
+    "decisions_open": 0,
+    "holds": 0,
+    "queued": 0,
+    "landed": 0,
+    "retained_unlanded": 0,
+    "endpoints": 0
+  }
+}

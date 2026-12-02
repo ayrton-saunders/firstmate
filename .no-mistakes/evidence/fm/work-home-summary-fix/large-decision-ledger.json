@@ -1,0 +1,14 @@
+{
+  "schema": "fm-secondmate-home-summary.v1",
+  "generated": "2026-08-28T10:01:00Z",
+  "counts": {
+    "active_children": 0,
+    "decisions_open": 200,
+    "holds": 0,
+    "queued": 0,
+    "landed": 0,
+    "retained_unlanded": 0,
+    "endpoints": 1
+  },
+  "decision_preview_count": 20
+}

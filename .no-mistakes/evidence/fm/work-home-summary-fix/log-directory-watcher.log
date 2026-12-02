@@ -1,0 +1,16 @@
+A directory was present at state/.home-summary-refresh.log throughout.
+Ledger published within 1s with a configured 60s cooldown.
+{
+  "schema": "fm-secondmate-home-summary.v1",
+  "generated": "2026-12-02T01:21:02Z",
+  "valid": true,
+  "counts": {
+    "active_children": 0,
+    "decisions_open": 0,
+    "holds": 0,
+    "queued": 0,
+    "landed": 0,
+    "retained_unlanded": 0,
+    "endpoints": 0
+  }
+}
