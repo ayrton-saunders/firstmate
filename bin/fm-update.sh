@@ -308,7 +308,9 @@ classify_primary_activation() { # <before> <pin> <status>
         .claude/settings.json .claude/skills .agents/skills/firstmate-calm \
         .claude/mods/firstmate-calm/.claude-plugin .claude/mods/firstmate-calm/hooks .claude/mods/firstmate-calm/lib \
         .codex/hooks.json .cursor/hooks.json .grok/hooks .agents/hooks.json .opencode/plugins \
-        ':(glob)docs/supervision-protocols/*.md' \
+        bin/fm-session-start.sh bin/fm-supervision-instructions.sh bin/fm-supervision-engine-lib.sh \
+        bin/fm-harness.sh bin/fm-codex-stop-park.sh bin/fm-wake-lib.sh \
+        docs/supervision-protocols/{agy,claude,codex,codex-checkpoint,cursor,grok,omp,opencode,pi,supervision-host,unknown}.md \
         .pi/extensions .omp/extensions ':(exclude).pi/extensions/lib/fm-sessionstart-supervisor.mjs' || launch_status=$?
       if [ "$launch_status" -le 1 ]; then
         if [ "$diff_status" -eq 0 ]; then reread_firstmate=no; fi

@@ -659,6 +659,24 @@ test_pinned_primary_activation() {
   out=$(run_update "$w" --consume-origin "$target") || fail 'Pi protocol-only consumption refused'
   assert_pinned_verdict "$out" 'primary-restart: launch-resources-changed' 'Pi startup protocol requires handover'
 
+  printf 'Notes about the protocol templates\n' > "$w/seed/docs/supervision-protocols/README.md"
+  git -C "$w/seed" add -- docs/supervision-protocols/README.md \
+    && git -C "$w/seed" commit -qm protocol-readme-only \
+    && git -C "$w/seed" push -q origin main || fail 'could not publish protocol README-only advance'
+  target=$(git -C "$w/seed" rev-parse HEAD)
+  out=$(run_update "$w" --consume-origin "$target") || fail 'protocol README-only consumption refused'
+  assert_pinned_verdict "$out" 'primary-restart: no' 'protocol README is not a startup input'
+
+  printf '%s\n' '#!/usr/bin/env bash' 'echo "Updated startup supervision instructions"' \
+    > "$w/seed/bin/fm-supervision-instructions.sh"
+  chmod +x "$w/seed/bin/fm-supervision-instructions.sh"
+  git -C "$w/seed" add -- bin/fm-supervision-instructions.sh \
+    && git -C "$w/seed" commit -qm supervision-renderer-only \
+    && git -C "$w/seed" push -q origin main || fail 'could not publish renderer-only advance'
+  target=$(git -C "$w/seed" rev-parse HEAD)
+  out=$(run_update "$w" --consume-origin "$target") || fail 'renderer-only consumption refused'
+  assert_pinned_verdict "$out" 'primary-restart: launch-resources-changed' 'startup renderer requires handover'
+
   mkdir -p "$w/seed/.claude"
   printf '{"hooks":{}}\n' > "$w/seed/.claude/settings.example.json"
   bump_origin "$w" settings-example
