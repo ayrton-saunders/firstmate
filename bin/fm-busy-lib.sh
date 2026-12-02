@@ -430,8 +430,7 @@ fm_busy_claude_tool_progress_fresh() {  # <state-dir> <id>
   record=$(fm_busy_record_read "$1" "$2" --with-ts) || return 1
   case "$record" in 'busy claude-hook pre-tool-use '*) ;; *) return 1 ;; esac
   ts=${record##* }
-  case "$ts" in 0*) return 1 ;; esac
-  [ "${#ts}" -le 15 ] || return 1
+  fm_busy_stream_uint_valid "$ts" || return 1
   now=$(date +%s) || return 1
   [ "$ts" -le "$now" ] && [ "$((now - ts))" -lt 30 ]
 }

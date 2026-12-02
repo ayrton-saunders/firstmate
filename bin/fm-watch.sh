@@ -692,8 +692,9 @@ inbox_steer_check() {  # <window> <task>
   tail40=$WATCHER_CAPTURE
   if inbox_steer_busy "$w" "$backend" "$task" "$tail40"; then
     [ "$verb" != retry ] || return 0
-    if inbox_steer_mate_progress_fresh "$w" "$task" && fm_task_inbox_clear_busy "$STATE" "$task"; then
-      return 0
+    if inbox_steer_mate_progress_fresh "$w" "$task"; then
+      fm_task_inbox_clear_busy "$STATE" "$task" && return 0
+      reason="stale: $w (steering-inbox busy bookkeeping unwritable: ${rec%/*}/.busy-state cannot be reset after fresh tool progress; inspect the inbox directory)"
     elif ! count=$(fm_task_inbox_record_busy "$STATE" "$task" "$rec"); then
       [ -f "$rec" ] || return 0
       reason="stale: $w (steering-inbox busy bookkeeping unwritable: ${rec%/*}/.busy-state cannot be written while $rec stays unhandled; inspect the inbox directory)"
