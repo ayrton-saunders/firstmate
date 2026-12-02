@@ -37,6 +37,11 @@
 #       but inactive parent handlers stay disabled. If the caller continues,
 #       it returns 128+n.
 #       Its deadline and cleanup grace use a monotonic clock.
+#       In fm-test-run, interruption cleanup owns registered fallback groups.
+#       Cleanup may be deferred while a TTY worker or output replay blocks the
+#       runner. A fallback helper interrupted before registration can briefly
+#       outlive cleanup without an armed deadline; a Bash worker stopped before
+#       publishing its watchdog also delays the deadline until it resumes.
 #
 #   fm_exec_timed <seconds> <grace-seconds> <command> [args...]
 #       Replaces the calling shell with the bounded command, so it must be the

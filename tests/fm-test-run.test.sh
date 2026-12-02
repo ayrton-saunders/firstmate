@@ -2918,6 +2918,7 @@ def live_group_members(*groups):
 
 rm_probe = fakebin / 'rm'
 rm_probe.write_bytes(b'''#!/usr/bin/env bash
+if [ "${FAIL_ADMISSION_UNLINK:-}" = 1 ] && [[ "${!#}" == */admit ]]; then exit 1; fi
 if [ -n "${PROOF:-}" ] && [ -s "$PROOF.child" ] && [ "$#" -eq 3 ] && [ "$1" = -rf ] && [ "$2" = -- ]; then
     run_root=$(tail -1 "$PROOF")
     if [ "$3" = "$run_root" ]; then
@@ -2977,13 +2978,15 @@ import itertools, pty
 mechanisms = ('bash', 'perl') if (perl_bin / 'perl').exists() else ('bash',)
 if 'perl' not in mechanisms:
     print('skip: Perl timeout interruption requires perl')
-for mechanism, mode in itertools.product(mechanisms, ('background', 'foreground', 'stopped')):
+for mechanism, mode in itertools.product(mechanisms, ('background', 'foreground', 'stopped', 'unlink-failure')):
     foreground = mode == 'foreground'
     name = mechanism + '-' + mode + '-watchdog-term'
     saved_env = fixture_env.copy()
     fixture_env['FM_TIMEOUT_MECHANISM_OVERRIDE'] = 'bash' if mechanism == 'bash' else ''
     if mechanism == 'perl':
         fixture_env['PATH'] = str(fakebin) + os.pathsep + str(perl_bin)
+    if mode == 'unlink-failure':
+        fixture_env['FAIL_ADMISSION_UNLINK'] = '1'
     master, slave = pty.openpty() if foreground else (None, subprocess.DEVNULL)
     try:
         if mode == 'background':
@@ -3046,8 +3049,13 @@ for mechanism, mode in itertools.product(mechanisms, ('background', 'foreground'
         helper = group = stopped_worker = None
         if mechanism == 'perl':
             assert (tmp / (name + '.grace')).exists(), 'payload lost its TERM cleanup grace'
-        assert (tmp / (name + '.removing')).exists()
-        assert not (tmp / (name + '.removed-live')).exists(), 'scratch was removed with timeout helper alive'
+        if mode == 'unlink-failure':
+            assert run.is_dir() and not (tmp / (name + '.removing')).exists(), 'scratch was not retained'
+            subprocess.run([bash, '-c', '. bin/fm-test-scratch-lib.sh; fm_test_remove_tree "$1"',
+                            '_', shell_path(run)], cwd=repo, check=True)
+        else:
+            assert (tmp / (name + '.removing')).exists()
+            assert not (tmp / (name + '.removed-live')).exists(), 'scratch was removed with timeout helper alive'
         assert not run.exists(), run
     finally:
         if child.poll() is None:

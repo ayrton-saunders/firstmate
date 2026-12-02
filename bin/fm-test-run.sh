@@ -2210,9 +2210,9 @@ interrupt_run() {
 }
 
 stop_owned_workers() {
-  local slot work pid record child_owner
+  local slot work pid record child_owner revocation_failed=0
   local -a owner_records=()
-  for slot in "$@"; do rm -f -- "$RUN_TMP/w$slot/admit" || return 1; done
+  for slot in "$@"; do rm -f -- "$RUN_TMP/w$slot/admit" || revocation_failed=1; done
   for slot in "$@"; do
     work="$RUN_TMP/w$slot"
     pid=${WORKER_PIDS[$slot]:-}
@@ -2231,6 +2231,7 @@ stop_owned_workers() {
     pid=${WORKER_PIDS[$slot]:-}
     if [ -n "$pid" ]; then wait "$pid" 2>/dev/null || true; fi
   done
+  [ "$revocation_failed" -eq 0 ]
 }
 
 # shellcheck disable=SC2329
