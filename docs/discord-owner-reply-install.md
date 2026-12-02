@@ -182,6 +182,7 @@ If that contract cannot be confirmed, leave the watch off; do not substitute a g
 
 On the owning Firstmate home only, install the reviewed binding atomically in its resolved config directory after reading `python3 -I /absolute/installed/firstmate-source/bin/fm-discord-health.py --help` for the exact schema and command contract.
 Do not copy the binding to other homes or reuse the dispatch or acknowledgement switches.
+Health reads happen only while that home's Firstmate watcher is running; an idle fleet whose watcher is parked or stopped is not monitored.
 The running watch samples both sides independently, best-effort once a minute; it alerts after two consecutive failures and reports recovery after two consecutive good answers for the same side.
 If the durable queue cannot accept a notice, sampling continues and a newer transition replaces any unpublished notice for that side.
 Delivery to the durable check lane is at least once, not exactly once: use the stable episode and transition key to recognize replays.

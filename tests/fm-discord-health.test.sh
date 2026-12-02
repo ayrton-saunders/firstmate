@@ -44,8 +44,9 @@ elif mode == 'route':
     sys.exit(255)
 elif mode == 'multiple':
     print('{}')
-elif mode == 'large':
-    print('x' * 20000)
+elif mode in ('large', 'large-255'):
+    answer['diagnostic'] = 'FAKE_SECRET' * 2000
+    rc = 0 if mode == 'large' else 255
 elif mode == 'hang':
     child = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(60)'])
     (base / (ROLE + '.pids')).write_text(f'{os.getpid()} {child.pid}\n')
@@ -215,6 +216,20 @@ PY
   check_has "$result" 'parent health check refused'
   check_has "$result" 'could not read transport health (route or executable unavailable)'
   [[ "$result" != *'transport health check refused'* && "$result" != *FAKE_SECRET* ]] || fail 'transport route failure surfaced an unconfirmed refusal or raw output'
+
+  rm -f "$binding"
+  sample "$home" 2660 >/dev/null
+  cp "$case_dir/enabled" "$binding"
+  mode parent large-255; mode transport large-255
+  check_no_edge "$(sample "$home" 2660)"
+  result=$(sample "$home" 2720)
+  check_has "$result" 'could not read parent health (invalid health answer)'
+  check_has "$result" 'could not read transport health (route or executable unavailable)'
+  [[ "$result" != *FAKE_SECRET* ]] || fail 'oversized output leaked'
+  mode transport large
+  receipt "$(edge "$result" transport)"
+  [ -z "$(edge "$(sample "$home" 2780)" transport)" ] || fail 'unexpected transport transition after oversized answer'
+  [ -z "$(edge "$(sample "$home" 2840)" transport)" ] || fail 'oversized healthy envelopes counted toward recovery'
   pass 'strict private health envelopes, bounded reads and independent episodes'
 }
 

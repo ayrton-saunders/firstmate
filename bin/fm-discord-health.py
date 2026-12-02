@@ -130,12 +130,14 @@ def read_answer(argv, role):
                     return CANCELLED
                 if not ready:
                     continue
-                chunk = os.read(proc.stdout.fileno(), min(4096, LIMIT + 1 - len(raw)))
+                remaining = LIMIT + 1 - len(raw)
+                chunk = os.read(proc.stdout.fileno(), min(4096, remaining) if remaining else 4096)
                 if not chunk:
                     break
-                raw.extend(chunk)
-                if len(raw) > LIMIT:
-                    return "invalid"
+                if remaining:
+                    raw.extend(chunk)
+                    if len(raw) > LIMIT and role != "transport":
+                        return "invalid"
             while not STOP:
                 left = deadline - time.monotonic()
                 if left <= 0:
@@ -158,6 +160,8 @@ def read_answer(argv, role):
             proc.wait()
     if role == "transport" and rc == 255:
         return "unavailable"
+    if len(raw) > LIMIT:
+        return "invalid"
     if not raw:
         return "unavailable" if rc else "invalid"
     try:
