@@ -3653,11 +3653,13 @@ discord_health_tick() {
     esac
   done <<< "$WATCHER_CAPTURE"
   [ "$pending" -eq 1 ] || return 0
-  fm_lock_acquire_wait "$FM_WAKE_QUEUE_LOCK"
+  local lock_bound=2
+  fm_lock_acquire_wait_max "$FM_WAKE_QUEUE_LOCK" "$lock_bound" || return 0
   queued=$(fm_wake_queued_keys_locked check)
   while IFS=$'\t' read -r key reason; do
     [[ "$key" == discord-health:* ]] || continue
-    if [[ $'\n'$queued$'\n' == *$'\n'"$key"$'\n'* ]] || fm_wake_append_locked check "$key" "$reason"; then
+    if [[ $'\n'$queued$'\n' == *$'\n'"$key"$'\n'* ]] ||
+      FM_JARVIS_WAKE_MARKER_BOUND=$lock_bound fm_wake_append_locked check "$key" "$reason"; then
       published+=("$key")
       summary="${summary:+$summary; }${reason#check: }"
     fi

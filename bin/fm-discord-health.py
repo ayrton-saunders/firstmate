@@ -27,6 +27,7 @@ REASONS = {
     "invalid": "invalid health answer",
 }
 STOP = False
+CANCELLED = object()
 
 HELP = """\
 Owner binding in the resolved config/discord-health.json (one regular file
@@ -109,7 +110,7 @@ def read_answer(argv, role):
     deadline = time.monotonic() + TIMEOUT
     raw = bytearray()
     if STOP:
-        return "unavailable"
+        return CANCELLED
     try:
         proc = subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                                 stderr=subprocess.DEVNULL, start_new_session=True,
@@ -123,7 +124,10 @@ def read_answer(argv, role):
                 left = deadline - time.monotonic()
                 if left <= 0:
                     return "timeout"
-                if not selector.select(min(left, 0.05)):
+                ready = selector.select(min(left, 0.05))
+                if STOP:
+                    return CANCELLED
+                if not ready:
                     continue
                 chunk = os.read(proc.stdout.fileno(), min(4096, LIMIT + 1 - len(raw)))
                 if not chunk:
@@ -141,7 +145,7 @@ def read_answer(argv, role):
                 except subprocess.TimeoutExpired:
                     continue
             else:
-                return "unavailable"
+                return CANCELLED
         except OSError:
             return "unavailable"
         finally:
@@ -214,7 +218,10 @@ def tick(home, config, path, now):
         if cfg is None:
             state["sides"]["config"] = {"pending": [uuid.uuid4().hex, "invalid", None]}
             store(path, state)
-    if cfg is not None and not STOP and (now >= state["due"] or state["due"] - now > INTERVAL):
+    if cfg is not None and not STOP and state["due"] - now > INTERVAL:
+        state["due"] = now + INTERVAL
+        store(path, state)
+    elif cfg is not None and not STOP and now >= state["due"]:
         state["due"] = now + INTERVAL
         store(path, state)
         for role, argv in (
@@ -222,10 +229,12 @@ def tick(home, config, path, now):
             ("transport", [cfg["transport_adapter"]]),
         ):
             failure = read_answer(argv, role)
-            if STOP:
+            if failure is CANCELLED:
                 return
             observe(state["sides"].setdefault(role, {}), failure)
             store(path, state)
+            if STOP:
+                return
     if STOP:
         return
     if cfg is not None:

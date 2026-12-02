@@ -68,7 +68,7 @@ check_has() { [[ "$1" == *"$2"* ]] || fail "missing expected text: $2"; }
 check_no_edge() { [[ "$1" != *discord-health:* ]] || fail 'unexpected incident edge'; }
 
 helper_cases() {
-  local result previous current role sibling outage recovery
+  local result previous current role sibling outage recovery reads
   [ -z "$(sample "$home" 1000)" ] || fail 'absent binding not silent'
   printf '{"enabled":false}\n' > "$binding"
   [ -z "$(sample "$home" 1000)" ] || fail 'disabled binding not silent'
@@ -163,6 +163,49 @@ helper_cases() {
   [ "$(edge "$(sample "$home" 2220)" parent)" = "$current" ] || fail 'stale recovery receipt cleared the new outage'
   receipt "$current"
   check_no_edge "$(sample "$home" 2220)"
+
+  rm -f "$binding"
+  sample "$home" 1000 >/dev/null
+  cp "$case_dir/enabled" "$binding"
+  result=$(sample "$home" 1000)
+  check_has "$result" $'due\t1060'
+  check_no_edge "$result"
+  reads=$(line_count "$case_dir/reads")
+  result=$(sample "$home" 999)
+  check_has "$result" $'due\t1059'
+  check_no_edge "$result"
+  [ "$(sample "$home" 1000)" = "$result" ] || fail 'clamped deadline did not survive rearm'
+  [ "$(line_count "$case_dir/reads")" = "$reads" ] || fail 'backward clock step replayed a probe'
+  check_has "$(sample "$home" 1059)" 'parent health check refused'
+
+  for role in parent transport; do
+    rm -f "$binding"
+    sample "$home" 2300 >/dev/null
+    cp "$case_dir/enabled" "$binding"
+    mode parent ok; mode transport ok
+    mode "$role" refuse
+    check_no_edge "$(sample "$home" 2300)"
+    mode "$role" ok
+    "$python" -I - "$role" "$helper" tick "$home" "$config" "$state" 2360 <<'PY' || fail 'stop at verdict boundary failed'
+import json, os, runpy, signal, sys
+
+role = sys.argv.pop(1)
+loads = json.loads
+
+def stop_after_verdict(*args, **kwargs):
+    answer = loads(*args, **kwargs)
+    if isinstance(answer, dict) and answer.get('role') == role:
+        os.kill(os.getpid(), signal.SIGTERM)
+    return answer
+
+json.loads = stop_after_verdict
+sys.argv.pop(0)
+runpy.run_path(sys.argv[0], run_name='__main__')
+PY
+    mode "$role" refuse
+    check_no_edge "$(sample "$home" 2420)"
+    check_has "$(sample "$home" 2480)" "$role health check refused"
+  done
   pass 'strict private health envelopes, bounded reads and independent episodes'
 }
 
@@ -180,7 +223,7 @@ descendants_gone() {
 }
 
 watch_cases() {
-  local pid epoch result reads
+  local pid epoch result reads lock
   epoch=$(date +%s)
   {
     printf '#!/bin/sh\nreal_python="%s"\n' "$python"
@@ -245,12 +288,31 @@ SH
   drain_and_ack 'fixture early wake'
   rm -f "$state/fixture.status"
 
+  set_clock 120
+  for lock in "$state/.wake-queue.lock" "$state/.watcher-down.lock"; do
+    mkdir "$lock" || fail 'could not create fixture lock'
+    printf '%s\n' "$$" > "$lock/pid"
+    (
+      export FM_HOME="$home" FM_STATE_OVERRIDE="$state" FM_CONFIG_OVERRIDE="$config" PATH="$fakebin:$PATH"
+      # shellcheck source=/dev/null
+      . "$WATCH"
+      discord_health_tick
+    ) > "$case_dir/wake" &
+    pid=$!
+    wait_for_exit "$pid" 150 || fail "Discord publication did not return with ${lock##*/} held"
+    [ ! -s "$case_dir/wake" ] || fail 'lock failure surfaced a check'
+    rm -f "$lock/pid"
+    rmdir "$lock"
+  done
+  [ "$(line_count "$case_dir/reads")" = 6 ] || fail 'outage tick did not sample both probes once'
+  result=$(sample "$home" "$((epoch + 120))")
+  check_has "$result" 'parent health check refused'
+  check_has "$result" 'could not read transport health'
+
   # Make append fail without intercepting the queue API, then restore it.
   rm -f "$state/.wake-queue.seq"
   mkdir "$state/.wake-queue.seq"
-  set_clock 120
   start_watch; pid=$!
-  wait_lines "$case_dir/reads" 6 || fail 'outage tick did not sample'
   wait_poll_cycle "$state" "$pid" || fail 'append failure exited the watcher'
   [ ! -s "$case_dir/wake" ] || fail 'failed append surfaced a check'
   reap "$pid"
@@ -323,7 +385,7 @@ wait_lines() {
 }
 set_clock() { printf '%s\n' "$((epoch + $1))" > "$case_dir/clock.new" && mv "$case_dir/clock.new" "$case_dir/clock"; }
 start_watch() {
-  watch_bg "$state" "$fakebin" "$case_dir/wake" env FM_HOME="$home" FM_CONFIG_OVERRIDE="$config" FM_BACKEND=tmux FM_WATCH_HANDLING_SUCCESSOR="${1:-1}"
+  watch_bg "$state" "$fakebin" "$case_dir/wake" env FM_HOME="$home" FM_CONFIG_OVERRIDE="$config" FM_BACKEND=tmux FM_WATCH_HANDLING_SUCCESSOR=1
 }
 drain_and_ack() {
   local rows
