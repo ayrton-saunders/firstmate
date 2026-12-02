@@ -55,8 +55,6 @@ secondmate_registry_line_for_id "$REG" "$ID" && [ "$SECONDMATE_REGISTRY_REMOTE" 
 ROUTE_LINE=$SECONDMATE_REGISTRY_LINE
 SESSION=$SECONDMATE_REGISTRY_SESSION
 BINDING=$(secondmate_registry_parent_binding "$META") || die "parent binding is invalid" 4
-secondmate_registry_parent_matches "$META" "$ID" "$SECONDMATE_REGISTRY_HOST" "$SECONDMATE_REGISTRY_ROOT" "$SECONDMATE_REGISTRY_HOME" "$SESSION" \
-  || die "$SECONDMATE_REGISTRY_ERROR" 4
 INHERIT_LOCK=$(fm_remote_inherit_transaction_lock_path "$STATE" "$ID") && fm_lock_acquire_wait "$INHERIT_LOCK" \
   || die "cannot lock inherited config for $ID; relaunch not attempted" 4
 trap 'fm_lock_release "$INHERIT_LOCK" || true' EXIT

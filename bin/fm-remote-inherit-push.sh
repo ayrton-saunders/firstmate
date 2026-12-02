@@ -215,7 +215,10 @@ while [ "$i" -le "$launched" ]; do
       status=255
     elif item_failed "$i"; then
       item_rc=$(cat "$TMP/item.$i.rc")
-      if [ "$status" -eq 0 ] || [ "$item_rc" -eq 255 ]; then status=$item_rc; fi
+      case "$item_rc" in
+        1|2|126|127) if [ "$status" -eq 0 ]; then status=$item_rc; fi ;;
+        *) status=255 ;;
+      esac
     fi
   fi
   i=$((i + 1))

@@ -88,6 +88,12 @@ if [ "$action" = inherit ]; then
     echo 'injected inheritance failure' >&2
     exit 1
   fi
+  case "$FM_FAKE_RELAUNCH_MODE:$harness" in
+    lost-70:put|lost-124:put)
+      "$FM_FAKE_CONTROL" "${args[@]:1}" >/dev/null || exit $?
+      exit "${FM_FAKE_RELAUNCH_MODE#lost-}"
+      ;;
+  esac
   exec "$FM_FAKE_CONTROL" "${args[@]:1}"
 fi
 [ "$id" = ios ] || exit 94
@@ -182,6 +188,44 @@ assert_contains "$OUT" 'config-reread: sent' "an unchanged fleet push should ret
 OUT=$(run_command fm-config-push.sh --remote ios); RC=$?
 expect_code 2 "$RC" "fleet push must not expose a targeted mode"
 pass "fleet push keeps and retries the reread obligation"
+
+for lost_status in 70 124; do
+  printf 'approve-for-me\n' > "$HOME_DIR/config/codex-approval-mode"
+  printf 'bypass\n' > "$REMOTE_HOME/config/codex-approval-mode"
+  rm -f "$REMOTE_HOME/approval-at-relaunch" "$REMOTE_HOME/reread-attempted"
+  OUT=$(FM_FAKE_RELAUNCH_MODE="lost-$lost_status" run_relaunch ios codex - -); RC=$?
+  expect_code 4 "$RC" "a lost transfer result must gate relaunch: $OUT"
+  assert_absent "$REMOTE_HOME/approval-at-relaunch" 'a lost result allowed host relaunch'
+  grep -Fxq 'approve-for-me' "$REMOTE_HOME/config/codex-approval-mode" || fail 'fixture did not commit the transfer before losing the result'
+  OUT=$(run_command fm-config-push.sh); RC=$?
+  expect_code 0 "$RC" "fleet push must retry a reread after a lost transfer result: $OUT"
+  assert_present "$REMOTE_HOME/reread-attempted" 'an unconfirmed transfer lost its reread obligation'
+done
+pass 'lost transfer results leave a reread owed to the old agent'
+
+cp "$HOME_DIR/data/secondmates.md" "$TMP/custom-registry"
+sed 's/session: Fleet[.]A; //' "$TMP/custom-registry" > "$HOME_DIR/data/secondmates.md"
+sed 's/Fleet[.]A/fm-remote/g' "$HOME_DIR/state/ios.meta" > "$TMP/legacy-parent"
+cp "$HOME_DIR/state/ios.meta" "$TMP/custom-parent"
+cp "$TMP/legacy-parent" "$HOME_DIR/state/ios.meta"
+printf 'different-mate\n' > "$REMOTE_HOME/.fm-secondmate-home"
+sed -e 's/endpoint_task_id=ios/endpoint_task_id=different-mate/' -e 's/Fleet[.]A/fm-remote/g' \
+  "$REMOTE_HOME/state/parent-route/ios.meta" > "$REMOTE_HOME/state/parent-route/different-mate.meta"
+printf 'bypass\n' > "$REMOTE_HOME/config/codex-approval-mode"
+for command in fm-remote-secondmate-relaunch.sh fm-config-push.sh; do
+  if [ "$command" = fm-config-push.sh ]; then
+    OUT=$(run_command "$command"); RC=$?
+  else
+    OUT=$(run_command "$command" ios codex - -); RC=$?
+  fi
+  [ "$RC" -ne 0 ] || fail "$command accepted a reassigned legacy home"
+  assert_contains "$OUT" 'remote home belongs to different-mate, not ios' 'legacy inheritance must bind the requested mate'
+  grep -Fxq bypass "$REMOTE_HOME/config/codex-approval-mode" || fail "$command changed another mate's config"
+done
+printf 'ios\n' > "$REMOTE_HOME/.fm-secondmate-home"
+cp "$TMP/custom-registry" "$HOME_DIR/data/secondmates.md"
+cp "$TMP/custom-parent" "$HOME_DIR/state/ios.meta"
+pass 'legacy inheritance refuses a reassigned home before writing'
 
 rm -f "$HOME_DIR/config/codex-approval-mode" "$REMOTE_HOME/approval-at-relaunch"
 OUT=$(run_relaunch ios codex - -); RC=$?

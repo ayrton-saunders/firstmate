@@ -222,8 +222,8 @@ case "$COMMAND" in
     chmod 600 "$TMP" || die "cannot secure inherited material"
     mv -f -- "$TMP" "$DEST" || die "cannot publish inherited material"
     TMP=
-    [ "$REL" != data/captain-shared.md ] || chmod 444 "$DEST"
     printf 'pushed: %s\n' "$REL"
+    [ "$REL" != data/captain-shared.md ] || chmod 444 "$DEST"
     ;;
   absent)
     [ "$EXPECTED_BYTES" -eq 0 ] || die "absent inheritance has a nonzero payload commitment"

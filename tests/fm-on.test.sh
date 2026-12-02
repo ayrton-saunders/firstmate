@@ -678,7 +678,7 @@ remote_target=fm-remote:pane-a
 EOF
 out=$(fm_on ios fm-remote-secondmate-control.sh state ios)
 [ "$out" = legacy-only ] || fail "legacy transport changed"
-for command in fm-remote-doctor.sh fm-remote-file.sh fm-remote-inherit.sh; do
+for command in fm-remote-doctor.sh fm-remote-file.sh; do
   cat > "$REMOTE_ROOT/bin/$command" <<'SH'
 #!/usr/bin/env bash
 printf '%s\0' "$@" > "$FM_HOME/legacy-argv"
@@ -687,7 +687,7 @@ SH
 done
 git -C "$REMOTE_ROOT" add bin
 git -C "$REMOTE_ROOT" commit -qm 'Install legacy wire probes'
-for command in fm-remote-doctor.sh fm-remote-file.sh fm-remote-inherit.sh; do
+for command in fm-remote-doctor.sh fm-remote-file.sh; do
   printf '%s\0' legacy-probe '' 'two words' > "$TMP_ROOT/legacy-expected"
   fm_on ios "$command" legacy-probe '' 'two words' || fail "legacy $command refused"
   cmp -s "$TMP_ROOT/legacy-expected" "$REMOTE_HOME/legacy-argv" || fail "legacy $command arguments changed with published parent"
@@ -822,10 +822,12 @@ for binding in ios:android android:ios; do
   printf '%s\n' "$observed_id" > "$REMOTE_HOME/.fm-secondmate-home"
   sed "s/^endpoint_task_id=ios$/endpoint_task_id=$observed_id/" "$TMP_ROOT/owned-endpoint" > "$REMOTE_HOME/state/parent-route/$observed_id.meta"
   cp "$REMOTE_HOME/state/parent-route/$observed_id.meta" "$TMP_ROOT/foreign-endpoint"
-  for command in fm-remote-doctor.sh fm-remote-delta-read.sh fm-backlog-receive.sh fm-public-followup-collect.sh fm-x-followup.sh fm-extension.sh fm-startup-memory-budget.sh fm-remote-file.sh fm-remote-inherit.sh; do
+  for command in fm-remote-doctor.sh fm-remote-delta-read.sh fm-backlog-receive.sh fm-public-followup-collect.sh fm-x-followup.sh fm-extension.sh fm-startup-memory-budget.sh fm-remote-file.sh; do
     if refusal=$(fm_on "$requested_id" "$command" --fix 2>&1); then fail "$command accepted a different route's home"; fi
     assert_contains "$refusal" "remote home belongs to $observed_id, not $requested_id" "$command did not compare the requested route id"
   done
+  if refusal=$(fm_on "$requested_id" fm-remote-inherit.sh generation 2>&1); then fail 'inheritance query accepted a different route home'; fi
+  assert_contains "$refusal" "remote home belongs to $observed_id, not $requested_id" 'inheritance query must validate the requested route ID'
   cmp -s "$TMP_ROOT/foreign-endpoint" "$REMOTE_HOME/state/parent-route/$observed_id.meta" || fail "route refusal changed the foreign endpoint"
   [ "$(cat "$REMOTE_HOME/.fm-secondmate-home")" = "$observed_id" ] || fail "route refusal changed the foreign marker"
   assert_absent "$TMP_ROOT/herdr.log" "route refusal reached Herdr repair"

@@ -487,7 +487,8 @@ while :; do
     *) break ;;
   esac
 done
-if [ "${rargs[0]:-}" = fm-remote-inherit.sh ]; then
+if [ "${rargs[1]:-}" = inherit ]; then
+  rargs=("${rargs[0]}" "${rargs[@]:3}")
   case "${rargs[1]:-}" in
     generation) printf '0\n' ;;
     absent)
