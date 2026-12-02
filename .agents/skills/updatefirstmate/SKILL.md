@@ -75,6 +75,8 @@ Never silently substitute a newer origin revision; reconcile it first.
 No-argument origin-only callers retain their older best-effort skip behavior and are not a substitute for this pinned path.
 After confirmed consumption, reread the current `AGENTS.md` and its `CLAUDE.md` import pointer before further decisions unless the updater explicitly reports `reread-firstmate: no` with a recognized primary verdict.
 A missing result or unknown changes require the reread, which does not reload skills or extensions.
+If consumption was interrupted after the checkout advanced, a same-pin retry requests a reread, but a newer-pin retry classifies only the range from the current checkout to the new pin.
+After an interrupted advance, reread the current `AGENTS.md` and `CLAUDE.md` regardless of the retry verdict, and verify primary activation separately in step 6.
 
 Read actual per-home results and only the emitted action sets.
 Linked and standalone local homes retain their own origin semantics; remote routes update their configured code root from its own origin, then sync the persistent home.
@@ -97,6 +99,7 @@ Do not restart skipped homes or reconstruct an unreachable remote locally.
 For both origin paths, use only `$FM_HOME/state/update-handover` to look up, persist and complete the primary handover.
 The updater does not check changes to always-loaded skill descriptions as a separate launch input. If the update adds, changes, or removes a description in the trigger index, treat that as a launch-resource change even when the updater reports `primary-restart: no`.
 After confirmed consumption and any required reread, report the update live without a restart only when the updater reports `primary-restart: no`, no handover is outstanding, and no trigger-index change is known.
+If recovering from an interrupted advance, also require independent proof that the running primary has the intended launch resources loaded; the retry verdict and checkout revision alone do not prove it.
 A pending handover stays open across later advances or same-SHA retries until fresh activation is verified.
 If launch resources changed or activation remains unproved (including a missing or unrecognized result after confirmed consumption), ask for a fresh process unless the recorded handover has already been carried out and verified for the intended revision.
 
