@@ -55,7 +55,10 @@
 #     AGENTS.md or CLAUDE.md changed or the changes are unknown; no-argument
 #     mode retains its broader instruction-surface check)
 #   - primary-restart: no|launch-resources-changed|activation-unproved|pending
-#     (successful pinned consumption only; no means no fresh process needed)
+#     (successful pinned consumption only; no means no restart indicated by
+#     the classified paths and handover record. The classifier does not check
+#     changes to always-loaded skill descriptions as a separate launch input;
+#     restart the primary when those change to refresh its trigger index.)
 #   - restart-secondmates: fm-<id>...|none (every live secondmate this pass left
 #     on its own update target - advanced OR already there - whose recorded
 #     runtime can prove a restart)

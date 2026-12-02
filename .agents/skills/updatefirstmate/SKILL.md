@@ -95,7 +95,8 @@ Do not restart skipped homes or reconstruct an unreachable remote locally.
 ## 6. Finish activation truthfully
 
 For both origin paths, use only `$FM_HOME/state/update-handover` to look up, persist and complete the primary handover.
-After confirmed consumption and any required reread, `primary-restart: no` with no outstanding handover means the update is live with no primary restart.
+The updater does not check changes to always-loaded skill descriptions as a separate launch input. If the update adds, changes, or removes a description in the trigger index, treat that as a launch-resource change even when the updater reports `primary-restart: no`.
+After confirmed consumption and any required reread, report the update live without a restart only when the updater reports `primary-restart: no`, no handover is outstanding, and no trigger-index change is known.
 A pending handover stays open across later advances or same-SHA retries until fresh activation is verified.
 If launch resources changed or activation remains unproved (including a missing or unrecognized result after confirmed consumption), ask for a fresh process unless the recorded handover has already been carried out and verified for the intended revision.
 
