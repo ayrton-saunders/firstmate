@@ -641,7 +641,7 @@ assert_pinned_verdict() {
 }
 
 test_pinned_primary_activation() {
-  local w target out handover
+  local w target out handover path reread
   w=$(new_world primary-activation)
   handover="$w/home/state/update-handover"
   bump_origin "$w" readme
@@ -700,11 +700,19 @@ test_pinned_primary_activation() {
   # Model the skill marking that same record complete after verified activation.
   printf 'primary-restart: complete\nsource: %s\nhead: %s\nhome: %s\nreason: launch resources changed\nremaining per-home actions: none\n' \
     "$w/main" "$target" "$w/home" > "$handover"
-  bump_origin "$w" instr
-  target=$(git -C "$w/seed" rev-parse HEAD)
-  out=$(run_update "$w" --consume-origin "$target") || fail 'instruction-only activation refused'
-  assert_pinned_verdict "$out" 'primary-restart: no' 'completed handover and live/instruction changes need no restart'
-  assert_pinned_verdict "$out" 'reread-firstmate: yes' 'changed AGENTS.md needs a reread'
+  for path in AGENTS.md CLAUDE.md bin/tool.sh; do
+    case "$path" in
+      AGENTS.md) printf 'v2\n' > "$w/seed/$path"; reread=yes ;;
+      CLAUDE.md) printf '@AGENTS.md\n' > "$w/seed/$path"; reread=yes ;;
+      bin/tool.sh) printf 'echo b\n' > "$w/seed/$path"; reread=no ;;
+    esac
+    git -C "$w/seed" add -- "$path" && git -C "$w/seed" commit -qm "update $path only" -- "$path" \
+      && git -C "$w/seed" push -q origin main || fail "could not publish $path-only advance"
+    target=$(git -C "$w/seed" rev-parse HEAD)
+    out=$(run_update "$w" --consume-origin "$target") || fail "$path-only consumption refused"
+    assert_pinned_verdict "$out" 'primary-restart: no' "completed handover and $path-only advance need no restart"
+    assert_pinned_verdict "$out" "reread-firstmate: $reread" "$path-only advance reread verdict"
+  done
   pass 'pinned activation distinguishes docs, instructions, changed launch resources and pending handover'
 }
 
