@@ -44,14 +44,15 @@ elif mode == 'route':
     sys.exit(255)
 elif mode == 'multiple':
     print('{}')
-elif mode in ('large', 'large-255'):
-    answer['diagnostic'] = 'FAKE_SECRET' * 2000
-    rc = 0 if mode == 'large' else 255
+elif mode == 'large-255':
+    rc = 255
 elif mode == 'hang':
     child = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(60)'])
     (base / (ROLE + '.pids')).write_text(f'{os.getpid()} {child.pid}\n')
     time.sleep(60)
 print(json.dumps(answer))
+if mode in ('large', 'large-255'):
+    print(' ' * 20000)
 sys.exit(rc)
 PY
   } > "$fakebin/$role"
@@ -226,10 +227,18 @@ PY
   check_has "$result" 'could not read parent health (invalid health answer)'
   check_has "$result" 'could not read transport health (route or executable unavailable)'
   [[ "$result" != *FAKE_SECRET* ]] || fail 'oversized output leaked'
-  mode transport large
-  receipt "$(edge "$result" transport)"
-  [ -z "$(edge "$(sample "$home" 2780)" transport)" ] || fail 'unexpected transport transition after oversized answer'
-  [ -z "$(edge "$(sample "$home" 2840)" transport)" ] || fail 'oversized healthy envelopes counted toward recovery'
+  rm -f "$binding"
+  sample "$home" 2780 >/dev/null || fail 'could not reset oversized probe baseline'
+  cp "$case_dir/enabled" "$binding"
+  mode parent ok; mode transport large
+  result=$(sample "$home" 2780) || fail 'first oversized healthy sample failed'
+  check_has "$result" $'due\t2840'
+  check_no_edge "$result"
+  result=$(sample "$home" 2840) || fail 'second oversized healthy sample failed'
+  check_has "$result" 'could not read transport health (invalid health answer)'
+  [ "$(grep -c '^discord-health:' <<< "$result")" -eq 1 ] || fail 'expected only the transport outage'
+  [[ "$(edge "$result" transport)" == *:outage ]] || fail 'oversized healthy answer did not open an outage'
+  [[ "$result" != *FAKE_SECRET* ]] || fail 'oversized healthy output leaked'
   pass 'strict private health envelopes, bounded reads and independent episodes'
 }
 
@@ -383,18 +392,20 @@ SH
   reap "$pid"
   descendants_gone transport
   reads=$(line_count "$case_dir/reads")
-  result=$(sample "$home" "$((epoch + 420))")
+  result=$(sample "$home" "$((epoch + 420))") || fail 'could not inspect the interrupted minute'
   check_has "$result" $'due\t'"$((epoch + 480))"
   check_no_edge "$result"
   [ "$(line_count "$case_dir/reads")" = "$reads" ] || fail 'rearm replayed a partially sampled minute'
 
-  mode parent refuse; mode transport ok
+  mode parent refuse; mode transport route
   set_clock 480
   start_watch; pid=$!
-  wait_lines "$case_dir/reads" "$((reads + 2))" || fail 'next sample did not run both probes'
-  wait_poll_cycle "$state" "$pid" || fail 'completed healthy parent read was lost on stop'
-  [ ! -s "$case_dir/wake" ] || fail 'interrupted minute produced a false outage'
-  reap "$pid"
+  wait_for_exit "$pid" 200 || fail 'interrupted transport read broke the failure streak'
+  [ "$(line_count "$case_dir/reads")" -eq "$((reads + 2))" ] || fail 'next sample did not run both probes'
+  result=$(< "$case_dir/wake")
+  check_has "$result" 'could not read transport health (route or executable unavailable)'
+  [[ "$result" != *'parent health'* ]] || fail 'completed healthy parent read was lost on stop'
+  drain_and_ack 'could not read transport health' 'discord-health:transport:' 1
   pass 'default-off watch, early tick, rearm, durable queue retry and cancellation'
 }
 
