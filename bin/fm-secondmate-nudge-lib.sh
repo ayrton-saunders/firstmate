@@ -100,6 +100,52 @@ fm_secondmate_remote_nudge_owed() { # <state> <id>
   [ "$owed" != 0 ]
 }
 
+fm_push_live_remote_inheritance() {
+  local id=$1 home=$2 delivery=$3 lock generation marker pending=0 rc=0 out
+  if ! lock=$(fm_remote_inherit_transaction_lock_path "$STATE" "$id") || ! fm_lock_acquire_wait "$lock"; then
+    echo '  config-reread: transaction lock failed'
+    return 1
+  fi
+  if ! generation=$(fm_remote_inherit_generation_next "$STATE" "$id"); then
+    echo '  config-reread: generation publication failed'
+    fm_lock_release "$lock" || true
+    return 1
+  fi
+  marker=$(fm_secondmate_nudge_marker_path "$STATE" "$id")
+  if fm_secondmate_remote_nudge_owed "$STATE" "$id"; then pending=1; fi
+  if ! fm_secondmate_nudge_write "$STATE" "$id" "$home" "" remote \
+    "$FM_REMOTE_SECOND_MATE_NUDGE_MESSAGE" 1 1; then
+    echo '  config-reread: retry marker failed'
+    fm_lock_release "$lock" || true
+    return 1
+  fi
+  out=$(FM_CONFIG_INHERIT_LIVE=1 \
+    "$SCRIPT_DIR/fm-remote-inherit-push.sh" "$id" "$generation" </dev/null 2>&1) || rc=$?
+  [ -z "$out" ] || printf '%s\n' "$out" | sed 's/^/  /'
+  if [ "$rc" -eq 255 ] || printf '%s\n' "$out" | grep -Eq '^(pushed|removed):'; then
+    pending=1
+  fi
+  if [ "$rc" -ne 0 ]; then
+    if [ "$pending" -eq 0 ]; then
+      fm_secondmate_nudge_write "$STATE" "$id" "$home" "" remote \
+        "$FM_REMOTE_SECOND_MATE_NUDGE_MESSAGE" 1 0 || echo '  config-reread: retry marker update failed'
+    fi
+  elif [ "$pending" -eq 0 ]; then
+    rm -f -- "$marker"
+  elif [ "$delivery" = notify ]; then
+    if FM_HOME="$FM_HOME" FM_ROOT_OVERRIDE="$FM_ROOT" FM_STATE_OVERRIDE="$STATE" \
+      "$SCRIPT_DIR/fm-send.sh" "fm-$id" "$FM_REMOTE_SECOND_MATE_NUDGE_MESSAGE" >/dev/null 2>&1; then
+      rm -f -- "$marker"
+      echo '  config-reread: sent'
+    else
+      echo '  config-reread: send failed; retry retained'
+      rc=1
+    fi
+  fi
+  fm_lock_release "$lock" || true
+  return "$rc"
+}
+
 # True when one remote home sync result changed what its running agent reads:
 # `synced:` naming instruction paths, or one from a host too old to name them
 # (unknown counts as changed). `current:` and a sync that moved only files
