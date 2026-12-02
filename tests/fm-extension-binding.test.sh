@@ -863,9 +863,19 @@ host = root / "bin/fm-extension.mjs"
 
 def wait_for(predicate):
     for _ in range(400):
-        if predicate(): return
+        value = predicate()
+        if value: return value
         time.sleep(.025)
     raise AssertionError("deadline fixture did not reach its control boundary")
+
+def published_pid(marker):
+    try:
+        record = marker.read_text()
+    except FileNotFoundError:
+        return None
+    # The file can be visible before the writer finishes the PID line.
+    if record.endswith("\n"):
+        return int(record)
 
 def run_case(kind):
     case = temporary / ("deadline-" + kind)
@@ -912,7 +922,7 @@ def run_case(kind):
                 barrier.rename(barrier.with_name("original-barrier.mjs"))
                 barrier.write_text('import fs from "node:fs";\n'
                     f'if (!fs.existsSync({json.dumps(str(marker))})) {{\n'
-                    f'fs.writeFileSync({json.dumps(str(marker))}, String(process.pid));\n'
+                    f'fs.writeFileSync({json.dumps(str(marker))}, String(process.pid) + "\\n");\n'
                     'process.kill(process.pid, "SIGSTOP"); }\n'
                     'await import("./original-barrier.mjs");\n')
                 executable = code / "bin/fm-extension.mjs"
@@ -930,11 +940,8 @@ def run_case(kind):
                 command = ["node", str(host), "process-event", "ext-sleep", "source.poll",
                     "--source-id", "sleep-source", "--config-ref", f"active-block|{marker}|{release}", *expected]
             process = subprocess.Popen(command, env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
-            wait_for(marker.exists)
-            if kind == "launch":
-                group = int(marker.read_text())
-            else:
-                group = os.getpgid(int(marker.read_text()))
+            marker_pid = wait_for(lambda: published_pid(marker))
+            group = marker_pid if kind == "launch" else os.getpgid(marker_pid)
             def invocation_owner():
                 for filename in (home / "state/extension-invocations").glob("*.owner.json"):
                     owner = json.loads(filename.read_text())
