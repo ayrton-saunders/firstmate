@@ -1005,7 +1005,14 @@ test_codex_modes_refuse_before_worker_shutdown() {
       [ "$(cat "$dir/fake/command")" = claude ] || fail "mode refusal stopped the worker"
       cmp "$dir/prior.meta" "$dir/home/state/rl-codex.meta" || fail "mode refusal changed the record"
     done
-    chmod 600 "$file"
+    rm -f "$file"
+    printf 'approve-for-m\n' > "$dir/home/config/codex-approval-mode"
+    out=$(run_control "$dir" rl-codex relaunch --harness "$target" --note "replace worker"); rc=$?
+    [ "$rc" -ne 0 ] || fail "invalid approval mode accepted on $target relaunch"
+    assert_contains "$out" "config/codex-approval-mode" "mode admission must identify the setting"
+    [ -z "$(cat "$dir/fake/literal")" ] || fail "approval mode refusal sent worker input"
+    [ "$(cat "$dir/fake/command")" = claude ] || fail "approval mode refusal stopped the worker"
+    cmp "$dir/prior.meta" "$dir/home/state/rl-codex.meta" || fail "approval mode refusal changed the record"
   done
   for mode in bypass restricted; do
     dir=$(new_case "codex-valid-$mode" rl-codex)

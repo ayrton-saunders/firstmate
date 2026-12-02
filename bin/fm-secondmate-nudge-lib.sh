@@ -101,14 +101,9 @@ fm_secondmate_remote_nudge_owed() { # <state> <id>
 }
 
 fm_push_live_remote_inheritance() {
-  local id=$1 home=$2 delivery=$3 lock generation marker pending=0 rc=0 out
-  if ! lock=$(fm_remote_inherit_transaction_lock_path "$STATE" "$id") || ! fm_lock_acquire_wait "$lock"; then
-    echo '  config-reread: transaction lock failed'
-    return 1
-  fi
+  local id=$1 home=$2 delivery=$3 generation marker pending=0 rc=0 out
   if ! generation=$(fm_remote_inherit_generation_next "$STATE" "$id"); then
     echo '  config-reread: generation publication failed'
-    fm_lock_release "$lock" || true
     return 1
   fi
   marker=$(fm_secondmate_nudge_marker_path "$STATE" "$id")
@@ -116,7 +111,6 @@ fm_push_live_remote_inheritance() {
   if ! fm_secondmate_nudge_write "$STATE" "$id" "$home" "" remote \
     "$FM_REMOTE_SECOND_MATE_NUDGE_MESSAGE" 1 1; then
     echo '  config-reread: retry marker failed'
-    fm_lock_release "$lock" || true
     return 1
   fi
   out=$(FM_CONFIG_INHERIT_LIVE=1 \
@@ -142,7 +136,6 @@ fm_push_live_remote_inheritance() {
       rc=1
     fi
   fi
-  fm_lock_release "$lock" || true
   return "$rc"
 }
 

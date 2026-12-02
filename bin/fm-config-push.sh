@@ -93,31 +93,30 @@ print_item_report() {
   done < "$report"
 }
 
+records=$(mktemp "${TMPDIR:-/tmp}/fm-config-push-records.XXXXXX" 2>/dev/null) || exit 1
 reports=""
 # shellcheck disable=SC2317,SC2329 # Invoked by trap handlers below.
 cleanup() {
   local report_file
+  rm -f "$records"
   for report_file in $reports; do
     rm -f "$report_file"
   done
 }
 trap cleanup EXIT
 
+live_secondmate_meta_records "$STATE" "$SECONDMATES_MD" > "$records"
+if [ ! -s "$records" ]; then
+  echo "config-push: no live secondmate homes found"
+  exit 0
+fi
+
+echo "config-push: $FM_HOME -> live secondmate homes"
+
 seen_homes=""
 errors=0
-found=0
-for meta in "$STATE"/*.meta; do
-  [ -f "$meta" ] && grep -q '^kind=secondmate$' "$meta" 2>/dev/null || continue
-  if [ "$found" -eq 0 ]; then
-    echo "config-push: $FM_HOME -> live secondmate homes"
-    found=1
-  fi
-  id=${meta##*/}
-  id=${id%.meta}
-  home=$(fm_meta_get "$meta" home)
-  if [ -z "$home" ]; then
-    home=$(secondmate_registry_field "$SECONDMATES_MD" "$id" home || true)
-  fi
+while IFS='|' read -r id home _window meta; do
+  [ -n "$id" ] || continue
   if [ -z "$home" ]; then
     printf 'secondmate %s: skipped - no home= in %s and no registry home\n' "$id" "$meta"
     continue
@@ -125,7 +124,13 @@ for meta in "$STATE"/*.meta; do
   remote_host=$(fm_meta_get "$meta" remote_host)
   if [ -n "$remote_host" ]; then
     printf 'secondmate %s (%s:%s):\n' "$id" "$remote_host" "$home"
-    fm_push_live_remote_inheritance "$id" "$home" notify || errors=1
+    if remote_lock=$(fm_remote_inherit_transaction_lock_path "$STATE" "$id") && fm_lock_acquire_wait "$remote_lock"; then
+      fm_push_live_remote_inheritance "$id" "$home" notify || errors=1
+      fm_lock_release "$remote_lock" || true
+    else
+      echo '  config-reread: transaction lock failed'
+      errors=1
+    fi
     continue
   fi
   if ! validate_secondmate_home "$id" "$home"; then
@@ -206,10 +211,7 @@ for meta in "$STATE"/*.meta; do
     fi
   fi
   fm_lock_release "$home_lock" || true
-done
+done < "$records"
 
-if [ "$found" -eq 0 ]; then
-  echo "config-push: no live secondmate homes found"
-fi
 [ "$errors" -eq 0 ] || exit 1
 exit 0

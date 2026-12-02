@@ -129,8 +129,10 @@ fi
 # concurrency overlaps only the transport round trips. Once any item has
 # failed, no further item is started; items already in flight finish.
 JOBS=${FM_REMOTE_INHERIT_PUSH_JOBS:-4}
-case "$JOBS" in ''|*[!0-9]*|0) JOBS=1 ;; esac
-[ "$JOBS" -le 16 ] || JOBS=16
+case "$JOBS" in ''|*[!0-9]*) JOBS=1 ;; esac
+JOBS=${JOBS#"${JOBS%%[!0]*}"}
+JOBS=${JOBS:-1}
+if [ "${#JOBS}" -gt 2 ] || [ "$JOBS" -gt 16 ]; then JOBS=16; fi
 
 send_item() {  # <n>
   local n=$1 rel plan bytes hash rc=0

@@ -145,6 +145,30 @@ fm_config_source_present() {
   ' -- "$1"
 }
 
+fm_codex_approval_mode() {
+  local file="$1/codex-approval-mode" present mode
+  present=$(fm_config_source_present "$file") || return 1
+  if [ "$present" = 0 ]; then
+    printf 'bypass\n'
+    return 0
+  fi
+  if [ ! -f "$file" ] || [ ! -r "$file" ]; then
+    echo "error: config/codex-approval-mode must be a readable regular file holding one of: bypass, approve-for-me" >&2
+    return 1
+  fi
+  if ! mode=$(perl -0777 -pe 's/\A\s+|\s+\z//g' <"$file"); then
+    echo 'error: could not read config/codex-approval-mode' >&2
+    return 1
+  fi
+  case "$mode" in
+    bypass | approve-for-me) printf '%s\n' "$mode" ;;
+    *)
+      echo "error: config/codex-approval-mode holds '$mode'; accepted values are: bypass (the default), approve-for-me" >&2
+      return 1
+      ;;
+  esac
+}
+
 # Local-only permission setting; spawn and relaunch share this read so a
 # malformed file can refuse before any mutation, including worker shutdown.
 fm_codex_permission_mode() {  # <config-dir>
