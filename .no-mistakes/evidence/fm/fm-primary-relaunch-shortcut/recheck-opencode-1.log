@@ -1,0 +1,35 @@
+/private/var/folders/fw/sxjfzyxn1w58yrhpvd5mctvh0000gn/T/l.mXozFq/h
+Actual release binary: 1.2.27
+Version response via local prefixing launcher: OpenCode v1.2.27
+Synthetic recycled-PID record: 33504 /bin/sleep
+lock: stale (pid 33504 dead or not a harness)
+lock: stale (pid 33504 dead or not a harness)
+$ {run-worktree}/bin/fm-relaunch-primary.sh h opencode (from the lab home parent, with inherited worker markers)
+Replacement PID 33684: {run-worktree}/.phase-relaunch/v1/package/bin/opencode
+Replacement cwd: {run-worktree}
+source HEAD: eb0dcb5d18f53d54d3966c60fa0ce811f576720f
+source: {run-worktree}
+home: /private/var/folders/fw/sxjfzyxn1w58yrhpvd5mctvh0000gn/T/l.mXozFq/h
+harness: opencode
+Replacement environment: FM_HOME=/private/var/folders/fw/sxjfzyxn1w58yrhpvd5mctvh0000gn/T/l.mXozFq/h
+Replacement environment: FM_TEST_KEEP=retained
+Replacement environment: GIT_NAMESPACE=synthetic
+Replacement environment: GIT_CONFIG_COUNT=2
+Replacement environment: GIT_CONFIG_KEY_0=credential.helper
+Replacement environment: GIT_CONFIG_VALUE_0=primary-helper
+Replacement environment: GIT_CONFIG_KEY_1=core.hooksPath
+Replacement environment: GIT_CONFIG_VALUE_1=/private/var/folders/fw/sxjfzyxn1w58yrhpvd5mctvh0000gn/T/l.mXozFq/t/company.git-hooks
+Replacement environment: FM_ROOT_OVERRIDE absent
+Replacement environment: FM_ROOT absent
+Replacement environment: FM_TASK_ID absent
+Replacement environment: FM_TASK_INBOX absent
+Replacement environment: FM_SUPERVISION_ACTOR absent
+Replacement environment: FM_SUPERVISION_PRIMARY_HARNESS absent
+Replacement environment: FM_SESSIONSTART_SUPERVISOR_PID absent
+Replacement environment: COMPACT_ADVISER_DISABLE absent
+Replacement environment: GOTMPDIR absent
+Replacement environment: TRACEPARENT absent
+Replacement environment: LAVISH_AXI_HOST absent
+Replacement environment: CLAUDECODE absent
+Unrelated process remained alive; its record was left untouched by the shortcut.
+Normal Ctrl+C: PID 33684 exited

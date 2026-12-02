@@ -1,0 +1,20 @@
+Worktree HEAD: 02c95d41d016930e6092070fe1136145a0f39e32
+Verified legacy PATH entry: /private/var/folders/fw/sxjfzyxn1w58yrhpvd5mctvh0000gn/T/l.x4jYXS/t/path/agent
+2026.04.17-787b533
+source HEAD: 02c95d41d016930e6092070fe1136145a0f39e32
+Error: --trust can only be used with --print/headless mode
+The default interactive shell is now zsh.
+To update your account to use zsh, please run `chsh -s /bin/zsh`.
+For more details, please visit https://support.apple.com/kb/HT208050.
+bash-3.2$ '{run-worktree}/bin/fm-relaunch-primary.sh' '/private/var/folde
+rs/fw/sxjfzyxn1w58yrhpvd5mctvh0000gn/T/l.x4jYXS/h' cursor; printf 'Shortcut exit=%s\n' "$?"
+source HEAD: 02c95d41d016930e6092070fe1136145a0f39e32
+source: {run-worktree}
+home: /private/var/folders/fw/sxjfzyxn1w58yrhpvd5mctvh0000gn/T/l.x4jYXS/h
+harness: cursor
+Error: --trust can only be used with --print/headless mode
+Shortcut exit=1
+bash-3.2$ agent --trust; printf 'Documented flags exit=%s\n' "$?"
+Error: --trust can only be used with --print/headless mode
+Documented flags exit=1
+bash-3.2$

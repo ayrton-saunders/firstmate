@@ -1,0 +1,11 @@
+/private/var/folders/fw/sxjfzyxn1w58yrhpvd5mctvh0000gn/T/l.4uAn1P/h
+24722 blocks
+Worktree target: eb0dcb5d18f53d54d3966c60fa0ce811f576720f
+Guest kernel: 6.12.115-0-virt aarch64
+UID from guest OS: 0
+$ ./fm-relaunch-primary.sh /work/home opencode
+fm-relaunch-primary: do not launch a primary as root
+exit=1
+ROOT_GUEST_CHECK=pass
+[    0.732809] reboot: Power down
+QEMU exit status: 0

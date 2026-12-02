@@ -1,0 +1,36 @@
+Worktree HEAD: 02c95d41d016930e6092070fe1136145a0f39e32
+Real OpenCode binary: /opt/homebrew/bin/opencode (opencode v2.3.2)
+PATH launcher version output: OpenCode v2.3.2
+Original primary: 52792 /opt/homebrew/bin/opencode
+$ {run-worktree}/bin/fm-relaunch-primary.sh /private/var/folders/fw/sxjfzyxn1w58yrhpvd5mctvh0000gn/T/l.pJZ7fm/h opencode 
+fm-relaunch-primary: primary still holds the session lock (PID 52792); quit it normally first
+exit=1
+Original primary and lock were not touched.
+Normal Ctrl+C: PID 52792 exited
+$ {run-worktree}/bin/fm-relaunch-primary.sh h opencode   # from /private/var/folders/fw/sxjfzyxn1w58yrhpvd5mctvh0000gn/T/l.pJZ7fm
+source HEAD: 02c95d41d016930e6092070fe1136145a0f39e32
+source: {run-worktree}
+home: /private/var/folders/fw/sxjfzyxn1w58yrhpvd5mctvh0000gn/T/l.pJZ7fm/h
+harness: opencode
+Replacement PID 65496: /opt/homebrew/bin/opencode --standalone
+Replacement cwd: {run-worktree}
+Child retained FM_HOME=/private/var/folders/fw/sxjfzyxn1w58yrhpvd5mctvh0000gn/T/l.pJZ7fm/h
+Child retained FM_TEST_KEEP=retained
+Child retained GIT_NAMESPACE=primary-test
+Child retained GIT_CONFIG_COUNT=2
+Child retained GIT_CONFIG_VALUE_0=primary-helper
+Child retained GIT_CONFIG_VALUE_1=/private/var/folders/fw/sxjfzyxn1w58yrhpvd5mctvh0000gn/T/l.pJZ7fm/h/company.git-hooks
+Child cleared FM_ROOT_OVERRIDE
+Child cleared FM_ROOT
+Child cleared FM_TASK_ID
+Child cleared FM_TASK_INBOX
+Child cleared FM_SUPERVISION_ACTOR
+Child cleared FM_SUPERVISION_PRIMARY_HARNESS
+Child cleared FM_SESSIONSTART_SUPERVISOR_PID
+Child cleared FM_PI_HARNESS
+Child cleared COMPACT_ADVISER_DISABLE
+Child cleared CLAUDECODE
+Child cleared GOTMPDIR
+Child cleared TRACEPARENT
+Child cleared LAVISH_AXI_HOST
+Normal Ctrl+C: PID 65496 exited

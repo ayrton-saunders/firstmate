@@ -1,0 +1,38 @@
+/private/var/folders/fw/sxjfzyxn1w58yrhpvd5mctvh0000gn/T/l.omwLFx/h
+OpenCode 1 native binary: 1.2.27 (adapter adds an "OpenCode v" prefix to --version only)
+$ bin/fm-relaunch-primary.sh /private/var/folders/fw/sxjfzyxn1w58yrhpvd5mctvh0000gn/T/l.omwLFx/h opencode
+
+
+
+
+
+
+
+
+                                                                  ▄
+                                 █▀▀█ █▀▀█ █▀▀█ █▀▀▄ █▀▀▀ █▀▀█ █▀▀█ █▀▀█
+                                 █  █ █  █ █▀▀▀ █  █ █    █  █ █  █ █▀▀▀
+                                 ▀▀▀▀ █▀▀▀ ▀▀▀▀ ▀▀▀▀ ▀▀▀▀ ▀▀▀▀ ▀▀▀▀ ▀▀▀▀
+
+
+               ┃
+               ┃  Ask anything... "Fix broken tests"
+               ┃
+               ┃  Build  Big Pickle OpenCode Zen
+               ╹▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀
+                                              ctrl+t variants  tab agents  ctrl+p commands
+
+
+
+
+
+
+
+
+  {run-worktree}:HEAD             1.2.27
+Replacement argv (PID 25889): {run-worktree}/.relaunch-v1/older/package/bin/opencode
+source HEAD: eb0dcb5d18f53d54d3966c60fa0ce811f576720f
+source: {run-worktree}
+home: /private/var/folders/fw/sxjfzyxn1w58yrhpvd5mctvh0000gn/T/l.omwLFx/h
+harness: opencode
+Replacement quit; PID 25889 is gone.

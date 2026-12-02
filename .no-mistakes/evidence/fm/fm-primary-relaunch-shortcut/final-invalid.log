@@ -1,0 +1,5 @@
+Worktree HEAD: 02c95d41d016930e6092070fe1136145a0f39e32
+Real OpenCode binary: /opt/homebrew/bin/opencode (opencode v2.3.2)
+$ env OC_TEST_SHORT_VERSION=1.dev {run-worktree}/bin/fm-relaunch-primary.sh /private/var/folders/fw/sxjfzyxn1w58yrhpvd5mctvh0000gn/T/l.eaK5tM/h opencode 
+fm-relaunch-primary: unrecognized OpenCode version
+exit=1

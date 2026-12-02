@@ -1,0 +1,23 @@
+/private/var/folders/fw/sxjfzyxn1w58yrhpvd5mctvh0000gn/T/l.tqCtkG/h
+$ env FM_STATE_OVERRIDE=/private/var/folders/fw/sxjfzyxn1w58yrhpvd5mctvh0000gn/T/l.tqCtkG/t/alternate {run-worktree}/bin/fm-relaunch-primary.sh /private/var/folders/fw/sxjfzyxn1w58yrhpvd5mctvh0000gn/T/l.tqCtkG/h opencode
+fm-relaunch-primary: this shortcut supports only the standard home layout; relaunch the usual way
+exit=1
+$ env FM_DATA_OVERRIDE=/private/var/folders/fw/sxjfzyxn1w58yrhpvd5mctvh0000gn/T/l.tqCtkG/t/alternate {run-worktree}/bin/fm-relaunch-primary.sh /private/var/folders/fw/sxjfzyxn1w58yrhpvd5mctvh0000gn/T/l.tqCtkG/h opencode
+fm-relaunch-primary: this shortcut supports only the standard home layout; relaunch the usual way
+exit=1
+$ env FM_CONFIG_OVERRIDE=/private/var/folders/fw/sxjfzyxn1w58yrhpvd5mctvh0000gn/T/l.tqCtkG/t/alternate {run-worktree}/bin/fm-relaunch-primary.sh /private/var/folders/fw/sxjfzyxn1w58yrhpvd5mctvh0000gn/T/l.tqCtkG/h opencode
+fm-relaunch-primary: this shortcut supports only the standard home layout; relaunch the usual way
+exit=1
+$ env FM_PROJECTS_OVERRIDE=/private/var/folders/fw/sxjfzyxn1w58yrhpvd5mctvh0000gn/T/l.tqCtkG/t/alternate {run-worktree}/bin/fm-relaunch-primary.sh /private/var/folders/fw/sxjfzyxn1w58yrhpvd5mctvh0000gn/T/l.tqCtkG/h opencode
+fm-relaunch-primary: this shortcut supports only the standard home layout; relaunch the usual way
+exit=1
+$ {run-worktree}/bin/fm-relaunch-primary.sh /private/var/folders/fw/sxjfzyxn1w58yrhpvd5mctvh0000gn/T/l.tqCtkG/h
+fm-relaunch-primary: usage: fm-relaunch-primary.sh <home> <harness> (run in a fresh terminal)
+exit=1
+$ {run-worktree}/bin/fm-relaunch-primary.sh /private/var/folders/fw/sxjfzyxn1w58yrhpvd5mctvh0000gn/T/l.tqCtkG/h kimi
+fm-relaunch-primary: select a supported primary harness; usage: fm-relaunch-primary.sh <home> <harness> (run in a fresh terminal)
+exit=1
+PATH adapter supplies a synthetic incomplete version response: 1.dev
+$ env PATH=/private/var/folders/fw/sxjfzyxn1w58yrhpvd5mctvh0000gn/T/l.tqCtkG/t/path:~/.pi/agent/bin:~/.nvm/versions/node/v24.22.2/bin:/opt/homebrew/bin:/opt/homebrew/sbin:~/.local/bin:/usr/local/bin:/System/Cryptexes/App/usr/bin:/usr/bin:/bin:/usr/sbin:/sbin:/var/run/com.apple.security.cryptexd/codex.system/bootstrap/usr/local/bin:/var/run/com.apple.security.cryptexd/codex.system/bootstrap/usr/bin:/var/run/com.apple.security.cryptexd/codex.system/bootstrap/usr/appleinternal/bin:/pkg/env/global/bin:/Library/Apple/usr/bin:~/go/bin:~/.cargo/bin:~/bin:/usr/local/sbin:~/.orbstack/bin {run-worktree}/bin/fm-relaunch-primary.sh /private/var/folders/fw/sxjfzyxn1w58yrhpvd5mctvh0000gn/T/l.tqCtkG/h opencode
+fm-relaunch-primary: unrecognized OpenCode version
+exit=1

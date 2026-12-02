@@ -1,0 +1,12 @@
+/private/var/folders/fw/sxjfzyxn1w58yrhpvd5mctvh0000gn/T/l.falYMD/h
+Legacy-only resolution: /private/var/folders/fw/sxjfzyxn1w58yrhpvd5mctvh0000gn/T/l.falYMD/t/path/agent -> ~/.local/bin/agent
+2026.04.17-787b533
+Start the Cursor Agent
+$ {run-worktree}/bin/fm-relaunch-primary.sh /private/var/folders/fw/sxjfzyxn1w58yrhpvd5mctvh0000gn/T/l.falYMD/h cursor
+source: {run-worktree}
+home: /private/var/folders/fw/sxjfzyxn1w58yrhpvd5mctvh0000gn/T/l.falYMD/h
+harness: cursor
+Error: --trust can only be used with --print/headless mode
+shortcut exit=1
+Pane is dead (status 1, Wed Dec  2 18:08:32 2026)
+tmux child exit status=1

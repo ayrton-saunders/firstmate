@@ -1,0 +1,8 @@
+Worktree HEAD: 02c95d41d016930e6092070fe1136145a0f39e32
+Linux 6.12.115-0-virt aarch64 Linux
+Guest OS UID: 0
+$ /work/bin/fm-relaunch-primary.sh /work/home opencode
+fm-relaunch-primary: do not launch a primary as root
+exit=1
+ROOT_GUEST_CHECK=pass
+[    0.972791] reboot: Power down

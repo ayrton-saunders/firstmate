@@ -1,0 +1,45 @@
+/private/var/folders/fw/sxjfzyxn1w58yrhpvd5mctvh0000gn/T/l.z0nHz1/t/b/agent
+2026.04.17-787b533
+  --trust                      Trust the current workspace without prompting
+                               (only works with --print/headless mode) (default:
+$ {run-worktree}/bin/fm-relaunch-primary.sh /private/var/folders/fw/sxjfzyxn1w58yrhpvd5mctvh0000gn/T/l.z0nHz1/h cursor
+
+The default interactive shell is now zsh.
+To update your account to use zsh, please run `chsh -s /bin/zsh`.
+For more details, please visit https://support.apple.com/kb/HT208050.
+bash-3.2$ exec '{run-worktree}/bin/fm-relaunch-primary.sh' '/private/v
+ar/folders/fw/sxjfzyxn1w58yrhpvd5mctvh0000gn/T/l.z0nHz1/h' cursor
+source HEAD: eb0dcb5d18f53d54d3966c60fa0ce811f576720f
+source: {run-worktree}
+home: /private/var/folders/fw/sxjfzyxn1w58yrhpvd5mctvh0000gn/T/l.z0nHz1/h
+harness: cursor
+Error: --trust can only be used with --print/headless mode
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+Pane is dead (status 1, Wed Dec  2 18:14:10 2026)
+dead=1 exit=1

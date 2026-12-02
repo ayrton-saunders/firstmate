@@ -1,0 +1,38 @@
+Genuine binary: /opt/homebrew/bin/opencode (opencode v2.3.2)
+60295 /opt/homebrew/bin/opencode
+lock: held by live harness pid 60295
+
+$ {run-worktree}/bin/fm-relaunch-primary.sh /private/var/folders/fw/sxjfzyxn1w58yrhpvd5mctvh0000gn/T/l.BdCUay/h opencode 
+fm-relaunch-primary: primary still holds the session lock (PID 60295); quit it normally first
+exit=1
+Live original PID and lock unchanged.
+Normal Ctrl+C: PID 60295 exited
+Version probe: OpenCode v2.3.2
+$ {run-worktree}/bin/fm-relaunch-primary.sh h opencode (from /private/var/folders/fw/sxjfzyxn1w58yrhpvd5mctvh0000gn/T/l.BdCUay)
+Replacement PID 66722: /opt/homebrew/bin/opencode --standalone
+source HEAD: eb0dcb5d18f53d54d3966c60fa0ce811f576720f
+source: {run-worktree}
+home: /private/var/folders/fw/sxjfzyxn1w58yrhpvd5mctvh0000gn/T/l.BdCUay/h
+harness: opencode
+Actual cwd: {run-worktree}
+Replacement environment: FM_HOME=/private/var/folders/fw/sxjfzyxn1w58yrhpvd5mctvh0000gn/T/l.BdCUay/h
+Replacement environment: FM_TEST_KEEP=retained
+Replacement environment: GIT_NAMESPACE=primary-test
+Replacement environment: GIT_CONFIG_COUNT=2
+Replacement environment: GIT_CONFIG_KEY_0=credential.helper
+Replacement environment: GIT_CONFIG_VALUE_0=primary-helper
+Replacement environment: GIT_CONFIG_KEY_1=core.hooksPath
+Replacement environment: GIT_CONFIG_VALUE_1=/private/var/folders/fw/sxjfzyxn1w58yrhpvd5mctvh0000gn/T/l.BdCUay/t/company.git-hooks
+Replacement environment: FM_ROOT_OVERRIDE absent
+Replacement environment: FM_ROOT absent
+Replacement environment: FM_TASK_ID absent
+Replacement environment: FM_TASK_INBOX absent
+Replacement environment: FM_SUPERVISION_ACTOR absent
+Replacement environment: FM_SUPERVISION_PRIMARY_HARNESS absent
+Replacement environment: FM_SESSIONSTART_SUPERVISOR_PID absent
+Replacement environment: COMPACT_ADVISER_DISABLE absent
+Replacement environment: GOTMPDIR absent
+Replacement environment: TRACEPARENT absent
+Replacement environment: LAVISH_AXI_HOST absent
+Replacement environment: CLAUDECODE absent
+Normal Ctrl+C: PID 66722 exited

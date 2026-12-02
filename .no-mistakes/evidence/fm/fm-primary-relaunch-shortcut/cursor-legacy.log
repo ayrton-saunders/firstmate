@@ -1,0 +1,40 @@
+/private/var/folders/fw/sxjfzyxn1w58yrhpvd5mctvh0000gn/T/l.gsk9dN/h
+2026.04.17-787b533
+  -p, --print                  Print responses to console (for scripts or
+  --output-format <format>     Output format (only works with --print): text |
+                               (only works with --print and stream-json format)
+  --trust                      Trust the current workspace without prompting
+                               (only works with --print/headless mode) (default:
+$ bin/fm-relaunch-primary.sh /private/var/folders/fw/sxjfzyxn1w58yrhpvd5mctvh0000gn/T/l.gsk9dN/h cursor
+nch-primary.sh /private/var/folders/fw/sxjfzyxn1w58yrhpvd5mctvh0000gn/T/l.gsk9dN/h cursor
+source HEAD: eb0dcb5d18f53d54d3966c60fa0ce811f576720f
+source: {run-worktree}
+home: /private/var/folders/fw/sxjfzyxn1w58yrhpvd5mctvh0000gn/T/l.gsk9dN/h
+harness: cursor
+Error: --trust can only be used with --print/headless mode
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+Pane is dead (status 1, Wed Dec  2 17:58:12 2026)
+dead=1 status=1
+b'exec {run-worktree}/bin/fm-relau \rnch-primary.sh /private/var/folders/fw/sxjfzyxn1w58yrhpvd5mctvh0000gn/T/l.gsk9dN/h cursor\r\nsource HEAD: eb0dcb5d18f53d54d3966c60fa0ce811f576720f\r\nsource: {run-worktree}\r\nhome: /private/var/folders/fw/sxjfzyxn1w58yrhpvd5mctvh0000gn/T/l.gsk9dN/h\r\nharness: cursor\r\nError: --trust can only be used with --print/headless mode\r\n'

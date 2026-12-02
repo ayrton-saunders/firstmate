@@ -1,0 +1,40 @@
+/private/var/folders/fw/sxjfzyxn1w58yrhpvd5mctvh0000gn/T/l.3CBB0P/h
+Installed harness: opencode v2.3.2
+Expected checkout HEAD: eb0dcb5d18f53d54d3966c60fa0ce811f576720f
+Expected FM_HOME: /private/var/folders/fw/sxjfzyxn1w58yrhpvd5mctvh0000gn/T/l.3CBB0P/h
+84829 opencode
+Seeded the lab session lock with the real primary pane PID; checking ownership via fm-lock.sh status.
+lock: held by live harness pid 84829
+$ bin/fm-relaunch-primary.sh /private/var/folders/fw/sxjfzyxn1w58yrhpvd5mctvh0000gn/T/l.3CBB0P/h opencode   # before quitting
+fm-relaunch-primary: primary still holds the session lock (PID 84829); quit it normally first
+exit=1
+Original process 84829 and its lock were unchanged after refusal.
+can't find pane: primary
+OpenCode quit normally via Ctrl+C; PID 84829 is gone.
+$ {run-worktree}/bin/fm-relaunch-primary.sh h opencode   # from outside the checkout, with stale worker variables
+Replacement process: 86723 /opt/homebrew/bin/opencode --standalone
+source HEAD: eb0dcb5d18f53d54d3966c60fa0ce811f576720f
+source: {run-worktree}
+home: /private/var/folders/fw/sxjfzyxn1w58yrhpvd5mctvh0000gn/T/l.3CBB0P/h
+harness: opencode
+replacement environment: FM_HOME=/private/var/folders/fw/sxjfzyxn1w58yrhpvd5mctvh0000gn/T/l.3CBB0P/h
+replacement environment: FM_TEST_KEEP=retained
+replacement environment: GIT_NAMESPACE=primary-test
+replacement environment: GIT_CONFIG_COUNT=1
+replacement environment: GIT_CONFIG_KEY_0=credential.helper
+replacement environment: GIT_CONFIG_VALUE_0=primary-helper
+replacement environment: FM_ROOT_OVERRIDE absent
+replacement environment: FM_ROOT absent
+replacement environment: FM_TASK_ID absent
+replacement environment: FM_TASK_INBOX absent
+replacement environment: FM_SUPERVISION_ACTOR absent
+replacement environment: FM_SUPERVISION_PRIMARY_HARNESS absent
+replacement environment: FM_SESSIONSTART_SUPERVISOR_PID absent
+replacement environment: COMPACT_ADVISER_DISABLE absent
+replacement environment: GOTMPDIR absent
+replacement environment: TRACEPARENT absent
+replacement environment: LAVISH_AXI_HOST absent
+replacement environment: CLAUDECODE absent
+Replacement cwd: {run-worktree}
+Rendered terminal capture: ~/.no-mistakes/evidence/01M8TXD51JAX21Z5Y2XD8RVYNP/opencode-terminal.html
+Replacement quit normally; PID 86723 is gone.

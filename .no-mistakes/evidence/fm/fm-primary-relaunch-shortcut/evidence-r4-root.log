@@ -1,0 +1,8 @@
+Target: eb0dcb5d18f53d54d3966c60fa0ce811f576720f
+Guest kernel: Linux 6.12.115-0-virt aarch64
+UID from guest OS: 0
+$ bin/fm-relaunch-primary.sh /work/home opencode
+fm-relaunch-primary: do not launch a primary as root
+exit=1
+ROOT_GUEST_CHECK=pass
+[    0.149488] reboot: Power down

@@ -1,0 +1,31 @@
+/private/var/folders/fw/sxjfzyxn1w58yrhpvd5mctvh0000gn/T/l.iNGsum/h
+$ FM_STATE_OVERRIDE=/private/var/folders/fw/sxjfzyxn1w58yrhpvd5mctvh0000gn/T/l.iNGsum/alternate bin/fm-relaunch-primary.sh /private/var/folders/fw/sxjfzyxn1w58yrhpvd5mctvh0000gn/T/l.iNGsum/h opencode
+fm-relaunch-primary: this shortcut supports only the standard home layout; relaunch the usual way
+exit=1
+$ FM_STATE_OVERRIDE='' bin/fm-relaunch-primary.sh /private/var/folders/fw/sxjfzyxn1w58yrhpvd5mctvh0000gn/T/l.iNGsum/h opencode
+fm-relaunch-primary: this shortcut supports only the standard home layout; relaunch the usual way
+exit=1
+$ FM_DATA_OVERRIDE=/private/var/folders/fw/sxjfzyxn1w58yrhpvd5mctvh0000gn/T/l.iNGsum/alternate bin/fm-relaunch-primary.sh /private/var/folders/fw/sxjfzyxn1w58yrhpvd5mctvh0000gn/T/l.iNGsum/h opencode
+fm-relaunch-primary: this shortcut supports only the standard home layout; relaunch the usual way
+exit=1
+$ FM_DATA_OVERRIDE='' bin/fm-relaunch-primary.sh /private/var/folders/fw/sxjfzyxn1w58yrhpvd5mctvh0000gn/T/l.iNGsum/h opencode
+fm-relaunch-primary: this shortcut supports only the standard home layout; relaunch the usual way
+exit=1
+$ FM_CONFIG_OVERRIDE=/private/var/folders/fw/sxjfzyxn1w58yrhpvd5mctvh0000gn/T/l.iNGsum/alternate bin/fm-relaunch-primary.sh /private/var/folders/fw/sxjfzyxn1w58yrhpvd5mctvh0000gn/T/l.iNGsum/h opencode
+fm-relaunch-primary: this shortcut supports only the standard home layout; relaunch the usual way
+exit=1
+$ FM_CONFIG_OVERRIDE='' bin/fm-relaunch-primary.sh /private/var/folders/fw/sxjfzyxn1w58yrhpvd5mctvh0000gn/T/l.iNGsum/h opencode
+fm-relaunch-primary: this shortcut supports only the standard home layout; relaunch the usual way
+exit=1
+$ FM_PROJECTS_OVERRIDE=/private/var/folders/fw/sxjfzyxn1w58yrhpvd5mctvh0000gn/T/l.iNGsum/alternate bin/fm-relaunch-primary.sh /private/var/folders/fw/sxjfzyxn1w58yrhpvd5mctvh0000gn/T/l.iNGsum/h opencode
+fm-relaunch-primary: this shortcut supports only the standard home layout; relaunch the usual way
+exit=1
+$ FM_PROJECTS_OVERRIDE='' bin/fm-relaunch-primary.sh /private/var/folders/fw/sxjfzyxn1w58yrhpvd5mctvh0000gn/T/l.iNGsum/h opencode
+fm-relaunch-primary: this shortcut supports only the standard home layout; relaunch the usual way
+exit=1
+$ bin/fm-relaunch-primary.sh /private/var/folders/fw/sxjfzyxn1w58yrhpvd5mctvh0000gn/T/l.iNGsum/h
+fm-relaunch-primary: usage: fm-relaunch-primary.sh <home> <harness> (run in a fresh terminal)
+exit=1
+$ bin/fm-relaunch-primary.sh /private/var/folders/fw/sxjfzyxn1w58yrhpvd5mctvh0000gn/T/l.iNGsum/h kimi
+fm-relaunch-primary: select a supported primary harness; usage: fm-relaunch-primary.sh <home> <harness> (run in a fresh terminal)
+exit=1
