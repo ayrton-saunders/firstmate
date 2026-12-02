@@ -563,11 +563,14 @@ while ! grep -Fq "$cooldown_error" "$cooldown_log" 2>/dev/null; do
 done
 first_failure=$(python3 -c 'import os,sys; print(int(os.stat(sys.argv[1]).st_mtime))' "$cooldown_log")
 while :; do
-  processes=$(ps -Aww -o ppid= -o command=) || fail "could not inspect the cooldown watcher's children"
+  processes=$(ps -A -o pid= -o ppid=) || fail "could not inspect the cooldown watcher's children"
+  children=$(awk -v watcher="$WATCH_PID" '$2 == watcher { printf "%s%s", sep, $1; sep = "," }' <<< "$processes")
+  [ -n "$children" ] || break
+  commands=$(ps -ww -p "$children" -o ppid= -o command= 2>/dev/null)
   if ! awk -v watcher="$WATCH_PID" '
     $1 == watcher && /\/fm-home-summary-refresh\.sh --best-effort$/ { running = 1 }
     END { exit !running }
-  ' <<< "$processes"; then
+  ' <<< "$commands"; then
     break
   fi
   [ "$(date +%s)" -lt "$((first_failure + cooldown_interval))" ] \
