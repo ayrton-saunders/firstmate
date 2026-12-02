@@ -980,4 +980,85 @@ test_self_update_source_follows_branch
 test_self_update_source_refuses_unusable_config
 test_self_update_source_rewrite_is_skipped
 
+# --- Human-owned primary activation ---------------------------------------
+
+# The subshell keeps fake executables and the holder trap local.
+test_primary_relaunch() (
+  world="$TMP_ROOT/relaunch"
+  home="$world/explicit home"
+  fakebin="$world/fakebin"
+  relaunch="$ROOT/bin/fm-relaunch-primary.sh"
+  mkdir -p "$home/config" "$home/state" "$fakebin" || fail 'fixture directories'
+  home=$(cd -P "$home" && pwd -P)
+  printf 'pi\n' > "$home/config/primary-harness"
+  cat > "$fakebin/id" <<'SH'
+#!/usr/bin/env bash
+printf '%s\n' "$FM_TEST_UID"
+SH
+  cat > "$fakebin/pi" <<'SH'
+#!/usr/bin/env bash
+for var in FM_ROOT_OVERRIDE FM_ROOT FM_STATE_OVERRIDE FM_DATA_OVERRIDE FM_CONFIG_OVERRIDE \
+  FM_PROJECTS_OVERRIDE FM_TASK_ID FM_TASK_INBOX FM_SUPERVISION_ACTOR FM_PI_HARNESS \
+  FM_SUPERVISION_PRIMARY_HARNESS FM_SESSIONSTART_SUPERVISOR_PID COMPACT_ADVISER_DISABLE \
+  CLAUDECODE GIT_DIR GIT_WORK_TREE; do
+  if [ "${!var+x}" ]; then printf 'leaked %s\n' "$var"; exit 4; fi
+done
+[ "$$" = "$FM_TEST_LAUNCH_PID" ] || exit 5
+printf 'fake pi: %s | %s | %s\n' "$(pwd -P)" "$FM_HOME" "$FM_TEST_KEEP"
+SH
+  chmod +x "$fakebin/id" "$fakebin/pi"
+  export PATH="$fakebin:$PATH" FM_TEST_UID=0
+  if out=$("$relaunch" "$home" 2>&1); then fail 'root launch was allowed'; fi
+  assert_contains "$out" 'do not launch a primary as root' 'root-specific refusal'
+  assert_not_contains "$out" 'source HEAD:' 'root refused before launch'
+  pass 'primary relaunch refuses root'
+  if [ "$EUID" -eq 0 ]; then
+    echo '# SKIP non-root primary relaunch cases: test runner is root'
+    exit 0
+  fi
+  export FM_TEST_UID=501
+
+  # Real process evidence, not a stub of the session-lock verdict.
+  ln -s "$(command -v bash)" "$fakebin/claude" || fail 'fake holder alias'
+  mkfifo "$world/holder.fifo" || fail 'fixture FIFO'
+  # shellcheck disable=SC2016 # Variables expand in the holder process.
+  "$fakebin/claude" -c 'printf "%s\n" "$$" > "$1"; read -r -t 30 line <> "$2"' \
+    _ "$home/state/.lock" "$world/holder.fifo" &
+  holder=$!
+  trap 'kill "$holder" 2>/dev/null; wait "$holder" 2>/dev/null' EXIT
+  for ((i=0; i<100; i++)); do
+    [ ! -s "$home/state/.lock" ] || break
+    sleep 0.05
+  done
+  assert_equals "$holder" "$(< "$home/state/.lock")" 'live holder recorded its PID'
+  if out=$(FM_STATE_OVERRIDE="$world/other-state" "$relaunch" "$home" 2>&1); then
+    fail 'launch was allowed with the session lock held'
+  fi
+  assert_contains "$out" "primary still holds the session lock (PID $holder)" 'held-lock refusal'
+  assert_not_contains "$out" 'source HEAD:' 'held lock refused before launch'
+  kill -0 "$holder" 2>/dev/null || fail 'relaunch interfered with lock holder'
+  kill "$holder" && wait "$holder" 2>/dev/null
+  trap - EXIT
+
+  # Leave the stale lock where it is. Run from outside the code checkout and
+  # verify that the printed revision precedes exec in the same process.
+  root=$(cd -P "$ROOT" && pwd -P)
+  revision=$(git -C "$root" rev-parse HEAD) || fail 'fixture checkout revision'
+  out=$(cd "$world" && env FM_HOME=/wrong FM_ROOT_OVERRIDE=/wrong FM_ROOT=/wrong \
+    FM_STATE_OVERRIDE=/wrong FM_DATA_OVERRIDE=/wrong FM_CONFIG_OVERRIDE=/wrong \
+    FM_PROJECTS_OVERRIDE=/wrong FM_TASK_ID=worker FM_TASK_INBOX=/wrong \
+    FM_SUPERVISION_ACTOR=branch FM_PI_HARNESS=pi-signed FM_SUPERVISION_PRIMARY_HARNESS=claude \
+    FM_SESSIONSTART_SUPERVISOR_PID=1 COMPACT_ADVISER_DISABLE=1 CLAUDECODE=1 \
+    GIT_DIR=/wrong GIT_WORK_TREE=/wrong FM_TEST_KEEP=retained \
+    bash -c 'export FM_TEST_LAUNCH_PID=$$; exec "$@"' _ "$relaunch" 'explicit home') \
+    || fail "configured fake Pi did not exec cleanly: $out"
+  expected=$(printf 'source HEAD: %s\nsource: %s\nhome: %s\nharness: pi\nfake pi: %s | %s | retained' \
+    "$revision" "$root" "$home" "$root" "$home")
+  assert_equals "$expected" "$out" 'printed revision before exec with explicit source/home'
+  assert_equals "$holder" "$(< "$home/state/.lock")" 'relaunch left stale lock untouched'
+  pass 'primary relaunch checks the live lock, strips worker overrides, and execs configured Pi from the printed revision'
+)
+
+test_primary_relaunch
+
 echo "# all fm-update tests passed"

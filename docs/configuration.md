@@ -1481,6 +1481,12 @@ The file is per home and is not inherited by secondmate homes.
 To stop following the branch, remove the file; a primary already ahead of `origin` is then reported as diverged until it is brought back by hand.
 The script's header owns the exact parsing and the per-home outcome lines.
 
+## Primary relaunch harness (config/primary-harness)
+
+The optional local, gitignored `config/primary-harness` holds one primary harness name, such as `pi`, for [`bin/fm-relaunch-primary.sh`](../bin/fm-relaunch-primary.sh).
+The file is per home, is not inherited, and does not affect crew or secondmate harness selection.
+For supported names and launching a home without a pin, see the script's `--help`.
+
 ## Secondmate routes (data/secondmates.md)
 
 Persistent secondmate routes live locally in `data/secondmates.md`.

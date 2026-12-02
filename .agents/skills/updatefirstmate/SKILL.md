@@ -94,7 +94,9 @@ Do not restart skipped homes or reconstruct an unreachable remote locally.
 
 If the updater reports changed instructions, reread `AGENTS.md` before further decisions, but do not claim this reloads skills/extensions.
 Persist open work and a handover containing intended source/head/home and remaining per-home actions.
-Primary activation is a separate human-owned fresh-process handover: the human quits the old primary normally, proves it exited, then launches a fresh ordinary process from the intended source with the same explicit home and no stale source/task overrides.
+Give the human one copyable command on one line: `bin/fm-relaunch-primary.sh <home>` from the intended source, or use that script's absolute path when starting elsewhere.
+Substitute the exact shell-quoted home and, if [`config/primary-harness`](../../../docs/configuration.md#primary-relaunch-harness-configprimary-harness) is absent, append the current primary's verified harness name.
+The human quits the old primary normally, proves it exited, and then runs the command.
 Do not self-restart the primary or launch a concurrent replacement.
 
 After that fresh launch, verify source/head/home, new process ownership, intended loaded resource paths and source/turnend/watch hashes.
