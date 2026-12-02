@@ -540,7 +540,14 @@ printf 'cooldown\n' > "$COOLDOWN_HOME/.fm-secondmate-home"
 cooldown_log="$COOLDOWN_HOME/state/.home-summary-refresh.log"
 cooldown_interval=5
 cooldown_error='refresh exceeded its 4-second deadline'
+cooldown_status="$COOLDOWN_HOME/state/cooldown-task.status"
+cat > "$HANGBIN/crew-state" <<'SH'
+#!/usr/bin/env bash
+printf '%s\n' 'state: working · source: run-step · validating (running)'
+SH
+chmod +x "$HANGBIN/crew-state"
 PATH="$HANGBIN:$FAKEBIN:$PATH" FM_TEST_REAL_JQ="$REAL_JQ" \
+  FM_CREW_STATE_BIN="$HANGBIN/crew-state" \
   FM_ROOT_OVERRIDE="$ROOT" FM_HOME="$COOLDOWN_HOME" \
   FM_SNAPSHOT_NOW="$NOW_ONE" FM_SNAPSHOT_NOW_EPOCH="$EPOCH_ONE" \
   FM_POLL=1 FM_HOME_SUMMARY_INTERVAL="$cooldown_interval" FM_HOME_SUMMARY_TIMEOUT=4 \
@@ -555,6 +562,14 @@ while ! grep -Fq "$cooldown_error" "$cooldown_log" 2>/dev/null; do
   i=$((i + 1))
 done
 first_failure=$(python3 -c 'import os,sys; print(int(os.stat(sys.argv[1]).st_mtime))' "$cooldown_log")
+printf 'working: validation is still running\n' >> "$cooldown_status"
+while ! grep -Fq "absorbed benign signal: $cooldown_status" "$COOLDOWN_HOME/state/.watch-triage.log" 2>/dev/null; do
+  kill -0 "$WATCH_PID" 2>/dev/null && [ "$(date +%s)" -lt "$((first_failure + cooldown_interval))" ] \
+    || fail "the watcher did not process the status append during cooldown"
+  sleep 0.1
+done
+[ "$(date +%s)" -lt "$((first_failure + cooldown_interval))" ] \
+  || fail "the watcher processed the status append too late to exercise cooldown"
 i=0
 while [ "$(grep -Fc "$cooldown_error" "$cooldown_log")" -lt 2 ]; do
   kill -0 "$WATCH_PID" 2>/dev/null && [ "$i" -lt 220 ] \
@@ -578,7 +593,7 @@ done
 kill "$WATCH_PID" >/dev/null 2>&1 || true
 wait "$WATCH_PID" >/dev/null 2>&1 || true
 WATCH_PID=
-pass "watcher backs off after a logged failure and publishes after recovery"
+pass "watcher backs off on polls and status changes and publishes after recovery"
 
 MKBIN="$TMP_ROOT/mkdir-hangbin"
 REAL_MKDIR=$(command -v mkdir)
