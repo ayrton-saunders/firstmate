@@ -3266,6 +3266,36 @@ test_historical_annotation_skips_announced_status() {
   pass "historical annotations replay nothing already announced and keep everything new"
 }
 
+test_torn_wake_tail_does_not_merge_or_survive_ack() {
+  local dir state queue generation
+  dir=$(make_case torn-tail)
+  state="$dir/state"
+  queue="$state/.wake-queue"
+  append_wake "$state" check original 'check: original'
+  printf '1\t2\t' >> "$queue"
+  append_wake "$state" check retry 'check: retry'
+  printf '1\tcheck\toriginal\tcheck: original\n2\tcheck\tretry\tcheck: retry\n' > "$dir/expected"
+  cut -f 2- "$queue" > "$dir/rows"
+  cmp -s "$dir/expected" "$dir/rows" || fail 'retry did not leave two clean, consecutive rows'
+
+  FM_STATE_OVERRIDE="$state" "$DRAIN" > "$dir/drain.out" 2> "$dir/drain.err" || fail 'presentation failed'
+  generation=$(awk '/^WAKE_ACK_REQUIRED:/ {print $NF}' "$dir/drain.err")
+  [ -n "$generation" ] || fail 'presentation omitted acknowledgement'
+  tail -n 1 "$queue" > "$dir/retained"
+  printf '1\t3\tcheck\ttorn\tcheck: incomplete payload' >> "$queue"
+  FM_STATE_OVERRIDE="$state" "$DRAIN" --ack-through 1 --recovery-generation "$generation" \
+    > "$dir/ack.out" 2> "$dir/ack.err" || fail 'partial acknowledgement failed'
+  cmp -s "$dir/retained" "$queue" || fail 'ack must keep the later complete row and discard the torn suffix'
+
+  printf '1\t1\tcheck\toriginal\tcheck: original\n1\t2\t' > "$dir/drained"
+  printf '1\t3\t' >> "$queue"
+  FM_STATE_OVERRIDE="$state" bash -c '. "$1"; fm_wake_restore_queue "$2"' _ "$ROOT/bin/fm-wake-lib.sh" "$dir/drained" \
+    || fail 'restore failed'
+  cut -f 2- "$queue" > "$dir/rows"
+  cmp -s "$dir/expected" "$dir/rows" || fail 'restore did not preserve the complete rows from both inputs'
+  pass 'wake queue: append, acknowledgement and restore preserve complete rows across torn tails'
+}
+
 test_wake_queue_prune_task() {
   local dir state queue
   dir=$(make_case prune)
@@ -3279,6 +3309,8 @@ test_wake_queue_prune_task() {
   append_wake "$state" stale "test:window-b" "stale: test:window-b"
   append_wake "$state" signal "task-b.status" "signal: $state/task-b.status"
   append_wake "$state" check "$state/task-b.check.sh" "check: $state/task-b.check.sh: merged: https://example.test/pr/2"
+  tail -n 3 "$queue" > "$dir/expected"
+  printf '1\t8\tcheck\ttorn\tcheck: incomplete payload' >> "$queue"
 
   FM_STATE_OVERRIDE="$state" bash -c '. "$0/bin/fm-wake-lib.sh"; fm_wake_queue_prune_task "$1" "$2" "$3"' "$ROOT" "$state" "task-a" "test:window-a" \
     || fail "fm_wake_queue_prune_task returned non-zero"
@@ -3291,6 +3323,7 @@ test_wake_queue_prune_task() {
   grep -F 'task-b.status' "$queue" >/dev/null || fail "prune removed status wake for task-b"
   grep -F 'task-b.check.sh' "$queue" >/dev/null || fail "prune removed check wake for task-b"
 
+  cmp -s "$dir/expected" "$queue" || fail 'prune must leave only the complete surviving rows'
   pass "fm_wake_queue_prune_task: prunes wakes for target task without touching other tasks"
 }
 
@@ -3894,6 +3927,7 @@ test_stale_ack_that_consumes_nothing_names_the_current_wake
 test_branch_stale_ack_that_consumes_nothing_names_its_granted_wake
 test_recovery_ack_failure_is_reported
 test_interruption_before_and_after_raw_commit
+test_torn_wake_tail_does_not_merge_or_survive_ack
 test_wake_queue_prune_task
 test_drain_rotates_orphaned_scratch
 test_secondmate_liveness_tick_relaunches_dead_endpoint_once

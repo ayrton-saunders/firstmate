@@ -320,7 +320,7 @@ mail_rollback_wake_locked() {
     return 1
   fi
   chmod 0600 "$tmp" 2>/dev/null || true
-  if ! mv -f -- "$tmp" "$FM_WAKE_QUEUE"; then
+  if ! _fm_wake_queue_replace_locked "$tmp" "$FM_WAKE_QUEUE"; then
     rm -f -- "$tmp"
     return 1
   fi
@@ -385,7 +385,7 @@ wake_for() {
     elif mail_record_evidence "$generation" "$id" "$tag"; then
       echo "fm-mail: wake for $id durably recorded after the queue rewrite failed" >&2
     else
-      echo "fm-mail: wake for $id could not be rolled back or durably recorded; the wake stays queued and the next poll heals it - a possible duplicate, never a lost mail" >&2
+      echo "fm-mail: wake for $id could not be rolled back or durably recorded; the next poll will heal or retry it - a possible duplicate, never a lost mail" >&2
       status=2
     fi
   else

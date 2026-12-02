@@ -11,6 +11,7 @@ set -u
 # shellcheck source=tests/lib.sh
 . "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
 
+fm_test_isolate_mail_python_stub
 MAIL="$ROOT/bin/fm-mail.sh"
 TMP_ROOT=$(fm_test_tmproot fm-mail)
 HOME_DIR="$TMP_ROOT/home"
@@ -521,6 +522,7 @@ SH
   printf 'uidvalidity=90009\n' > "$roll_home/state/.mail-seen"
   : > "$roll_home/state/.mail-woken"
   chmod 0400 "$roll_home/state/.mail-seen" "$roll_home/state/.mail-woken"
+  printf '1\t1\tcheck\tother\tcheck: keep this wake\n2\t' > "$roll_home/state/.wake-queue"
   [ -w "$roll_home/state/.mail-seen" ] && { echo "fixture unexpected: cursor still writable"; return 1; }
 
   local out rc=0
@@ -532,6 +534,9 @@ SH
   local wakeq
   wakeq=$(grep -c "check: mail 66" "$roll_home/state/.wake-queue" 2>/dev/null || true)
   expect_code 0 "$wakeq" "rolled-back wake must not stay queued without a durable record"
+  printf '1\t1\tcheck\tother\tcheck: keep this wake\n' > "$roll_home/expected-queue"
+  cmp -s "$roll_home/expected-queue" "$roll_home/state/.wake-queue" \
+    || fail 'rollback must retain the other complete row byte for byte'
 
   # Restore write access: the next poll must surface the mail fresh, exactly
   # once, as if the interrupted attempt never happened.
@@ -2122,7 +2127,7 @@ test_poll_retries_transient_fetch_and_surfaces_real_metadata() {
   homedir_bin="$retry_home/bin"
   mkdir -p "$homedir_bin" "$retry_home/state"
   [ -e "$homedir_bin/fm-wake-lib.sh" ] || ln -s "$ROOT/bin/fm-wake-lib.sh" "$homedir_bin/fm-wake-lib.sh"
-  real_py=$(command -v python3)
+  real_py=$FM_TEST_REAL_PYTHON
   harness="$TMP_ROOT/retry-poll-harness.py"
   control="$TMP_ROOT/retry-fetch-count"
   printf '0' > "$control"
@@ -2481,7 +2486,7 @@ test_poll_sanitizes_header_fields() {
   homedir_bin="$HOME_DIR/bin"
   mkdir -p "$homedir_bin"
   [ -e "$homedir_bin/fm-wake-lib.sh" ] || ln -s "$ROOT/bin/fm-wake-lib.sh" "$homedir_bin/fm-wake-lib.sh"
-  real_py=$(command -v python3)
+  real_py=$FM_TEST_REAL_PYTHON
   harness="$TMP_ROOT/sanitize-poll-harness.py"
 
   # Drive the real poll_list/clean path through a stubbed IMAP connection so a

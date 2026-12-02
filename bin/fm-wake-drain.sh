@@ -130,7 +130,7 @@ retire_unconsumable_rows_locked() {
       DRAIN_TMP=
       return 0
     fi
-    if _fm_atomic_replace "$DRAIN_TMP" "$FM_WAKE_QUEUE"; then
+    if _fm_wake_queue_replace_locked "$DRAIN_TMP" "$FM_WAKE_QUEUE"; then
       DRAIN_TMP=
       printf 'wake drain: retired %s unusable queue row(s) that carried no sequence to present or acknowledge:\n%s\n' \
         "$retired" "$unusable" >&2
@@ -854,6 +854,7 @@ else
   exit 1
 fi
 DRAIN_LOCK_HELD=true
+_fm_wake_queue_repair_tail_locked "$FM_WAKE_QUEUE" || exit 1
 rotate_scratch_locked
 [ "$ACTOR" = branch ] || reclaim_stale_branch_grant_locked || exit 1
 [ "$ACTOR" != main ] || retire_unconsumable_rows_locked
@@ -904,6 +905,7 @@ if [ -n "$ACK_THROUGH" ]; then
   fi
   fm_lock_acquire_wait "$FM_WAKE_QUEUE_LOCK"
   DRAIN_LOCK_HELD=true
+  _fm_wake_queue_repair_tail_locked "$FM_WAKE_QUEUE" || exit 1
   DRAIN_TMP=$(mktemp "$STATE/.wake-queue.ack.XXXXXX") || exit 1
   chmod 0600 "$DRAIN_TMP" || exit 1
   if [ "$ACTOR" = branch ]; then
@@ -972,7 +974,7 @@ if [ -n "$ACK_THROUGH" ]; then
       RECOVERY_ACK_MOVED=true
     fi
   fi
-  if ! _fm_atomic_replace "$DRAIN_TMP" "$FM_WAKE_QUEUE"; then
+  if ! _fm_wake_queue_replace_locked "$DRAIN_TMP" "$FM_WAKE_QUEUE"; then
     echo "wake drain: acknowledged wakes could not be consumed safely" >&2
     exit 1
   fi
