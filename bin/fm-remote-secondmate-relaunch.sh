@@ -11,8 +11,9 @@
 # the relaunch alone therefore leaves this file naming the runtime the mate
 # used to run, not the one it runs now.
 #
-# This wrapper is the missing other half. It runs the host-local relaunch
-# through bin/fm-on.sh exactly as secondmate-provisioning documents, then reads
+# This wrapper first requires bin/fm-config-push.sh to converge inherited
+# material for this mate. It then runs the host-local relaunch through
+# bin/fm-on.sh exactly as secondmate-provisioning documents, and reads
 # the confirmed harness, model, and effort back out of the endpoint's own
 # route report - the same read-back-from-the-endpoint shape bin/fm-spawn.sh
 # already uses when it first records a remote route - and republishes this
@@ -53,6 +54,11 @@ secondmate_registry_line_for_id "$REG" "$ID" || die "remote route is unavailable
 ROUTE_LINE=$SECONDMATE_REGISTRY_LINE
 SESSION=$SECONDMATE_REGISTRY_SESSION
 BINDING=$(secondmate_registry_parent_binding "$META") || die "parent binding is invalid"
+if ! PUSH_OUT=$(FM_REMOTE_EXPECTED_PARENT_BINDING="$BINDING" FM_REMOTE_EXPECTED_ROUTE_LINE="$ROUTE_LINE" \
+  "$SCRIPT_DIR/fm-config-push.sh" --remote "$ID" </dev/null 2>&1); then
+  printf 'error: inherited config push failed for %s; relaunch not attempted\n%s\n' "$ID" "$PUSH_OUT" >&2
+  exit 1
+fi
 RELAUNCH_OUT=$(FM_REMOTE_EXPECTED_PARENT_BINDING="$BINDING" FM_REMOTE_EXPECTED_ROUTE_LINE="$ROUTE_LINE" "$SCRIPT_DIR/fm-on.sh" "$ID" fm-remote-secondmate-control.sh \
   relaunch "$ID" "$HARNESS" "$MODEL" "$EFFORT" </dev/null 2>&1) || {
   rc=$?

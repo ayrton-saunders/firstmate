@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Push declared inherited local material to live secondmate homes.
-# Usage: fm-config-push.sh [--help]
+# Usage: fm-config-push.sh [--remote <secondmate-id> | --help]
 #
 # Mid-session convergence for inherited local material such as
 # config/crew-dispatch.json, config/backend, or data/captain-shared.md updates.
@@ -15,15 +15,17 @@
 # obligation across a partial, unknown, or killed completion. Unchanged homes send no
 # reread unless a previous reread is still owed. For local routes only,
 # data/captain-shared.md-only updates send no new reread pointer.
-# Warnings-only skips exit 0; real propagation or reread-send errors exit non-zero.
+# Warnings-only skips exit 0 in the all-homes sweep; --remote requires a
+# matching live remote home. Real propagation or reread-send errors exit non-zero.
 set -u
 
 usage() {
   cat <<'EOF'
-Usage: fm-config-push.sh [--help]
+Usage: fm-config-push.sh [--remote <secondmate-id> | --help]
 
 Push the primary firstmate home's declared inherited local material into each
-live secondmate home.
+live secondmate home. With --remote, push only the named live remote secondmate
+and fail if it cannot be selected.
 
 This is local-material-only:
   - does not fast-forward tracked files
@@ -47,15 +49,21 @@ Environment overrides follow the rest of firstmate:
 EOF
 }
 
+remote_id=
 case "${1:-}" in
   -h|--help)
     usage
     exit 0
     ;;
+  --remote)
+    [ "$#" -eq 2 ] || { usage >&2; exit 2; }
+    remote_id=$2
+    case "$remote_id" in ''|*[!A-Za-z0-9._-]*) echo 'error: invalid secondmate id' >&2; exit 2 ;; esac
+    ;;
   "")
     ;;
   *)
-    echo "usage: fm-config-push.sh [--help]" >&2
+    usage >&2
     exit 2
     ;;
 esac
@@ -106,23 +114,30 @@ cleanup() {
 trap cleanup EXIT
 
 live_secondmate_meta_records "$STATE" "$SECONDMATES_MD" > "$records"
-if [ ! -s "$records" ]; then
+if [ -z "$remote_id" ] && [ ! -s "$records" ]; then
   echo "config-push: no live secondmate homes found"
   exit 0
 fi
 
-echo "config-push: $FM_HOME -> live secondmate homes"
+if [ -n "$remote_id" ]; then
+  printf 'config-push: %s -> remote secondmate %s\n' "$FM_HOME" "$remote_id"
+else
+  echo "config-push: $FM_HOME -> live secondmate homes"
+fi
 
 seen_homes=""
 errors=0
+remote_found=0
 while IFS='|' read -r id home _window meta; do
   [ -n "$id" ] || continue
+  [ -z "$remote_id" ] || [ "$id" = "$remote_id" ] || continue
   if [ -z "$home" ]; then
     printf 'secondmate %s: skipped - no home= in %s and no registry home\n' "$id" "$meta"
     continue
   fi
   remote_host=$(fm_meta_get "$meta" remote_host)
   if [ -n "$remote_host" ]; then
+    remote_found=1
     printf 'secondmate %s (%s:%s):\n' "$id" "$remote_host" "$home"
     remote_lock=$(fm_remote_inherit_transaction_lock_path "$STATE" "$id" 2>/dev/null || true)
     if [ -z "$remote_lock" ] || ! fm_lock_acquire_wait "$remote_lock"; then
@@ -180,6 +195,7 @@ while IFS='|' read -r id home _window meta; do
     fm_lock_release "$remote_lock" || true
     continue
   fi
+  [ -z "$remote_id" ] || continue
   if ! validate_secondmate_home "$id" "$home"; then
     printf 'secondmate %s (%s): skipped - unsafe home: %s\n' "$id" "$home" "$VALIDATION_ERROR"
     continue
@@ -260,5 +276,9 @@ while IFS='|' read -r id home _window meta; do
   fm_lock_release "$home_lock" || true
 done < "$records"
 
+if [ -n "$remote_id" ] && [ "$remote_found" -eq 0 ]; then
+  printf 'error: no live remote secondmate home found for %s\n' "$remote_id" >&2
+  exit 1
+fi
 [ "$errors" -eq 0 ] || exit 1
 exit 0

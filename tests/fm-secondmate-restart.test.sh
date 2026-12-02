@@ -255,7 +255,7 @@ run_restart() {  # <case-dir> <args...>
   env PATH="$dir/fakebin:$PATH" FM_HOME="$dir/home" FM_FAKE_DIR="$dir/fake" \
     FM_ROOT_OVERRIDE="$ROOT" FM_STATE_OVERRIDE="$dir/home/state" \
     FM_DATA_OVERRIDE="$dir/home/data" FM_CONFIG_OVERRIDE="$dir/home/config" \
-    FM_PROJECTS_OVERRIDE="$dir/home/projects" \
+    FM_PROJECTS_OVERRIDE="$dir/home/projects" FM_INHERITABLE_CONFIG=codex-approval-mode \
     FM_SPAWN_NO_GUARD=1 FM_SECONDMATE_PERSIST_POLL=1 \
     FM_SECONDMATE_PERSIST_WAIT="${FM_TEST_PERSIST_WAIT:-30}" \
     FM_CONTROL_POLL=0.01 FM_CONTROL_EXIT_WAIT=0.05 FM_CONTROL_LAUNCH_WAIT=0.05 \
@@ -487,6 +487,14 @@ while :; do
     *) break ;;
   esac
 done
+if [ "${rargs[0]:-}" = fm-remote-inherit.sh ]; then
+  case "${rargs[1]:-}" in
+    generation) printf '0\n' ;;
+    absent) printf 'unchanged: %s\n' "${rargs[2]}" ;;
+    *) exit 93 ;;
+  esac
+  exit 0
+fi
 case "${rargs[1]:-}" in
   send-stdin)
     # Model the live remote mate: act on the instruction and report back on the
@@ -499,6 +507,24 @@ case "${rargs[1]:-}" in
     ;;
   relaunch)
     case "${FM_FAKE_SSH_MODE:-ok}" in
+      wait-for-local)
+        : > "$FM_FAKE_DIR/remote-relaunch-start"
+        # Answer the local persist request only while this remote hop is in
+        # flight, so overlap does not depend on the prelaunch push duration.
+        for ((i=0; i<300; i++)); do
+          corr=$(grep -hoE 'corr=[0-9a-f]{16}' "$FM_HOME/state/sm2.inbox/"*.msg 2>/dev/null | head -1)
+          [ -z "$corr" ] || break
+          /bin/sleep 0.1
+        done
+        [ -n "$corr" ] || exit 94
+        printf 'done [%s]: open records written down\n' "$corr" >> "$FM_HOME/state/sm2.status"
+        for ((i=0; i<300; i++)); do
+          [ ! -e "$FM_FAKE_DIR/local-relaunch-during-remote" ] || break
+          /bin/sleep 0.1
+        done
+        [ -e "$FM_FAKE_DIR/local-relaunch-during-remote" ] || exit 95
+        : > "$FM_FAKE_DIR/remote-relaunch-end"
+        ;;
       slow-relaunch)
         : > "$FM_FAKE_DIR/remote-relaunch-start"
         /bin/sleep 2
@@ -767,14 +793,13 @@ test_post_stop_failure_is_reported_unreached() {
 test_relaunches_do_not_block_persist_polling() {
   local dir out rc
   dir=$(new_case relaunch-polling)
-  setup_remote_case "$dir" sm1 slow-relaunch
+  setup_remote_case "$dir" sm1 wait-for-local
   add_local_mate "$dir" sm2
   printf -- '- sm2 - local domain (home: %s; scope: things; projects: p; added 2026-09-03)\n' \
     "$dir/sm2-home" >> "$dir/home/data/secondmates.md"
   export FM_FAKE_ANSWER_STATUS="$dir/home/state/sm1.status"
-  arm_answer "$dir" sm2
 
-  out=$(FM_TEST_PERSIST_WAIT=5 run_restart "$dir" sm1 sm2); rc=$?
+  out=$(run_restart "$dir" sm1 sm2); rc=$?
   unset FM_FAKE_ANSWER_STATUS
 
   expect_code 0 "$rc" "both confirmed mates should restart independently"$'\n'"$out"
@@ -800,13 +825,16 @@ test_unpublished_worker_result_is_accounted_for() {
   driver=$!
   result_dir=
   i=0
-  while [ "$i" -lt 200 ]; do
+  while [ "$i" -lt 300 ]; do
     result_dir=$(find "$dir/home/state" -maxdepth 1 -type d -name '.secondmate-restart.*' -print -quit)
     [ -e "$dir/fake/remote-relaunch-start" ] && [ -n "$result_dir" ] && break
-    /bin/sleep 0.01
+    /bin/sleep 0.1
     i=$((i + 1))
   done
-  [ -n "$result_dir" ] || { kill "$driver" 2>/dev/null || true; fail "restart result directory never appeared"; }
+  if [ ! -e "$dir/fake/remote-relaunch-start" ] || [ -z "$result_dir" ]; then
+    kill "$driver" 2>/dev/null || true
+    fail "remote relaunch did not start with a result directory"
+  fi
   rm -rf -- "$result_dir"
   i=0
   while kill -0 "$driver" 2>/dev/null && [ "$i" -lt 400 ]; do

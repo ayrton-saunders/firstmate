@@ -25,7 +25,8 @@ command -v perl >/dev/null 2>&1 || { echo "skip: perl not found"; exit 0; }
 TMP=$(fm_test_tmproot fm-remote-secondmate-relaunch)
 HOME_DIR="$TMP/home"
 FAKEBIN=$(fm_fakebin "$TMP/fake")
-mkdir -p "$HOME_DIR/data" "$HOME_DIR/state" "$HOME_DIR/config"
+REMOTE_HOME="$TMP/remote-home"
+mkdir -p "$HOME_DIR/data" "$HOME_DIR/state" "$HOME_DIR/config" "$REMOTE_HOME/config"
 
 printf -- '- ios - iOS delivery (host: remote-mac; root: /srv/fm; home: /srv/fm-home; scope: iOS; projects: alpha; added 2026-08-01)\n' \
   > "$HOME_DIR/data/secondmates.md"
@@ -71,8 +72,26 @@ command_fields=$(perl -MMIME::Base64=decode_base64 -e '
 IFS=$'\t' read -r cmd action id harness model effort <<EOF
 $command_fields
 EOF
+export FM_HOME="$FM_FAKE_REMOTE_HOME"
+if [ "$cmd" = fm-remote-inherit.sh ]; then
+  if [ "$FM_FAKE_RELAUNCH_MODE" = fail-push ] && [ "$action" = put ]; then
+    echo 'injected inheritance failure' >&2
+    exit 1
+  fi
+  if [ "$action" = generation ]; then
+    exec "$FM_FAKE_INHERIT" generation
+  fi
+  exec "$FM_FAKE_INHERIT" "$action" "$id" "$harness" "$model" "$effort"
+fi
 [ "$cmd" = fm-remote-secondmate-control.sh ] || exit 93
+[ "$id" = ios ] || exit 94
+[ "$action" != send-stdin ] || exit 0
 [ "$action" = relaunch ] || exit 94
+if [ -f "$FM_HOME/config/codex-approval-mode" ]; then
+  cp "$FM_HOME/config/codex-approval-mode" "$FM_HOME/approval-at-relaunch"
+else
+  printf 'absent\n' > "$FM_HOME/approval-at-relaunch"
+fi
 case "$FM_FAKE_RELAUNCH_MODE" in
   refuse)
     printf 'error: unverified remote secondmate harness: %s\n' "$harness" >&2
@@ -99,8 +118,48 @@ chmod +x "$FAKEBIN/fake-ssh"
 run_relaunch() {  # <args...>
   env FM_HOME="$HOME_DIR" FM_SSH_BIN="$FAKEBIN/fake-ssh" \
     FM_FAKE_RELAUNCH_MODE="${FM_FAKE_RELAUNCH_MODE:-}" \
+    FM_FAKE_INHERIT="$ROOT/bin/fm-remote-inherit.sh" \
+    FM_FAKE_REMOTE_HOME="$REMOTE_HOME" \
+    FM_INHERITABLE_CONFIG=codex-approval-mode FM_SEND_SETTLE=0 \
     "$ROOT/bin/fm-remote-secondmate-relaunch.sh" "$@" 2>&1
 }
+
+# --- relaunch sees inherited changes and removals, and refuses a failed push ---
+reset_meta
+# A sibling route cannot be contacted successfully by this fixture, and must
+# not gate a relaunch of ios.
+printf -- '- sibling - Other delivery (host: sibling-mac; root: /srv/fm; home: /srv/sibling; scope: other; projects: alpha; added 2026-08-01)\n' \
+  >> "$HOME_DIR/data/secondmates.md"
+awk '{gsub(/ios/, "sibling"); gsub(/remote-mac/, "sibling-mac"); gsub(/fm-home/, "sibling"); print}' \
+  "$HOME_DIR/state/ios.meta" > "$HOME_DIR/state/sibling.meta"
+printf 'bypass\n' > "$REMOTE_HOME/config/codex-approval-mode"
+printf 'approve-for-me\n' > "$HOME_DIR/config/codex-approval-mode"
+OUT=$(run_relaunch ios codex - -); RC=$?
+expect_code 0 "$RC" "a remote relaunch with an inherited change should succeed"$'\n'"$OUT"
+grep -Fxq 'approve-for-me' "$REMOTE_HOME/approval-at-relaunch" \
+  || fail "the changed approval mode was not in place at relaunch"
+pass "a remote relaunch sees the changed inherited approval mode"
+
+rm -f "$HOME_DIR/config/codex-approval-mode" "$REMOTE_HOME/approval-at-relaunch"
+OUT=$(run_relaunch ios codex - -); RC=$?
+expect_code 0 "$RC" "a remote relaunch with an inherited removal should succeed"$'\n'"$OUT"
+grep -Fxq 'absent' "$REMOTE_HOME/approval-at-relaunch" \
+  || fail "the removed approval mode was still in place at relaunch"
+pass "a remote relaunch sees removal of the inherited approval mode"
+
+rm -f "$REMOTE_HOME/approval-at-relaunch"
+printf 'approve-for-me\n' > "$HOME_DIR/config/codex-approval-mode"
+cp "$HOME_DIR/state/ios.meta" "$TMP/ios-before-push-failure.meta"
+OUT=$(FM_FAKE_RELAUNCH_MODE=fail-push run_relaunch ios claude - -); RC=$?
+[ "$RC" -ne 0 ] || fail "a failed config push must refuse the relaunch"
+assert_contains "$OUT" 'inherited config push failed for ios; relaunch not attempted' \
+  "the failure should explain why the mate did not relaunch"
+assert_contains "$OUT" 'injected inheritance failure' "the push failure reason should reach the caller"
+assert_absent "$REMOTE_HOME/approval-at-relaunch" "a failed config push reached the host relaunch"
+cmp -s "$TMP/ios-before-push-failure.meta" "$HOME_DIR/state/ios.meta" \
+  || fail "a failed config push must not touch the parent's route record"
+rm -f "$HOME_DIR/config/codex-approval-mode"
+pass "a failed inherited config push refuses remote relaunch"
 
 # --- a successful relaunch republishes the parent's own route record --------
 reset_meta

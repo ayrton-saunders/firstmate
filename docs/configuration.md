@@ -1685,7 +1685,8 @@ The CLI reference documents the one file-or-JSON flag, the settings page documen
 Firstmate-built, pane-backed Codex crewmate, scout, and secondmate commands default to `--dangerously-bypass-approvals-and-sandbox`.
 The local, gitignored `config/codex-approval-mode` accepts one whitespace-trimmed token: absent or `bypass` retains that default; `approve-for-me` selects `--approve-for-me` unless [restricted mode](#codex-permission-mode-configcodex-permission-mode) takes precedence.
 `fm-spawn.sh` validates the file even when launching a different harness.
-Malformed values and unreadable files refuse before spawn mutation, and the setting applies to relaunches and is inherited into secondmate homes.
+Malformed values and unreadable files refuse before spawn mutation.
+The setting applies to relaunches and is inherited into secondmate homes; an [explicit remote relaunch](remote-secondmates.md#sync-update-and-retirement) starts only after a successful inherited config push to that mate.
 For T3 Code, see [provider launch limits](t3code-backend.md#active-limits).
 The fallback uses a model reviewer in the workspace-write sandbox, which starts with network access disabled and reviews writes outside the working directory.
 It remedies a managed policy that leaves bypass launches with user-reviewed approvals even when its sandbox bypass applies.
