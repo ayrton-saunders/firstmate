@@ -1,31 +1,29 @@
 #!/usr/bin/env bash
 # Human-owned primary activation after an update. Never stops a session.
-# Usage: fm-relaunch-primary.sh <home> [harness]
+# Usage: fm-relaunch-primary.sh <home> <harness>
 # Invoke the copy in the intended Git checkout. <home> is required; relative
-# paths resolve from the caller's directory. An optional harness supplies the
-# selection only when <home>/config/primary-harness has not been set.
+# paths resolve from the caller's directory.
 set -eu
 
 refuse() { printf 'fm-relaunch-primary: %s\n' "$*" >&2; exit 1; }
 
 if [ "${1:-}" = --help ] && [ "$#" -eq 1 ]; then
-  printf '%s\n' 'Usage: fm-relaunch-primary.sh <home> [harness]' \
+  printf '%s\n' 'Usage: fm-relaunch-primary.sh <home> <harness>' \
     'Run the copy in the intended checkout after quitting the old primary.' \
-    'Use config/primary-harness in that home, or supply the harness if unconfigured.' \
     'Harnesses: claude, codex, opencode, pi, pi-signed, grok, kimi, cursor, omp, agy.'
   exit 0
 fi
 uid=$(id -u) || refuse 'cannot determine effective user'
 [ "$EUID" -ne 0 ] && [ "$uid" != 0 ] || refuse 'do not launch a primary as root'
-[ "$#" -ge 1 ] && [ "$#" -le 2 ] && [ -n "$1" ] || refuse 'expected <home> [harness]; see --help'
+[ "$#" -eq 2 ] && [ -n "$1" ] || refuse 'expected <home> <harness>; see --help'
 
 # Keep user preferences and credentials, not inherited path or session identity.
 unset CDPATH FM_ROOT_OVERRIDE FM_ROOT FM_STATE_OVERRIDE FM_DATA_OVERRIDE \
   FM_CONFIG_OVERRIDE FM_PROJECTS_OVERRIDE FM_TASK_ID FM_TASK_INBOX \
   FM_SUPERVISION_ACTOR FM_SUPERVISION_PRIMARY_HARNESS FM_SESSIONSTART_SUPERVISOR_PID \
   FM_BRANCH_REPORT_TURN FM_WATCH_PREDECESSOR_ARM_PID COMPACT_ADVISER_DISABLE \
-  FM_PI_HARNESS FM_OMP_HARNESS FM_HERMES_HARNESS CLAUDECODE CLAUDE_PID \
-  CLAUDE_CODE_SESSION_ID PI_CODING_AGENT GROK_AGENT CURSOR_AGENT CURSOR_INVOKED_AS \
+  GOTMPDIR TRACEPARENT LAVISH_AXI_HOST FM_PI_HARNESS FM_OMP_HARNESS FM_HERMES_HARNESS \
+  CLAUDECODE CLAUDE_PID CLAUDE_CODE_SESSION_ID PI_CODING_AGENT GROK_AGENT CURSOR_AGENT CURSOR_INVOKED_AS \
   GEMINI_CLI ATLASSIAN_AGENT_TYPE ROVODEV_CLI
 
 SCRIPT_DIR=$(cd -P -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)
@@ -41,17 +39,10 @@ prefix=$(git rev-parse --show-prefix) || refuse "not in a Git checkout: $root"
 [ -z "$prefix" ] || refuse "not at a Git checkout root: $root"
 revision=$(git rev-parse --verify HEAD) || refuse "cannot resolve source HEAD in $root"
 
-pin="$home/config/primary-harness"
-harness=${2:-}
-if [ -e "$pin" ] || [ -L "$pin" ]; then
-  [ -f "$pin" ] || refuse "not a file: $pin"
-  configured=$(cat "$pin") || refuse "cannot read $pin"
-  [ -z "$harness" ] || [ "$harness" = "$configured" ] || refuse "harness argument disagrees with $pin"
-  harness=$configured
-fi
+harness=$2
 case "$harness" in
   claude|codex|opencode|pi|pi-signed|grok|kimi|cursor|omp|agy) ;;
-  *) refuse 'select a supported primary harness in config/primary-harness or see --help' ;;
+  *) refuse 'select a supported primary harness; see --help' ;;
 esac
 
 state="$home/state"
@@ -60,13 +51,14 @@ if [ -e "$state" ] || [ -L "$state" ]; then
 fi
 # shellcheck source=bin/fm-session-lock-lib.sh
 . "$SCRIPT_DIR/fm-session-lock-lib.sh"
-fm_session_lock_inspect "$state"
-case "$FM_LOCK_INSPECT_STATE" in
-  free) [ ! -L "$state/.lock" ] || refuse "cannot verify session lock: $state/.lock" ;;
-  stale) ;;
-  held) refuse "primary still holds the session lock (PID $FM_LOCK_INSPECT_PID); quit it normally first" ;;
-  *) refuse "cannot verify that the session lock is free: $state/.lock" ;;
-esac
+lock="$state/.lock"
+if [ -e "$lock" ] || [ -L "$lock" ]; then
+  [ -f "$lock" ] && [ ! -L "$lock" ] || refuse "cannot verify session lock: $lock"
+  lock_pid=$(cat "$lock" 2>/dev/null) || refuse "cannot read session lock: $lock"
+  if fm_session_lock_pid_blocks_reclaim "$lock_pid"; then
+    refuse "primary still holds the session lock (PID $lock_pid); quit it normally first"
+  fi
+fi
 
 bin=$harness
 args=()

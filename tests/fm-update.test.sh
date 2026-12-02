@@ -995,20 +995,22 @@ test_primary_relaunch() (
 #!/usr/bin/env bash
 printf '%s\n' "$FM_TEST_UID"
 SH
-  cat > "$fakebin/pi" <<'SH'
+  cat > "$fakebin/opencode" <<'SH'
 #!/usr/bin/env bash
 for var in FM_ROOT_OVERRIDE FM_ROOT FM_STATE_OVERRIDE FM_DATA_OVERRIDE FM_CONFIG_OVERRIDE \
   FM_PROJECTS_OVERRIDE FM_TASK_ID FM_TASK_INBOX FM_SUPERVISION_ACTOR FM_PI_HARNESS \
   FM_SUPERVISION_PRIMARY_HARNESS FM_SESSIONSTART_SUPERVISOR_PID COMPACT_ADVISER_DISABLE \
-  CLAUDECODE GIT_DIR GIT_WORK_TREE; do
-  if [ "${!var+x}" ]; then printf 'leaked %s\n' "$var"; exit 4; fi
+  GOTMPDIR TRACEPARENT LAVISH_AXI_HOST CLAUDECODE GIT_DIR GIT_WORK_TREE; do
+  if [ "${!var+x}" ]; then printf 'leaked %s during %s\n' "$var" "$*" >&2; exit 4; fi
 done
-[ "$$" = "$FM_TEST_LAUNCH_PID" ] || exit 5
-printf 'fake pi: %s | %s | %s\n' "$(pwd -P)" "$FM_HOME" "$FM_TEST_KEEP"
+[ "$FM_TEST_KEEP" = retained ] || exit 5
+if [ "$#" -eq 1 ] && [ "$1" = --version ]; then printf '2.0.0\n'; exit 0; fi
+[ "$#" -eq 1 ] && [ "$1" = --standalone ] && [ "$$" = "$FM_TEST_LAUNCH_PID" ] || exit 6
+printf 'fake opencode: %s | %s | %s\n' "$(pwd -P)" "$FM_HOME" "$FM_TEST_KEEP"
 SH
-  chmod +x "$fakebin/id" "$fakebin/pi"
+  chmod +x "$fakebin/id" "$fakebin/opencode"
   export PATH="$fakebin:$PATH" FM_TEST_UID=0
-  if out=$("$relaunch" "$home" 2>&1); then fail 'root launch was allowed'; fi
+  if out=$("$relaunch" "$home" opencode 2>&1); then fail 'root launch was allowed'; fi
   assert_contains "$out" 'do not launch a primary as root' 'root-specific refusal'
   assert_not_contains "$out" 'source HEAD:' 'root refused before launch'
   pass 'primary relaunch refuses root'
@@ -1017,6 +1019,8 @@ SH
     exit 0
   fi
   export FM_TEST_UID=501
+  if out=$("$relaunch" "$home" 2>&1); then fail 'launch accepted an omitted harness'; fi
+  assert_contains "$out" 'expected <home> <harness>' 'harness argument required despite old pin'
 
   # Real process evidence, not a stub of the session-lock verdict.
   ln -s "$(command -v bash)" "$fakebin/claude" || fail 'fake holder alias'
@@ -1031,7 +1035,7 @@ SH
     sleep 0.05
   done
   assert_equals "$holder" "$(< "$home/state/.lock")" 'live holder recorded its PID'
-  if out=$(FM_STATE_OVERRIDE="$world/other-state" "$relaunch" "$home" 2>&1); then
+  if out=$(FM_STATE_OVERRIDE="$world/other-state" "$relaunch" "$home" opencode 2>&1); then
     fail 'launch was allowed with the session lock held'
   fi
   assert_contains "$out" "primary still holds the session lock (PID $holder)" 'held-lock refusal'
@@ -1040,25 +1044,33 @@ SH
   kill "$holder" && wait "$holder" 2>/dev/null
   trap - EXIT
 
-  # Leave the stale lock where it is. Run from outside the code checkout and
-  # verify that the printed revision precedes exec in the same process.
+  sleep 30 &
+  reused=$!
+  trap 'kill "$reused" 2>/dev/null; wait "$reused" 2>/dev/null' EXIT
   root=$(cd -P "$ROOT" && pwd -P)
   revision=$(git -C "$root" rev-parse HEAD) || fail 'fixture checkout revision'
-  out=$(cd "$world" && env FM_HOME=/wrong FM_ROOT_OVERRIDE=/wrong FM_ROOT=/wrong \
-    FM_STATE_OVERRIDE=/wrong FM_DATA_OVERRIDE=/wrong FM_CONFIG_OVERRIDE=/wrong \
-    FM_PROJECTS_OVERRIDE=/wrong FM_TASK_ID=worker FM_TASK_INBOX=/wrong \
-    FM_SUPERVISION_ACTOR=branch FM_PI_HARNESS=pi-signed FM_SUPERVISION_PRIMARY_HARNESS=claude \
-    FM_SESSIONSTART_SUPERVISOR_PID=1 COMPACT_ADVISER_DISABLE=1 CLAUDECODE=1 \
-    GIT_DIR=/wrong GIT_WORK_TREE=/wrong FM_TEST_KEEP=retained \
-    bash -c 'export FM_TEST_LAUNCH_PID=$$; exec "$@"' _ "$relaunch" 'explicit home') \
-    || fail "configured fake Pi did not exec cleanly: $out"
-  expected=$(printf 'source HEAD: %s\nsource: %s\nhome: %s\nharness: pi\nfake pi: %s | %s | retained' \
+  expected=$(printf 'source HEAD: %s\nsource: %s\nhome: %s\nharness: opencode\nfake opencode: %s | %s | retained' \
     "$revision" "$root" "$home" "$root" "$home")
-  assert_equals "$expected" "$out" 'printed revision before exec with explicit source/home'
-  assert_equals "$holder" "$(< "$home/state/.lock")" 'relaunch left stale lock untouched'
-  pass 'primary relaunch checks the live lock, strips worker overrides, and execs configured Pi from the printed revision'
+  for pid in "$holder" "$reused"; do
+    printf '%s\n' "$pid" > "$home/state/.lock"
+    out=$(cd "$world" && env FM_HOME=/wrong FM_ROOT_OVERRIDE=/wrong FM_ROOT=/wrong \
+      FM_STATE_OVERRIDE=/wrong FM_DATA_OVERRIDE=/wrong FM_CONFIG_OVERRIDE=/wrong \
+      FM_PROJECTS_OVERRIDE=/wrong FM_TASK_ID=worker FM_TASK_INBOX=/wrong \
+      FM_SUPERVISION_ACTOR=branch FM_PI_HARNESS=pi-signed FM_SUPERVISION_PRIMARY_HARNESS=claude \
+      FM_SESSIONSTART_SUPERVISOR_PID=1 COMPACT_ADVISER_DISABLE=1 CLAUDECODE=1 \
+      GOTMPDIR=/worker/gotmp TRACEPARENT=worker-trace LAVISH_AXI_HOST=worker-browser \
+      GIT_DIR=/wrong GIT_WORK_TREE=/wrong FM_TEST_KEEP=retained \
+      bash -c 'export FM_TEST_LAUNCH_PID=$$; exec "$@"' _ "$relaunch" 'explicit home' opencode 2>&1) \
+      || fail "explicit OpenCode did not exec cleanly with recorded PID $pid: $out"
+    assert_equals "$expected" "$out" 'printed revision before exec with explicit source/home/harness'
+    assert_equals "$pid" "$(< "$home/state/.lock")" 'relaunch left reclaimable lock untouched'
+  done
+  kill -0 "$reused" 2>/dev/null || fail 'reused PID did not stay live'
+  kill "$reused" && wait "$reused" 2>/dev/null
+  trap - EXIT
+  pass 'primary relaunch refuses a live holder, accepts dead or reused PIDs, and probes and execs the explicit harness with a clean environment'
 )
 
-test_primary_relaunch
+test_primary_relaunch || exit "$?"
 
 echo "# all fm-update tests passed"
