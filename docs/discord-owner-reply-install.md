@@ -173,6 +173,23 @@ A rare acknowledgement followed seconds later by the final is accepted.
 Publication is not delivery proof.
 The installed release's [contextual acknowledgement contract](https://github.com/ayrton-saunders/firstmate-discord/blob/main/deploy/PARENT-CONNECTION.md#contextual-acknowledgement) owns typing, delivery ordering and unresolved-post recovery.
 
+## Optional Discord health watch (inactive by default)
+
+Activation is a separate owner decision, not part of installing or testing the parent commands.
+Before enabling it, confirm the selected domain, installed parent health executable and manifest, and the existing allowed read-only operations route for transport with the deployment owner.
+The transport route must fix the remote role and manifest and forward the single JSON answer and exit status without interactive authentication.
+If that contract cannot be confirmed, leave the watch off; do not substitute a general shell route, add privileges or change credentials.
+
+On the owning Firstmate home only, install the reviewed binding atomically in its resolved config directory after reading `python3 -I /absolute/installed/firstmate-source/bin/fm-discord-health.py --help` for the exact schema and command contract.
+Do not copy the binding to other homes or reuse the dispatch or acknowledgement switches.
+The running watch samples both sides independently, best-effort once a minute; it alerts after two failures and reports recovery after two good answers for the same side.
+A read failure is not evidence that the bot crashed, and a healthy answer is not proof of message delivery.
+Relay actionable outages and recoveries through the existing non-Discord supervision channel, not through the bot under watch.
+
+To roll back, remove the binding or atomically replace it with the disabled form while leaving both Discord services unchanged.
+Once the watch sees the disable, it resets the incident baseline without a recovery notice; previously queued notices still go through normal handling.
+For a clean reset, leave the binding disabled until the running watcher has had a cycle to observe it before separately re-enabling it.
+
 ## Local qualification and the excluded test
 
 These are development checks, not owner authorization to run the installation steps.
