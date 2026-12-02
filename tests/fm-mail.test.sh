@@ -510,7 +510,7 @@ test_poll_rolls_back_wake_without_durable_record() {
   cat > "$fakebin/fm-test-mail-python3" <<'SH'
 #!/usr/bin/env bash
 printf 'uidvalidity\t90009\n'
-printf '66\t2026-09-05T00:00:00Z\nalice@example.com\tHello\n'
+printf '66\t2026-09-05T00:00:00Z\talice@example.com\tHello\n'
 SH
   chmod +x "$fakebin/fm-test-mail-python3"
 
@@ -547,11 +547,12 @@ SH
     "$MAIL" poll 2>&1) || rc=$?
   expect_code 0 "$rc" "retry poll must succeed"
   assert_contains "$out" "woke for 66" "retry poll surfaces the mail exactly once"
-  wakeq=$(grep -c "check: mail 66" "$roll_home/state/.wake-queue" 2>/dev/null || true)
-  expect_code 1 "$wakeq" "retry poll appends exactly one wake for uid 66"
+  assert_equals $'uidvalidity=90009\n66' "$(< "$roll_home/state/.mail-seen")" 'poll records only UID 66'
+  assert_equals $'other\tcheck: keep this wake\nmail:90009/66\tcheck: mail 66 - mail from alice@example.com - Hello' \
+    "$(cut -f4- "$roll_home/state/.wake-queue")" 'poll appends exactly the complete fixture wake'
   FM_HOME="$roll_home" "$ROOT/bin/fm-wake-drain.sh" > "$roll_home/drain.out" 2> "$roll_home/drain.err" \
     || fail 'drain must present the republished mail wake'
-  assert_contains "$(< "$roll_home/drain.out")" 'check: mail 66' 'drain presents the retried wake'
+  assert_contains "$(< "$roll_home/drain.out")" 'check: mail 66 - mail from alice@example.com - Hello' 'drain presents the retried wake'
   assert_not_contains "$(< "$roll_home/drain.out")" 'torn mail payload' 'drain does not present the torn wake'
   pass "fm-mail: a torn wake is not healed as published and can be retried"
 }
@@ -2293,6 +2294,33 @@ SH
   pass "fm-mail: heal failure with unseen mail fails the poll instead of re-waking"
 }
 
+test_poll_requires_readable_queue_before_healing() {
+  local fakebin home out rc=0
+  fakebin=$(fm_fakebin "$TMP_ROOT")
+  home="$TMP_ROOT/heal-unsynced-home"
+  mkdir -p "$home/state"
+  cat > "$fakebin/fm-test-mail-python3" <<'SH'
+#!/usr/bin/env bash
+printf 'uidvalidity\t90009\n55\t2026-09-05T00:00:00Z\talice@example.com\tHello\n'
+SH
+  chmod +x "$fakebin/fm-test-mail-python3"
+  printf 'uidvalidity=90009\n' > "$home/state/.mail-seen"
+  printf '1\t1\tcheck\tmail:90009/55\tcheck: mail 55 - mail from alice@example.com - Hello\n' > "$home/expected"
+  cp "$home/expected" "$home/state/.wake-queue"
+  chmod 0200 "$home/state/.wake-queue"
+  out=$(FM_MAIL_USER=test FM_MAIL_PASS=pass FM_IMAP_HOST=imap.test FM_SMTP_HOST=smtp.test \
+    FM_HOME="$home" PATH="$fakebin:$PATH" "$MAIL" poll 2>&1) || rc=$?
+  expect_code 1 "$rc" 'poll must fail if it cannot sync queue evidence'
+  assert_contains "$out" 'wake queue sync:' 'the queue sync error reaches the poll caller'
+  assert_equals 'uidvalidity=90009' "$(< "$home/state/.mail-seen")" 'failed queue sync does not surface UID 55'
+  chmod 0600 "$home/state/.wake-queue"
+  FM_MAIL_USER=test FM_MAIL_PASS=pass FM_IMAP_HOST=imap.test FM_SMTP_HOST=smtp.test \
+    FM_HOME="$home" PATH="$fakebin:$PATH" "$MAIL" poll >/dev/null || fail 'poll could not heal a synced wake'
+  assert_equals $'uidvalidity=90009\n55' "$(< "$home/state/.mail-seen")" 'the next poll heals UID 55'
+  cmp -s "$home/expected" "$home/state/.wake-queue" || fail 'heal must not append a duplicate wake'
+  pass 'fm-mail: queue evidence must sync before heal can record a UID'
+}
+
 test_body_preview_falls_back_from_empty_plain() {
   local harness out
   harness="$TMP_ROOT/body-preview-harness.py"
@@ -2661,6 +2689,7 @@ test_poll_death_between_retry_remove_and_publish_does_not_strand
 test_poll_fetch_raise_does_not_abort_the_scan
 test_poll_keeps_journal_when_heal_cannot_record
 test_poll_heal_failure_does_not_rewake_unseen_mail
+test_poll_requires_readable_queue_before_healing
 test_body_preview_falls_back_from_empty_plain
 test_body_preview_tolerates_none_payload
 test_read_tolerates_none_payload

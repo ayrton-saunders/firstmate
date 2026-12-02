@@ -974,10 +974,13 @@ if [ -n "$ACK_THROUGH" ]; then
       RECOVERY_ACK_MOVED=true
     fi
   fi
-  if ! _fm_wake_queue_replace_locked "$FM_WAKE_QUEUE_LOCK" "$DRAIN_TMP" "$FM_WAKE_QUEUE"; then
-    echo "wake drain: acknowledged wakes could not be consumed safely" >&2
-    exit 1
-  fi
+  ACK_REPLACE_STATUS=0
+  _fm_wake_queue_replace_locked "$FM_WAKE_QUEUE_LOCK" "$DRAIN_TMP" "$FM_WAKE_QUEUE" || ACK_REPLACE_STATUS=$?
+  case "$ACK_REPLACE_STATUS" in
+    0) ;;
+    2) echo "wake drain: acknowledged wakes were removed but their removal could not be synced" >&2 ;;
+    *) echo "wake drain: acknowledged wakes could not be consumed safely" >&2; exit 1 ;;
+  esac
   DRAIN_TMP=
   if [ -n "$HANDOFF_ACK" ] && [ "$(cat "$STATE/.supervision-handoff-pending" 2>/dev/null)" = "$HANDOFF_ACK" ]; then
     rm -f "$STATE/.supervision-handoff-pending" || exit 1
@@ -989,6 +992,7 @@ if [ -n "$ACK_THROUGH" ]; then
   fi
   fm_lock_release "$FM_WAKE_QUEUE_LOCK"
   DRAIN_LOCK_HELD=false
+  [ "$ACK_REPLACE_STATUS" -eq 0 ] || exit 1
   if [ "$ACK_REMOVED" -eq 0 ] && [ "$PRESENTED_MAX" -gt "$ACK_THROUGH" ]; then
     # Nothing at or below the cutoff was this actor's to consume, while a
     # presented row above it is still waiting: the caller acknowledged an

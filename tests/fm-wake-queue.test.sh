@@ -3290,6 +3290,45 @@ test_torn_wake_tail_does_not_merge_or_survive_ack() {
   pass 'wake queue: append and acknowledgement preserve complete rows across torn tails'
 }
 
+test_ack_finishes_bookkeeping_after_directory_sync_failure() {
+  local dir state generation real_python rc=0
+  case "$(uname -s)" in MINGW*|MSYS*) return 0 ;; esac
+  dir=$(make_case ack-sync-failure)
+  state="$dir/state"
+  append_wake "$state" check supervision-handoff:fixture 'check: handoff fixture'
+  printf 'fixture\n' > "$state/.supervision-handoff-pending"
+  FM_STATE_OVERRIDE="$state" "$DRAIN" > "$dir/drain.out" 2> "$dir/drain.err" || fail 'presentation failed'
+  generation=$(awk '/^WAKE_ACK_REQUIRED:/ {print $NF}' "$dir/drain.err")
+  [ -n "$generation" ] && [ -s "$state/.main-eligible-rows" ] || fail 'presentation omitted its claim or acknowledgement'
+  real_python=$(command -v python3) || fail 'Python required to inject a sync failure'
+  cat > "$dir/fakebin/python3" <<'SH'
+#!/usr/bin/env bash
+if [ "${4:-}" = replace ]; then
+  exec "$FM_REAL_PYTHON" -I -c '
+import errno, os, stat, sys
+code = sys.argv.pop(1)
+real_sync = os.fsync
+def sync(fd):
+    if stat.S_ISDIR(os.fstat(fd).st_mode):
+        raise OSError(errno.EIO, "injected directory sync failure")
+    return real_sync(fd)
+os.fsync = sync
+exec(code)
+' "$3" "${@:4}"
+fi
+exec "$FM_REAL_PYTHON" "$@"
+SH
+  chmod +x "$dir/fakebin/python3"
+  FM_REAL_PYTHON="$real_python" PATH="$dir/fakebin:$PATH" FM_STATE_OVERRIDE="$state" \
+    "$DRAIN" --ack-through 1 --recovery-generation "$generation" > "$dir/ack.out" 2> "$dir/ack.err" || rc=$?
+  expect_code 1 "$rc" 'ack reports uncertain durability'
+  assert_contains "$(< "$dir/ack.err")" 'injected directory sync failure' 'ack reached the fault after rename'
+  [ -f "$state/.wake-queue" ] && [ ! -s "$state/.wake-queue" ] || fail 'ack should remove the handled row'
+  assert_absent "$state/.main-eligible-rows" 'ack consumes the detached claim'
+  assert_absent "$state/.supervision-handoff-pending" 'ack clears the detached handoff'
+  pass 'wake queue: a visible ack finishes bookkeeping despite a sync failure'
+}
+
 test_wake_queue_prune_task() {
   local dir state queue
   dir=$(make_case prune)
@@ -3922,6 +3961,7 @@ test_branch_stale_ack_that_consumes_nothing_names_its_granted_wake
 test_recovery_ack_failure_is_reported
 test_interruption_before_and_after_raw_commit
 test_torn_wake_tail_does_not_merge_or_survive_ack
+test_ack_finishes_bookkeeping_after_directory_sync_failure
 test_wake_queue_prune_task
 test_drain_rotates_orphaned_scratch
 test_secondmate_liveness_tick_relaunches_dead_endpoint_once

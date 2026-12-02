@@ -4823,7 +4823,7 @@ const mainOnlyRows = [
   "1\t1\tcheck\tunauthenticated-state-checks\tcheck: rejected unauthenticated state checks",
 ];
 for (const row of mainOnlyRows) {
-  writeFileSync(`${state}/.wake-queue`, row);
+  writeFileSync(`${state}/.wake-queue`, row + "\n");
   const scope = scopeForUnreadWake(state, false);
   if (scope.eligible || scope.eligibleSeqs.length !== 0) {
     throw new Error(`a main-only class was offered to the branch: ${row} -> ${JSON.stringify(scope)}`);
@@ -4841,7 +4841,7 @@ writeFileSync(
   [
     "1\t1\tsignal\ttask-a.status\tneeds-decision: task-a.status",
     "1\t2\tstale\tfm-window\tstale: later routine reminder",
-  ].join("\n"),
+  ].join("\n") + "\n",
 );
 const needsDecisionMixed = scopeForUnreadWake(state, false);
 if (!needsDecisionMixed.eligible) {
@@ -4863,7 +4863,7 @@ if (needsDecisionMixed.corrupted) {
 
 // A queue holding only a needs-decision row is ordinary main-only absence,
 // exactly like a queue holding only a check row.
-writeFileSync(`${state}/.wake-queue`, "1\t1\tsignal\ttask-a.status\tneeds-decision: task-a.status");
+writeFileSync(`${state}/.wake-queue`, "1\t1\tsignal\ttask-a.status\tneeds-decision: task-a.status\n");
 const needsDecisionOnly = scopeForUnreadWake(state, false);
 if (needsDecisionOnly.eligible || needsDecisionOnly.eligibleSeqs.length !== 0 || needsDecisionOnly.corrupted) {
   throw new Error(`a needs-decision-only queue must be ordinary main-only absence: ${JSON.stringify(needsDecisionOnly)}`);
@@ -4877,7 +4877,7 @@ writeFileSync(
   [
     "1\t1\tstale\tfm-window\tstale: fm-window (awaiting the captain)",
     "1\t2\tsignal\ttask-a.status\tsignal: routine follow-up",
-  ].join("\n"),
+  ].join("\n") + "\n",
 );
 const captainHeldMixed = scopeForUnreadWake(state, false);
 if (!captainHeldMixed.eligible || captainHeldMixed.eligibleSeqs.join(",") !== "2") {
@@ -4894,7 +4894,7 @@ writeFileSync(
     "1\t1\tstale\tfm-window\tstale: fm-window (first reminder)",
     "1\t2\tstale\tfm-window\tstale: fm-window (second reminder)",
     "1\t3\tsignal\ttask-a.status\tsignal: routine follow-up",
-  ].join("\n"),
+  ].join("\n") + "\n",
 );
 countedStatusPath = `${state}/task-a.status`;
 countedStatusReads = 0;
@@ -4922,7 +4922,7 @@ writeFileSync(
   [
     "1\t1\tstale\tfm-window\tstale: fm-window (awaiting the captain)",
     "1\t2\tsignal\ttask-a.status\tsignal: routine follow-up",
-  ].join("\n"),
+  ].join("\n") + "\n",
 );
 
 // A later unrelated status does not mask a still-open durable decision. The
@@ -4987,7 +4987,7 @@ writeFileSync(
   [
     "1\t1\tcheck\tx-inbox",
     "1\t2\tsignal\ttask-a.status\tsignal: task-a.status",
-  ].join("\n"),
+  ].join("\n") + "\n",
 );
 const truncated = scopeForUnreadWake(state, false);
 if (!truncated.corrupted || truncated.eligible || truncated.eligibleSeqs.length !== 0) {
@@ -5002,7 +5002,7 @@ writeFileSync(
     "1\t1\tcheck\tx-inbox\tcheck: pending x mention",
     "1\t2\tsignal\ttask-a.status\tsignal: task-a.status",
     "1\t3\tstale\tfm-window\tstale: fm-window",
-  ].join("\n"),
+  ].join("\n") + "\n",
 );
 const mixed = scopeForUnreadWake(state, false);
 if (!mixed.eligible) throw new Error(`mixed queue with eligible task-local rows must stay eligible: ${JSON.stringify(mixed)}`);
@@ -5015,6 +5015,18 @@ if (!mixed.projects.includes(project)) {
 
 if (!(await activateEligibleRowsOwner(state, process.env.GRANT, process.pid, "fixture"))) {
   throw new Error("branch owner activation failed");
+}
+const queuePath = `${state}/.wake-queue`;
+const committedRows = readFileSync(queuePath, "utf8");
+for (const torn of ["1\t4", "1\t4\theartbeat\theartbeat\theartbeat"]) {
+  writeFileSync(queuePath, committedRows + torn);
+  const scope = scopeForUnreadWake(state, true);
+  if (!scope.eligible || scope.corrupted || scope.eligibleSeqs.join(",") !== "2,3") {
+    throw new Error(`an unterminated tail changed the eligible rows: ${JSON.stringify(scope)}`);
+  }
+}
+if ((await writeEligibleRowsSnapshot(state, ["4"], process.env.GRANT, "fixture")) !== "error") {
+  throw new Error("the locked grant accepted an unterminated heartbeat");
 }
 if ((await writeEligibleRowsSnapshot(state, mixed.eligibleSeqs, process.env.GRANT, "fixture")) !== "published") {
   throw new Error("snapshot write reported failure");
@@ -5043,7 +5055,7 @@ writeFileSync(
     "1\t1\tcheck\tx-inbox\tcheck: pending x mention",
     "1\t2\theartbeat\theartbeat\theartbeat",
     "1\t3\tsignal\ttask-a.status\tsignal: task-a.status",
-  ].join("\n"),
+  ].join("\n") + "\n",
 );
 const heartbeatMixed = scopeForUnreadWake(state, true);
 if (!heartbeatMixed.eligible || heartbeatMixed.corrupted) {
@@ -5061,7 +5073,7 @@ writeFileSync(
   [
     "1\t1\theartbeat\theartbeat\theartbeat",
     "1\t2\tsignal\tno-such-task.status\tsignal: no-such-task.status",
-  ].join("\n"),
+  ].join("\n") + "\n",
 );
 const heartbeatUnresolvable = scopeForUnreadWake(state, true);
 if (heartbeatUnresolvable.eligible || !heartbeatUnresolvable.corrupted) {
@@ -5072,7 +5084,7 @@ writeFileSync(
   [
     "1\t1\theartbeat\theartbeat\theartbeat",
     "1\t2\tinvented\tsomething\tinvented: not a kind fm_wake_append emits",
-  ].join("\n"),
+  ].join("\n") + "\n",
 );
 const heartbeatUnknownKind = scopeForUnreadWake(state, true);
 if (heartbeatUnknownKind.eligible || !heartbeatUnknownKind.corrupted) {
@@ -5081,7 +5093,7 @@ if (heartbeatUnknownKind.eligible || !heartbeatUnknownKind.corrupted) {
 
 // A queue holding nothing but main-only rows leaves a heartbeat with nothing
 // to hand over, so it is not offered rather than granted an empty claim.
-writeFileSync(`${state}/.wake-queue`, "1\t1\tcheck\tx-inbox\tcheck: pending x mention");
+writeFileSync(`${state}/.wake-queue`, "1\t1\tcheck\tx-inbox\tcheck: pending x mention\n");
 const heartbeatNothingOwnable = scopeForUnreadWake(state, true);
 if (heartbeatNothingOwnable.eligible || heartbeatNothingOwnable.eligibleSeqs.length !== 0) {
   throw new Error(`a heartbeat was offered with no branch-ownable row: ${JSON.stringify(heartbeatNothingOwnable)}`);
@@ -5125,7 +5137,7 @@ for (const heartbeat of [false, true]) {
   const queue = heartbeat
     ? ["1\t1\theartbeat\theartbeat\theartbeat", "1\t2\tstale\torca-term-1\tstale: orca-term-1"]
     : ["1\t1\tsignal\torca-task.status\tsignal: orca-task.status", "1\t2\tstale\torca-term-1\tstale: orca-term-1"];
-  writeFileSync(`${state}/.wake-queue`, queue.join("\n"));
+  writeFileSync(`${state}/.wake-queue`, queue.join("\n") + "\n");
   const scope = scopeForUnreadWake(state, heartbeat);
   if (!scope.eligible || scope.corrupted || scope.eligibleSeqs.slice().sort().join(",") !== "1,2") {
     throw new Error(`a terminal-keyed stale row was not branch-owned (heartbeat=${heartbeat}): ${JSON.stringify(scope)}`);
@@ -5146,7 +5158,7 @@ for (const owner of ["a-owner", "z-owner"]) {
       writeFileSync(`${state}/orca-task.meta`, `project=${project}\nterminal=${terminal}\n`);
       writeFileSync(`${state}/${owner}.meta`, `${ownerProject}${field === "task" ? "" : `${field}=${terminal}\n`}`);
       writeFileSync(`${state}/${owner}.status`, "needs-decision: choose owner\n");
-      writeFileSync(`${state}/.wake-queue`, `1\t1\tsignal\torca-task.status\tsignal: orca-task.status\n1\t2\tstale\t${terminal}\tstale: ${terminal}`);
+      writeFileSync(`${state}/.wake-queue`, `1\t1\tsignal\torca-task.status\tsignal: orca-task.status\n1\t2\tstale\t${terminal}\tstale: ${terminal}\n`);
       const scope = scopeForUnreadWake(state, false);
       if (scope.eligible || !scope.corrupted || scope.eligibleSeqs.length !== 0) {
         throw new Error(`conflicting ${field} ownership must leave the whole wake to MAIN (${owner}, project=${JSON.stringify(ownerProject)}): ${JSON.stringify(scope)}`);
@@ -5159,7 +5171,7 @@ for (const owner of ["a-owner", "z-owner"]) {
 for (const projectField of ["", "project=\n"]) {
   writeFileSync(`${state}/orca-task.meta`, `${projectField}terminal=orca-term-1\n`);
   writeFileSync(`${state}/orca-task.status`, "needs-decision: choose owner\n");
-  writeFileSync(`${state}/.wake-queue`, "1\t1\tstale\torca-term-1\tstale: orca-term-1");
+  writeFileSync(`${state}/.wake-queue`, "1\t1\tstale\torca-term-1\tstale: orca-term-1\n");
   const scope = scopeForUnreadWake(state, false);
   if (scope.eligible || !scope.corrupted) {
     throw new Error(`a unique projectless owner must remain unmappable: ${JSON.stringify(scope)}`);
@@ -5265,7 +5277,7 @@ import { appendFileSync, rmSync, writeFileSync } from "node:fs";
 
 const { branchOfferForWake, scopeForUnreadWake } = await import(pathToFileURL(process.env.LIB).href);
 const state = `${process.env.FM_HOME}/state`;
-const signalRow = (task) => `1\t1\tsignal\t${task}.status\tsignal: ${task}.status`;
+const signalRow = (task) => `1\t1\tsignal\t${task}.status\tsignal: ${task}.status\n`;
 
 // Write the already-presented history, commit the presentation cursor at its
 // end through the real writer, then append the unread span a new wake covers.
@@ -5335,7 +5347,7 @@ for (const [order, queue, signalSeq, staleSeq] of [
   ["signal first", "1\t1\tsignal\tmate.status\tsignal: mate.status\n1\t2\tstale\tmate\tstale: mate", "1", "2"],
 ]) {
   stage("mate", hold, "done: sample-e PR merged\n");
-  writeFileSync(`${state}/.wake-queue`, queue);
+  writeFileSync(`${state}/.wake-queue`, queue + "\n");
   for (const attendedHost of [false, true]) {
     const scope = scopeForUnreadWake(state, false, false, attendedHost);
     if (!scope.eligibleSeqs.includes(signalSeq) || scope.eligibleSeqs.includes(staleSeq)) {

@@ -418,7 +418,7 @@ announce_note() {  # <id> <summary>
       if [ -f "$STATE/.wake-queue.seq" ]; then
         inbox_store sync "$STATE/.wake-queue.seq" || status=1
       fi
-      [ "$status" -eq 0 ] && inbox_store sync "$FM_WAKE_QUEUE" &&
+      [ "$status" -eq 0 ] && _fm_wake_queue_io "$FM_WAKE_QUEUE_LOCK" sync "$FM_WAKE_QUEUE" &&
         fm_jarvis_locked_store "$FM_WAKE_QUEUE_LOCK" "$owner" mark "$INBOX" "$id" || status=1
     else
       status=1

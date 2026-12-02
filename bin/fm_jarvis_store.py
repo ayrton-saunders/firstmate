@@ -161,8 +161,9 @@ def main(argv):
             main(mutation)
             status = 0
         finally:
-            os.execvp('bash', ['bash', '-c', '. "$1"; fm_lock_release "$2"; exit "$3"',
-                               '_', lib, steal, str(status)])
+            if not os.environ.get('FM_LOCK_GUARDED_WAIT'):
+                os.execvp('bash', ['bash', '-c', '. "$1"; fm_lock_release "$2"; exit "$3"',
+                                   '_', lib, steal, str(status)])
         return
     if op == 'commit':
         source, target = map(Path, args)

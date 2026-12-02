@@ -98,19 +98,31 @@ cat > "$no_python/python3" <<'EOF'
 exit 127
 EOF
 chmod +x "$no_python/python3"
-saved_plain=$(printf '%s\n' "$fail_out" | awk '/^queued / {print $2}')
-run_inbox "$home" announce "$saved_plain" >/dev/null
-keyed=$(run_inbox "$home" note --request-id shell-only "original")
-keyed_id=$(printf '%s\n' "$keyed" | awk '/^queued / {print $2}')
 (
   export PATH="$no_python:$PATH" FM_PYTHON_CALLED="$no_python/called"
+  saved_plain=$(printf '%s\n' "$fail_out" | awk '/^queued / {print $2}')
+  printf '1\t99\tcheck\tinbox:%s\ttorn payload' "$saved_plain" > "$home/state/.wake-queue"
   run_inbox "$home" announce "$saved_plain" >/dev/null
+  keyed=$(run_inbox "$home" note --request-id shell-only "original")
+  keyed_id=$(printf '%s\n' "$keyed" | awk '/^queued / {print $2}')
+  assert_equals '2' "$(count_wakes "$home")" 'both notes publish without Python'
+  assert_equals $'1\n2' "$(cut -f2 "$home/state/.wake-queue")" 'shell writer discards a torn row before numbering'
+  rm -f "$FM_PYTHON_CALLED"
   replay=$(run_inbox "$home" note --request-id shell-only "original")
   assert_contains "$replay" "replay $keyed_id" "keyed replay uses the original ID without Python"
   run_inbox "$home" reply "$keyed_id" "final" >/dev/null
   assert_absent "$FM_PYTHON_CALLED" "inbox calls that need no queue write never invoke Python"
+  printf '1\t99\tcheck\ttorn\ttorn payload' >> "$home/state/.wake-queue"
+  FM_HOME="$home" FM_STATE_OVERRIDE="$home/state" "$ROOT/bin/fm-wake-drain.sh" \
+    > "$home/drain.out" 2> "$home/drain.err"
+  assert_not_contains "$(< "$home/drain.out")" 'torn payload' 'shell drain discards a torn tail'
+  generation=$(awk '/^WAKE_ACK_REQUIRED:/ {print $NF}' "$home/drain.err")
+  [ -n "$generation" ] || fail 'shell drain must emit an acknowledgement'
+  FM_HOME="$home" FM_STATE_OVERRIDE="$home/state" "$ROOT/bin/fm-wake-drain.sh" \
+    --ack-through 2 --recovery-generation "$generation" > "$home/ack.out" 2> "$home/ack.err"
+  [ ! -s "$home/state/.wake-queue" ] || fail 'shell acknowledgement must consume both complete wakes'
 )
-pass "legacy replay, repeated announcement, and reply stay shell-only"
+pass "legacy publication, replay, and reply work without Python"
 
 # --- duplicate request id returns the original identity ---------------------
 

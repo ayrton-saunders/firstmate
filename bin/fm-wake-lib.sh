@@ -965,14 +965,29 @@ _fm_atomic_replace() {
 # the row commit boundary; never turn a torn write into a record by joining it
 # to another row (or by letting a line filter add its missing terminator).
 _fm_wake_queue_io() {
-  local lock=$1 owner
+  local lock=$1 owner status=0
   shift
   fm_current_pid owner || return 1
-  _fm_lock_run_guarded "$lock" "$owner" python3 -I -c '
+  if command -v python3 >/dev/null 2>&1; then
+    _fm_lock_run_guarded "$lock" "$owner" python3 -I -c '
 import errno
 import os
 import sys
 import tempfile
+
+if os.name != "nt":
+    import fcntl
+
+
+def sync_file(fd):
+    if os.name != "nt" and hasattr(fcntl, "F_FULLFSYNC"):
+        try:
+            fcntl.fcntl(fd, fcntl.F_FULLFSYNC)
+            return
+        except OSError as exc:
+            if exc.errno not in (errno.EINVAL, errno.ENOTSUP, errno.ENOTTY, errno.ENOSYS):
+                raise
+    os.fsync(fd)
 
 
 def sync_dir(fd):
@@ -984,19 +999,25 @@ def sync_dir(fd):
             raise
 
 
-def open_parent(path):
-    return os.open(os.path.dirname(path) or ".", os.O_RDONLY | os.O_DIRECTORY)
-
-
-def replace(source, target):
-    parent = open_parent(target)
+def sync_parent(path):
+    if os.name == "nt":
+        return
+    parent = os.open(os.path.dirname(path) or ".", os.O_RDONLY | os.O_DIRECTORY)
     try:
-        with open(source, "rb") as stream:
-            os.fsync(stream.fileno())
-        os.replace(source, target)
         sync_dir(parent)
     finally:
         os.close(parent)
+
+
+def sync_path(path):
+    with open(path, "r+b" if os.name == "nt" else "rb") as stream:
+        sync_file(stream.fileno())
+
+
+def replace(source, target):
+    sync_path(source)
+    os.replace(source, target)
+    sync_parent(target)
 
 
 def complete_end(stream):
@@ -1023,29 +1044,25 @@ def repair(fd, path):
 
 
 def append(queue, counter, seq):
-    parent = open_parent(queue)
-    try:
-        with open(queue, "ab") as stream:
-            repair(stream.fileno(), queue)
-            # Persist the high-water mark before publishing its row, even if
-            # the row is acknowledged and removed before the next append.
-            if os.path.lexists(counter):
-                with open(counter, "ab"):
-                    pass
-            fd, name = tempfile.mkstemp(dir=os.path.dirname(counter), prefix=".wake-queue.seq.tmp.")
-            try:
-                with os.fdopen(fd, "wb") as out:
-                    out.write(seq.encode("ascii") + b"\n")
-                replace(name, counter)
-            finally:
-                if os.path.exists(name):
-                    os.unlink(name)
-            stream.write(sys.stdin.buffer.read())
-            stream.flush()
-            os.fsync(stream.fileno())
-        sync_dir(parent)
-    finally:
-        os.close(parent)
+    with open(queue, "ab") as stream:
+        repair(stream.fileno(), queue)
+        # Persist the high-water mark before publishing its row, even if
+        # the row is acknowledged and removed before the next append.
+        if os.path.lexists(counter):
+            with open(counter, "ab"):
+                pass
+        fd, name = tempfile.mkstemp(dir=os.path.dirname(counter), prefix=".wake-queue.seq.tmp.")
+        try:
+            with os.fdopen(fd, "wb") as out:
+                out.write(seq.encode("ascii") + b"\n")
+            replace(name, counter)
+        finally:
+            if os.path.exists(name):
+                os.unlink(name)
+        stream.write(sys.stdin.buffer.read())
+        stream.flush()
+        sync_file(stream.fileno())
+    sync_parent(queue)
 
 
 operation, *args, lib, steal = sys.argv[1:]
@@ -1055,6 +1072,10 @@ try:
         append(*args)
     elif operation == "replace":
         replace(*args)
+    elif operation == "sync":
+        path, = args
+        sync_path(path)
+        sync_parent(path)
     elif operation == "repair":
         path, = args
         with open(path, "rb") as stream:
@@ -1063,14 +1084,39 @@ try:
         if complete != end:
             with open(path, "r+b") as stream:
                 stream.truncate(complete)
-                os.fsync(stream.fileno())
+                sync_file(stream.fileno())
     status = 0
-except OSError as exc:
+except Exception as exc:
     print(f"wake queue {operation}: {exc}", file=sys.stderr)
 finally:
-    os.execvp("bash", ["bash", "-c", ". \"$1\"; fm_lock_release \"$2\"; exit \"$3\"",
-                       "_", lib, steal, str(status)])
-' "$@"
+    if not os.environ.get("FM_LOCK_GUARDED_WAIT"):
+        os.execvp("bash", ["bash", "-c", ". \"$1\"; fm_lock_release \"$2\"; exit \"$3\"",
+                           "_", lib, steal, str(status)])
+sys.exit(status)
+' "$@" || status=$?
+    [ "$status" -eq 127 ] || return "$status"
+  fi
+  [ "$1" != sync ] || return 1
+  _fm_lock_run_guarded "$lock" "$owner" _fm_wake_queue_io_shell "$@"
+}
+
+_fm_wake_queue_io_shell() {
+  local row tmp last
+  case "$1" in
+    append)
+      IFS= read -r row || return 1
+      _fm_wake_queue_io_shell repair "$2" && printf '%s\n' "$4" > "$3" && printf '%s\n' "$row" >> "$2" ;;
+    replace) _fm_atomic_replace "$2" "$3" ;;
+    repair)
+      [ -s "$2" ] || return 0
+      last=$(tail -c 1 -- "$2") || return 1
+      [ -n "$last" ] || return 0
+      tmp=$(mktemp "$2.repair.XXXXXX") || return 1
+      if ! _fm_wake_complete_rows "$2" > "$tmp" || ! _fm_atomic_replace "$tmp" "$2"; then
+        rm -f -- "$tmp"
+        return 1
+      fi ;;
+  esac
 }
 
 _fm_wake_queue_replace_locked() { # <lock> <staged-file> <queue>
@@ -1086,9 +1132,14 @@ _fm_wake_queue_repair_tail_locked() { # <lock> <queue>
 _fm_wake_complete_rows() {
   local row
   while IFS= read -r row; do
-    printf '%s\n' "$row"
-  done 2>/dev/null < "$FM_WAKE_QUEUE"
+    printf '%s\n' "$row" || return 1
+  done 2>/dev/null < "${1:-$FM_WAKE_QUEUE}"
 }
+
+_fm_wake_scan_complete_rows() (
+  set -o pipefail
+  _fm_wake_complete_rows | awk "$@"
+)
 
 _fm_recovery_marker_write_locked() {
   # Mint and write with sequential assignments only: two sibling $() on one
@@ -1973,7 +2024,11 @@ _fm_lock_run_guarded() (
   trap 'fm_lock_release "$steal"' EXIT
   [ "$(cat "$lock/pid" 2>/dev/null)" = "$owner" ] || exit 1
   export STATE
-  exec "$@" "$FM_WAKE_LIB_DIR/fm-wake-lib.sh" "$steal"
+  case "$1:$_FM_UNAME" in
+    _fm_wake_queue_io_shell:*) "$@" ;;
+    *:MINGW*|*:MSYS*) FM_LOCK_GUARDED_WAIT=1 "$@" "$FM_WAKE_LIB_DIR/fm-wake-lib.sh" "$steal" ;;
+    *) unset FM_LOCK_GUARDED_WAIT; exec "$@" "$FM_WAKE_LIB_DIR/fm-wake-lib.sh" "$steal" ;;
+  esac
 )
 
 fm_jarvis_locked_store() {
@@ -3052,20 +3107,27 @@ EOF
 # for it is queued and unacknowledged, and disappears only after post-handling
 # acknowledgement consumes it.
 fm_wake_queued_keys() {
-  local kind=$1
+  local kind=$1 sync=${2:-} status=0
   case "$kind" in
     signal|stale|check|heartbeat) ;;
     *) printf 'fm_wake_queued_keys: invalid wake kind: %s\n' "$kind" >&2; return 2 ;;
   esac
   fm_lock_acquire_wait "$FM_WAKE_QUEUE_LOCK" || return 1
-  fm_wake_queued_keys_locked "$kind"
+  if [ "$sync" = --sync ] && [ -s "$FM_WAKE_QUEUE" ]; then
+    _fm_wake_queue_io "$FM_WAKE_QUEUE_LOCK" sync "$FM_WAKE_QUEUE" || status=$?
+  fi
+  if [ "$status" -eq 0 ]; then
+    fm_wake_queued_keys_locked "$kind" || status=$?
+  fi
   fm_lock_release "$FM_WAKE_QUEUE_LOCK"
+  [ "$sync" = --sync ] || return 0
+  return "$status"
 }
 
 fm_wake_queued_keys_locked() {
   local kind=$1
-  awk -F '\t' -v kind="$kind" 'NF >= 5 && $3 == kind && !seen[$4]++ { print $4 }' \
-    < <(_fm_wake_complete_rows) || true
+  [ -s "$FM_WAKE_QUEUE" ] || return 0
+  _fm_wake_scan_complete_rows -F '\t' -v kind="$kind" 'NF >= 5 && $3 == kind && !seen[$4]++ { print $4 }'
 }
 
 # fm_wake_queued_carries_locked: 0 iff an unacknowledged queued row of <kind>
@@ -3306,18 +3368,18 @@ fm_wake_actor_pending_count() {  # <actor> [<rows-file> <owner-file>]
   fi
   if [ "$actor" = branch ]; then
     [ -n "$grant" ] || { printf '0\n'; return 0; }
-    count=$(awk -F '\t' -v seqs="$grant" '
+    count=$(_fm_wake_scan_complete_rows -F '\t' -v seqs="$grant" '
       BEGIN { while ((getline line < seqs) > 0) keep[line] = 1 }
       NF >= 5 && $2 ~ /^[0-9]+$/ && ($2 in keep) { n++ }
       END { print n + 0 }
-    ' "$FM_WAKE_QUEUE") || count=''
+    ') || count=''
   else
-    count=$(awk -F '\t' -v seqs="$grant" '
+    count=$(_fm_wake_scan_complete_rows -F '\t' -v seqs="$grant" '
       BEGIN { if (seqs != "") while ((getline line < seqs) > 0) reserved[line] = 1 }
       NF < 5 || $2 !~ /^[0-9]+$/ { n++; next }
       !($2 in reserved) { n++ }
       END { print n + 0 }
-    ' "$FM_WAKE_QUEUE") || count=''
+    ') || count=''
   fi
   # A queue that exists but cannot be counted (unreadable file, unreadable
   # state/) is not evidence of an empty queue: report a pending row so callers
@@ -3334,10 +3396,10 @@ fm_wake_actor_pending_count() {  # <actor> [<rows-file> <owner-file>]
 # Fails when the queue exists but cannot be read.
 fm_wake_rows_queued() {  # <seq>...
   [ -f "$FM_WAKE_QUEUE" ] || return 0
-  awk -F '\t' -v seqs="$*" '
+  _fm_wake_scan_complete_rows -F '\t' -v seqs="$*" '
     BEGIN { n = split(seqs, list, " "); for (i = 1; i <= n; i++) want[list[i]] = 1 }
     NF >= 5 && $2 ~ /^[0-9]+$/ && ($2 in want) { print $2 }
-  ' "$FM_WAKE_QUEUE"
+  '
 }
 
 # --- signal announcement signatures -----------------------------------------
