@@ -1,0 +1,98 @@
+Contained fork: canonical 070aa19c36fc61f5864cf35262edff81cb7cb61b is an ancestor of the advertised pin.
+
+--- Contained origin: auxiliary documentation, no reread or restart ---
+$ bin/fm-update.sh --consume-origin 7a5e521888ca77b1cf44f6bba0b87fe8f3b99539
+firstmate: updated 070aa19..7a5e521
+no watches registered
+primary-restart: no
+reread-firstmate: no
+restart-secondmates: none
+nudge-secondmates: none
+Checkout HEAD: 7a5e521888ca77b1cf44f6bba0b87fe8f3b99539
+
+--- Contained origin: reread changed instructions without restarting ---
+$ bin/fm-update.sh --consume-origin 60a783e2af5e12b481373e8ff01519a5466dc10f
+firstmate: updated 7a5e521..60a783e (instructions changed: AGENTS.md)
+no watches registered
+primary-restart: no
+reread-firstmate: yes
+restart-secondmates: none
+nudge-secondmates: none
+Checkout HEAD: 60a783e2af5e12b481373e8ff01519a5466dc10f
+Synthetic instructions revision 2
+
+--- Contained origin: startup renderer requires a new process ---
+$ bin/fm-update.sh --consume-origin 5280cf31b109155c32ba573fd6e5890d2809cc74
+firstmate: updated 60a783e..5280cf3 (instructions changed: bin)
+no watches registered
+primary-restart: launch-resources-changed
+reread-firstmate: no
+restart-secondmates: none
+nudge-secondmates: none
+Checkout HEAD: 5280cf31b109155c32ba573fd6e5890d2809cc74
+Seeded the documented handover (caller-owned): primary-restart: pending
+
+--- Deferred restart survives the same-pin retry ---
+$ bin/fm-update.sh --consume-origin 5280cf31b109155c32ba573fd6e5890d2809cc74
+firstmate: already current
+primary-restart: pending
+reread-firstmate: yes
+restart-secondmates: none
+nudge-secondmates: none
+Checkout HEAD: 5280cf31b109155c32ba573fd6e5890d2809cc74
+Advertised landed merge and both parents: e78ac477f19ad7f754508ac21f939984ab27b9ae 5280cf31b109155c32ba573fd6e5890d2809cc74 d8f93873d170b19df53b9a39d9c0594c5859503a
+
+--- Landed origin: docs-only integration does not clear a deferred restart ---
+$ bin/fm-update.sh --consume-origin e78ac477f19ad7f754508ac21f939984ab27b9ae
+firstmate: updated 5280cf3..e78ac47
+no watches registered
+primary-restart: pending
+reread-firstmate: no
+restart-secondmates: none
+nudge-secondmates: none
+Checkout HEAD: e78ac477f19ad7f754508ac21f939984ab27b9ae
+Handover bytes unchanged: 35480945b916edd6ad91fde850615620e2256483
+Seeded caller completion: primary-restart: complete
+
+--- Completed record does not force another restart for docs-only advance ---
+$ bin/fm-update.sh --consume-origin 00d65ce79543e480223659de6afecf257ab4bcb3
+firstmate: updated e78ac47..00d65ce
+no watches registered
+primary-restart: no
+reread-firstmate: no
+restart-secondmates: none
+nudge-secondmates: none
+Checkout HEAD: 00d65ce79543e480223659de6afecf257ab4bcb3
+Initialized interruption point: Git advanced the checkout before any caller reread.
+
+--- Already-current retry must request reread and leave activation unproved ---
+$ bin/fm-update.sh --consume-origin 1305b342bef0d1368d7efad029cf500ba905e631
+firstmate: already current
+primary-restart: activation-unproved
+reread-firstmate: yes
+restart-secondmates: none
+nudge-secondmates: none
+Checkout HEAD: 1305b342bef0d1368d7efad029cf500ba905e631
+Synthetic instructions revision 3
+Simulate a real missing old tree with a local post-merge hook.
+
+--- Unavailable Git diff after a successful advance must not claim activation ---
+$ bin/fm-update.sh --consume-origin f5f4da7e9c3a964ba6af43a441ea9631f0ae1424
+firstmate: updated 1305b34..f5f4da7
+no watches registered
+primary-restart: activation-unproved
+reread-firstmate: yes
+restart-secondmates: none
+nudge-secondmates: none
+Checkout HEAD: f5f4da7e9c3a964ba6af43a441ea9631f0ae1424
+fatal: unable to read tree (152dc44da6c405e2264ddf01ae34b4d76a0bc68a)
+
+--- Stale pin: refuse, no activation verdict or secondmate actions ---
+$ bin/fm-update.sh --consume-origin f5f4da7e9c3a964ba6af43a441ea9631f0ae1424
+firstmate: skipped: origin moved or does not equal expected commit
+reread-firstmate: no
+restart-secondmates: none
+nudge-secondmates: none
+exit: 1
+Advertised new pin: b037b0550de084120ab747309f93d7cc31767576
+Checkout remained at: f5f4da7e9c3a964ba6af43a441ea9631f0ae1424
