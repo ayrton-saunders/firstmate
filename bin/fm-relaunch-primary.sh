@@ -10,12 +10,16 @@ refuse() { printf 'fm-relaunch-primary: %s\n' "$*" >&2; exit 1; }
 if [ "${1:-}" = --help ] && [ "$#" -eq 1 ]; then
   printf '%s\n' 'Usage: fm-relaunch-primary.sh <home> <harness>' \
     'Run the copy in the intended checkout after quitting the old primary.' \
-    'Harnesses: claude, codex, opencode, pi, pi-signed, grok, kimi, cursor, omp, agy.'
+    'Harnesses: claude, codex, opencode, pi, pi-signed, grok, cursor, omp, agy.'
   exit 0
 fi
-uid=$(id -u) || refuse 'cannot determine effective user'
-[ "$EUID" -ne 0 ] && [ "$uid" != 0 ] || refuse 'do not launch a primary as root'
+[ "$EUID" -ne 0 ] || refuse 'do not launch a primary as root'
 [ "$#" -eq 2 ] && [ -n "$1" ] || refuse 'expected <home> <harness>; see --help'
+harness=$2
+case "$harness" in
+  claude|codex|opencode|pi|pi-signed|grok|cursor|omp|agy) ;;
+  *) refuse 'select a supported primary harness; see --help' ;;
+esac
 
 # Keep user preferences and credentials, not inherited path or session identity.
 unset CDPATH FM_ROOT_OVERRIDE FM_ROOT FM_STATE_OVERRIDE FM_DATA_OVERRIDE \
@@ -33,17 +37,39 @@ export FM_HOME="$home"
 
 # The caller's Git environment must not select a different repository or HEAD.
 git_vars=$(git rev-parse --local-env-vars) || refuse 'cannot determine Git environment overrides'
-while IFS= read -r var; do unset "$var"; done <<< "$git_vars"
+while IFS= read -r var; do
+  case "$var" in GIT_CONFIG|GIT_CONFIG_COUNT|GIT_CONFIG_PARAMETERS) continue ;; esac
+  unset "$var"
+done <<< "$git_vars"
+unset GIT_NAMESPACE
+
+strip_worker_hooks() {
+  local count=${GIT_CONFIG_COUNT:-0} i kept=0 key value
+  case "$count" in *[!0-9]*) refuse 'invalid GIT_CONFIG_COUNT' ;; esac
+  count=${count#"${count%%[!0]*}"}
+  count=${count:-0}
+  [ "${#count}" -le 10 ] && [ "$count" -le 2147483647 ] || refuse 'invalid GIT_CONFIG_COUNT'
+  for ((i=0; i<count; i++)); do
+    key=GIT_CONFIG_KEY_$i value=GIT_CONFIG_VALUE_$i
+    [ "${!key+x}${!value+x}" = xx ] || refuse 'incomplete GIT_CONFIG_COUNT entries'
+    if [ "${!key}" = core.hooksPath ]; then
+      case "${!value}" in /*/?*.git-hooks) continue ;; esac
+    fi
+    if [ "$kept" -ne "$i" ]; then
+      export "GIT_CONFIG_KEY_$kept=${!key}" "GIT_CONFIG_VALUE_$kept=${!value}"
+    fi
+    kept=$((kept + 1))
+  done
+  if [ "$kept" -ne "$count" ]; then
+    for ((i=kept; i<count; i++)); do unset "GIT_CONFIG_KEY_$i" "GIT_CONFIG_VALUE_$i"; done
+    export GIT_CONFIG_COUNT=$kept
+  fi
+}
+strip_worker_hooks
 cd -- "$root"
 prefix=$(git rev-parse --show-prefix) || refuse "not in a Git checkout: $root"
 [ -z "$prefix" ] || refuse "not at a Git checkout root: $root"
 revision=$(git rev-parse --verify HEAD) || refuse "cannot resolve source HEAD in $root"
-
-harness=$2
-case "$harness" in
-  claude|codex|opencode|pi|pi-signed|grok|kimi|cursor|omp|agy) ;;
-  *) refuse 'select a supported primary harness; see --help' ;;
-esac
 
 state="$home/state"
 if [ -e "$state" ] || [ -L "$state" ]; then

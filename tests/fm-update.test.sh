@@ -988,13 +988,19 @@ test_primary_relaunch() (
   home="$world/explicit home"
   fakebin="$world/fakebin"
   relaunch="$ROOT/bin/fm-relaunch-primary.sh"
+  if [ "$EUID" -eq 0 ]; then
+    if out=$("$relaunch" "$home" opencode 2>&1); then fail 'root launch was allowed'; fi
+    assert_contains "$out" 'do not launch a primary as root' 'root-specific refusal'
+    assert_not_contains "$out" 'source HEAD:' 'root refused before launch'
+    pass 'primary relaunch refuses root'
+    echo '# SKIP non-root primary relaunch cases: test runner is root'
+    exit 0
+  fi
+  echo '# SKIP primary relaunch root refusal: test runner is not root'
+
   mkdir -p "$home/config" "$home/state" "$fakebin" || fail 'fixture directories'
   home=$(cd -P "$home" && pwd -P)
   printf 'pi\n' > "$home/config/primary-harness"
-  cat > "$fakebin/id" <<'SH'
-#!/usr/bin/env bash
-printf '%s\n' "$FM_TEST_UID"
-SH
   cat > "$fakebin/opencode" <<'SH'
 #!/usr/bin/env bash
 for var in FM_ROOT_OVERRIDE FM_ROOT FM_STATE_OVERRIDE FM_DATA_OVERRIDE FM_CONFIG_OVERRIDE \
@@ -1004,23 +1010,25 @@ for var in FM_ROOT_OVERRIDE FM_ROOT FM_STATE_OVERRIDE FM_DATA_OVERRIDE FM_CONFIG
   if [ "${!var+x}" ]; then printf 'leaked %s during %s\n' "$var" "$*" >&2; exit 4; fi
 done
 [ "$FM_TEST_KEEP" = retained ] || exit 5
+helpers=$(git -C "$FM_HOME" config --get-all credential.helper) || exit 6
+hooks=$(git -C "$FM_HOME" config --get-all core.hooksPath) || exit 7
+if [ "$helpers" != $'\noperator helper' ] || [ "$hooks" != 'operator/hooks' ]; then
+  printf 'wrong Git config during %s\n' "$*" >&2
+  exit 8
+fi
 if [ "$#" -eq 1 ] && [ "$1" = --version ]; then printf '2.0.0\n'; exit 0; fi
-[ "$#" -eq 1 ] && [ "$1" = --standalone ] && [ "$$" = "$FM_TEST_LAUNCH_PID" ] || exit 6
+[ "$#" -eq 1 ] && [ "$1" = --standalone ] && [ "$$" = "$FM_TEST_LAUNCH_PID" ] || exit 9
 printf 'fake opencode: %s | %s | %s\n' "$(pwd -P)" "$FM_HOME" "$FM_TEST_KEEP"
 SH
-  chmod +x "$fakebin/id" "$fakebin/opencode"
-  export PATH="$fakebin:$PATH" FM_TEST_UID=0
-  if out=$("$relaunch" "$home" opencode 2>&1); then fail 'root launch was allowed'; fi
-  assert_contains "$out" 'do not launch a primary as root' 'root-specific refusal'
-  assert_not_contains "$out" 'source HEAD:' 'root refused before launch'
-  pass 'primary relaunch refuses root'
-  if [ "$EUID" -eq 0 ]; then
-    echo '# SKIP non-root primary relaunch cases: test runner is root'
-    exit 0
-  fi
-  export FM_TEST_UID=501
+  printf '#!/usr/bin/env bash\nprintf "launched Kimi\\n"\n' > "$fakebin/kimi"
+  chmod +x "$fakebin/opencode" "$fakebin/kimi"
+  export PATH="$fakebin:$PATH"
   if out=$("$relaunch" "$home" 2>&1); then fail 'launch accepted an omitted harness'; fi
   assert_contains "$out" 'expected <home> <harness>' 'harness argument required despite old pin'
+  if out=$("$relaunch" "$home" kimi 2>&1); then fail 'launch accepted Kimi as a primary'; fi
+  assert_contains "$out" 'select a supported primary harness' 'Kimi refused even when installed'
+  out=$("$relaunch" --help) || fail 'relaunch help failed'
+  assert_not_contains "$out" 'kimi' 'help does not advertise Kimi as a primary'
 
   # Real process evidence, not a stub of the session-lock verdict.
   ln -s "$(command -v bash)" "$fakebin/claude" || fail 'fake holder alias'
@@ -1060,6 +1068,12 @@ SH
       FM_SESSIONSTART_SUPERVISOR_PID=1 COMPACT_ADVISER_DISABLE=1 CLAUDECODE=1 \
       GOTMPDIR=/worker/gotmp TRACEPARENT=worker-trace LAVISH_AXI_HOST=worker-browser \
       GIT_DIR=/wrong GIT_WORK_TREE=/wrong FM_TEST_KEEP=retained \
+      GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_SYSTEM=/dev/null GIT_CONFIG_COUNT=5 \
+      GIT_CONFIG_KEY_0=credential.helper GIT_CONFIG_VALUE_0='' \
+      GIT_CONFIG_KEY_1=core.hooksPath GIT_CONFIG_VALUE_1=operator/hooks \
+      GIT_CONFIG_KEY_2=core.hooksPath GIT_CONFIG_VALUE_2="$home/state/worker.git-hooks" \
+      GIT_CONFIG_KEY_3=credential.helper GIT_CONFIG_VALUE_3='operator helper' \
+      GIT_CONFIG_KEY_4=core.hooksPath GIT_CONFIG_VALUE_4="$world/other state/mate.git-hooks" \
       bash -c 'export FM_TEST_LAUNCH_PID=$$; exec "$@"' _ "$relaunch" 'explicit home' opencode 2>&1) \
       || fail "explicit OpenCode did not exec cleanly with recorded PID $pid: $out"
     assert_equals "$expected" "$out" 'printed revision before exec with explicit source/home/harness'
