@@ -150,27 +150,37 @@ fm_bash_timeout_stop_watchdog() {
   wait "$1" 2>/dev/null || true
 }
 
-fm_bash_timeout_interrupt() {
-  local watchdog_pid=$1
-  trap '' TERM
+fm_timeout_owned_interrupt() {
+  timeout_interrupt=$1
+  [ -n "$helper_pid" ] || return 0
+  trap '' HUP INT QUIT TERM
   # The child may already have finished; use the job table, not kill -0 on
   # an unowned PID, before signaling its group from an interruption trap.
-  case $'\n'$(jobs -pr; jobs -ps)$'\n' in
-    *$'\n'"$watchdog_pid"$'\n'*) fm_bash_timeout_stop_watchdog "$watchdog_pid" ;;
+  case $'\n'$(jobs -pr)$'\n'$(jobs -ps)$'\n' in
+    *$'\n'"$helper_pid"$'\n'*)
+      kill -KILL -- "-$helper_pid" 2>/dev/null || true
+      wait "$helper_pid" 2>/dev/null || true
+      ;;
   esac
-  exit 143
+  exit "$timeout_interrupt"
+}
+
+fm_timeout_arm_owned() {
+  trap 'fm_timeout_owned_interrupt 129' HUP
+  trap 'fm_timeout_owned_interrupt 130' INT
+  trap 'fm_timeout_owned_interrupt 131' QUIT
+  trap 'fm_timeout_owned_interrupt 143' TERM
+  register_timeout_worker "$fm_timeout_owned_work" && [ "$timeout_interrupt" -eq 0 ]
 }
 
 fm_run_bash_timeout() {
-  local seconds=$1 command_status deadline_status child_pid watchdog_pid='' command_rc recorded_rc monitor_was_on=0
-  local timeout_interrupted=0
+  local seconds=$1 command_status deadline_status child_pid helper_pid='' command_rc recorded_rc monitor_was_on=0
+  local timeout_interrupt=0
   shift
   command_status=$(mktemp "${TMPDIR:-/tmp}/fm-bash-timeout-command.XXXXXX" 2>/dev/null) || return 124
   deadline_status="${command_status}.deadline"
   if [ -n "${fm_timeout_owned_work:-}" ]; then
-    # TERM between the fork and $! must not exit before the PID is captured.
-    trap 'timeout_interrupted=1
-      if [ -n "$watchdog_pid" ]; then fm_bash_timeout_interrupt "$watchdog_pid"; fi' TERM
+    fm_timeout_arm_owned || exit 1
   fi
   case $- in *m*) monitor_was_on=1 ;; esac
   set -m
@@ -185,9 +195,9 @@ fm_run_bash_timeout() {
     kill -KILL -- "-$child_pid" 2>/dev/null || true
     exit 124
   ) &
-  watchdog_pid=$!
+  helper_pid=$!
   [ "$monitor_was_on" -eq 1 ] || set +m
-  if [ "$timeout_interrupted" -eq 1 ]; then fm_bash_timeout_interrupt "$watchdog_pid"; fi
+  if [ "$timeout_interrupt" -ne 0 ]; then fm_timeout_owned_interrupt "$timeout_interrupt"; fi
 
   if wait "$child_pid" 2>/dev/null; then
     command_rc=0
@@ -195,14 +205,14 @@ fm_run_bash_timeout() {
     command_rc=$?
   fi
   if [ -s "$deadline_status" ]; then
-    wait "$watchdog_pid" 2>/dev/null || true
+    wait "$helper_pid" 2>/dev/null || true
     command_rc=124
   else
-    fm_bash_timeout_stop_watchdog "$watchdog_pid"
+    fm_bash_timeout_stop_watchdog "$helper_pid"
     recorded_rc=$(cat "$command_status" 2>/dev/null || true)
     case "$recorded_rc" in ''|*[!0-9]*) ;; *) command_rc=$recorded_rc ;; esac
   fi
-  if [ -n "${fm_timeout_owned_work:-}" ]; then trap - TERM; fi
+  if [ -n "${fm_timeout_owned_work:-}" ]; then trap - HUP INT QUIT TERM; fi
   rm -f "$command_status" "$deadline_status" 2>/dev/null || true
   return "$command_rc"
 }
@@ -257,40 +267,36 @@ fm_run_external_timeout() {
 }
 
 fm_run_timed() {  # <seconds> <command...>
-  local seconds=$1 timeout_path mechanism
+  local seconds=$1 timeout_path
   shift
-  mechanism=$(fm_timeout_mechanism)
-  # The runner opts in only for workers it can signal and wait for.
-  case "$mechanism" in
-    bash|perl)
-      if [ -n "${fm_timeout_owned_work:-}" ]; then
-        register_timeout_worker "$fm_timeout_owned_work" || return 1
-      fi
-      ;;
-  esac
-  case "$mechanism" in
+  case "$(fm_timeout_mechanism)" in
     timeout|gtimeout)
       timeout_path=$(fm_external_timeout_path) || return 127
       fm_run_external_timeout "$timeout_path" "$seconds" "$@"
       ;;
     perl)
-      local saved_traps='' caller_trap signal runner_pid='' interrupted='' runner_rc monitor_was_on=0
-      # Bash 4.3+ drops inherited inactive trap strings on any trap change.
-      # Older Bash retains them across a reset, so save only strings it clears.
-      trap - KILL
-      for signal in INT HUP TERM; do
-        caller_trap=$(trap -p "$signal")
-        trap - "$signal"
-        if [ "$caller_trap" != "$(trap -p "$signal")" ]; then
-          saved_traps="$saved_traps
+      local saved_traps='' caller_trap signal helper_pid='' interrupted='' runner_rc monitor_was_on=0
+      local timeout_interrupt=0
+      if [ -n "${fm_timeout_owned_work:-}" ]; then
+        fm_timeout_arm_owned || exit 1
+      else
+        # Bash 4.3+ drops inherited inactive trap strings on any trap change.
+        # Older Bash retains them across a reset, so save only strings it clears.
+        trap - KILL
+        for signal in INT HUP TERM; do
+          caller_trap=$(trap -p "$signal")
+          trap - "$signal"
+          if [ "$caller_trap" != "$(trap -p "$signal")" ]; then
+            saved_traps="$saved_traps
 $caller_trap"
-        fi
-      done
-      # wait on an asynchronous runner so Bash handles a process-directed signal
-      # immediately instead of deferring the trap until a foreground Perl exits.
-      trap 'interrupted=INT; [ -z "$runner_pid" ] || kill -INT "$runner_pid" 2>/dev/null || true' INT
-      trap 'interrupted=HUP; [ -z "$runner_pid" ] || kill -HUP "$runner_pid" 2>/dev/null || true' HUP
-      trap 'interrupted=TERM; [ -z "$runner_pid" ] || kill -TERM "$runner_pid" 2>/dev/null || true' TERM
+          fi
+        done
+        # wait on an asynchronous runner so Bash handles a process-directed signal
+        # immediately instead of deferring the trap until a foreground Perl exits.
+        trap 'interrupted=INT; [ -z "$helper_pid" ] || kill -INT "$helper_pid" 2>/dev/null || true' INT
+        trap 'interrupted=HUP; [ -z "$helper_pid" ] || kill -HUP "$helper_pid" 2>/dev/null || true' HUP
+        trap 'interrupted=TERM; [ -z "$helper_pid" ] || kill -TERM "$helper_pid" 2>/dev/null || true' TERM
+      fi
       case $- in *m*) monitor_was_on=1 ;; esac
       set -m
       perl -MPOSIX=WNOHANG,setpgid -MTime::HiRes=clock_gettime,CLOCK_MONOTONIC -e '
@@ -332,13 +338,19 @@ $caller_trap"
           select undef, undef, undef, 0.02;
         }
       ' -- "$seconds" "$@" <&0 &
-      runner_pid=$!
+      helper_pid=$!
       [ "$monitor_was_on" -eq 1 ] || set +m
-      [ -z "$interrupted" ] || kill -"$interrupted" "$runner_pid" 2>/dev/null || true
+      if [ "$timeout_interrupt" -ne 0 ]; then fm_timeout_owned_interrupt "$timeout_interrupt"; fi
+      if [ -n "${fm_timeout_owned_work:-}" ]; then
+        if wait "$helper_pid"; then runner_rc=0; else runner_rc=$?; fi
+        trap - HUP INT QUIT TERM
+        return "$runner_rc"
+      fi
+      [ -z "$interrupted" ] || kill -"$interrupted" "$helper_pid" 2>/dev/null || true
       while :; do
-        if wait "$runner_pid"; then runner_rc=0; else runner_rc=$?; fi
+        if wait "$helper_pid"; then runner_rc=0; else runner_rc=$?; fi
         # A trap interrupts wait before the runner has finished its cleanup.
-        kill -0 "$runner_pid" 2>/dev/null || break
+        kill -0 "$helper_pid" 2>/dev/null || break
       done
       trap - INT HUP TERM
       eval "$saved_traps"

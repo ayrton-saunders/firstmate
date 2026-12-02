@@ -2506,6 +2506,23 @@ chmod 0500 "$TMPDIR/read-only"
 if [ "$PROBE_MODE" = hang ] || [ "$PROBE_MODE" = stubborn ]; then
   printf '%s\\n' "$$" > "$PROOF.pid"
 fi
+if [ "$PROBE_MODE" = grace ]; then
+  exec perl -e '
+    my ($proof, $tmp, $run) = @ARGV;
+    $SIG{TERM} = sub {
+      select undef, undef, undef, 0.1;
+      open my $done, ">", "$proof.grace" or die $!;
+      exit 0;
+    };
+    open my $pid, ">", "$proof.pid" or die $!;
+    print $pid "$$\\n";
+    close $pid;
+    open my $ready, ">", $proof or die $!;
+    print $ready "$tmp\\n$run\\n";
+    close $ready;
+    sleep 300;
+  ' "$PROOF" "$TMPDIR" "${TMPDIR%/w*/t}"
+fi
 if [ "$PROBE_MODE" = stubborn ] || [ "$PROBE_MODE" = leaderless ]; then
   sh -c 'marker=$1; note_term() { touch "$marker.term"; }; trap note_term TERM; printf "%s\\n" "$$" > "$1"; while :; do sleep 0.05; done' \
     _ "$PROOF.child" </dev/null >/dev/null 2>&1 &
@@ -2941,49 +2958,73 @@ for name, bounded in (('unbounded-term', False), ('bounded-term', True)):
 # Hide the external timeout programs without substituting the Perl supervisor.
 perl_bin = tmp / 'perl-fallback-bin'
 perl_bin.mkdir()
-for tool in ('awk', 'bash', 'basename', 'cat', 'chmod', 'date', 'dirname', 'find', 'git', 'grep',
+for tool in ('awk', 'bash', 'basename', 'cat', 'chmod', 'date', 'dirname', 'find', 'git', 'grep', 'head',
              'mkdir', 'mktemp', 'mv', 'perl', 'ps', 'rm', 'sed', 'sleep', 'sort', 'stat', 'tail', 'tar', 'tee', 'touch', 'uname'):
     executable = shutil.which(tool)
     if executable:
         (perl_bin / tool).symlink_to(executable)
 
-for mechanism in ('bash', 'perl'):
+import pty
+
+for mechanism, foreground in (('bash', False), ('bash', True), ('perl', False), ('perl', True)):
     if mechanism == 'perl' and not (perl_bin / 'perl').exists():
         print('skip: Perl timeout interruption requires perl')
         continue
-    name = mechanism + '-watchdog-term'
+    name = mechanism + ('-foreground' if foreground else '') + '-watchdog-term'
     saved_env = fixture_env.copy()
     fixture_env['FM_TIMEOUT_MECHANISM_OVERRIDE'] = 'bash' if mechanism == 'bash' else ''
     if mechanism == 'perl':
         fixture_env['PATH'] = str(fakebin) + os.pathsep + str(perl_bin)
-    child, proof = launch(name, 'hang', bounded=True)
-    fixture_env.clear()
-    fixture_env.update(saved_env)
-    helper = None
+    master, slave = pty.openpty() if foreground else (None, subprocess.DEVNULL)
+    try:
+        if not foreground:
+            normal, _ = launch(mechanism + '-watchdog-pass', 'pass', bounded=True)
+            assert normal.wait(timeout=10) == 0, (tmp / (mechanism + '-watchdog-pass.log')).read_text()
+        child, proof = launch(name, 'grace' if mechanism == 'perl' else 'hang', bounded=True,
+                              stdin=slave, start_new_session=foreground)
+    finally:
+        fixture_env.clear()
+        fixture_env.update(saved_env)
+        if foreground:
+            os.close(slave)
+    helper = group = None
     try:
         _, run = scratch(proof)
         payload = int((tmp / (name + '.pid')).read_text())
         group = os.getpgid(payload)
         for _ in range(200):
-            rows = subprocess.check_output(['ps', '-e', '-o', 'pid=', '-o', 'ppid=', '-o', 'pgid='], text=True)
-            tree = {pid: (parent, pgid) for pid, parent, pgid in
-                    (map(int, row.split()) for row in rows.splitlines() if row.strip())}
-            parent, _ = tree[group]
+            rows = subprocess.check_output(
+                ['ps', '-e', '-o', 'pid=', '-o', 'ppid=', '-o', 'pgid=', '-o', 'stat=', '-o', 'comm='], text=True)
+            tree = {}
+            for row in rows.splitlines():
+                if row.strip():
+                    pid, ppid, pgid, state, command = row.split(maxsplit=4)
+                    if not state.startswith('Z'):
+                        tree[int(pid)] = (int(ppid), int(pgid), pathlib.Path(command).name)
+            workers = {pid for pid, (ppid, pgid, _) in tree.items()
+                       if ppid == child.pid and pgid == (child.pid if foreground else pid)}
+            parent, _, _ = tree[group]
             if mechanism == 'perl':
-                candidates = [parent] if tree[parent][1] == parent else []
+                candidates = [parent] if (parent not in workers and parent in tree and
+                                          tree[parent][0] in workers and tree[parent][1:] == (parent, 'perl')) else []
             else:
-                candidates = [pid for pid, (ppid, pgid) in tree.items()
-                              if ppid == parent and pid == pgid and pid != group]
+                candidates = [pid for pid, (ppid, pgid, _) in tree.items()
+                              if ppid == parent and parent in workers and pid == pgid and pid != group]
             if len(candidates) == 1:
                 helper = candidates[0]
                 break
             time.sleep(0.02)
         assert helper is not None, 'timeout helper was never started'
         (tmp / (name + '.child')).write_text(str(helper) + '\n')
-        child.terminate()
+        if foreground:
+            os.killpg(child.pid, signal.SIGTERM)
+        else:
+            child.terminate()
         assert child.wait(timeout=10) == 143, (tmp / (name + '.log')).read_text()
         assert not live_processes(helper, payload), 'timeout helper or payload outlived its run'
-        helper = None
+        helper = group = None
+        if mechanism == 'perl':
+            assert (tmp / (name + '.grace')).exists(), 'payload lost its TERM cleanup grace'
         assert (tmp / (name + '.removing')).exists()
         assert not (tmp / (name + '.removed-live')).exists(), 'scratch was removed with timeout helper alive'
         assert not run.exists(), run
@@ -2991,14 +3032,16 @@ for mechanism in ('bash', 'perl'):
         if child.poll() is None:
             child.kill()
             child.wait(timeout=10)
-        if helper is not None and live_processes(helper):
-            try:
-                os.killpg(helper, signal.SIGKILL)
-            except ProcessLookupError:
-                pass
+        for pgid in (helper, group):
+            if pgid is not None and live_processes(pgid):
+                try:
+                    os.killpg(pgid, signal.SIGKILL)
+                except ProcessLookupError:
+                    pass
+        if foreground:
+            os.close(master)
 
 if any(shutil.which(tool) for tool in ('timeout', 'gtimeout')) and os.environ.get('FM_TIMEOUT_MECHANISM_OVERRIDE') != 'bash':
-    import pty
     master, slave = pty.openpty()
     child = None
     payload_group = None

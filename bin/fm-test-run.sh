@@ -2683,9 +2683,8 @@ register_timeout_worker() {
 }
 
 run_owned_timed() {
-  local work=$1 worker=$2 foreground=$3 fm_timeout_owned_work=
-  shift 3
-  [ "$foreground" -eq 1 ] || fm_timeout_owned_work=$work
+  local work=$1 worker=$2 fm_timeout_owned_work=$1
+  shift 2
   export ROOT RUN_TMP
   export -f register_timed_owner record_run_owner fm_test_owner_start
   # shellcheck disable=SC2016 # Expand arguments in the timed child shell.
@@ -2718,7 +2717,7 @@ execute_worker() {
   if [ "$stream" -eq 1 ]; then
     if [ "$PER_SCRIPT_TIMEOUT_SECS" -gt 0 ]; then
       # shellcheck disable=SC2016
-      run_owned_timed "$work" "$pid" "$foreground" bash -c \
+      run_owned_timed "$work" "$pid" bash -c \
         'bash "$1" 2>&1 | tee "$2"; exit "${PIPESTATUS[0]}"' _ "$script" "$work/output"
       rc=$?
     else
@@ -2726,7 +2725,7 @@ execute_worker() {
       rc=${PIPESTATUS[0]}
     fi
   elif [ "$PER_SCRIPT_TIMEOUT_SECS" -gt 0 ]; then
-    run_owned_timed "$work" "$pid" "$foreground" bash "$script" >"$work/output" 2>&1
+    run_owned_timed "$work" "$pid" bash "$script" >"$work/output" 2>&1
     rc=$?
   else
     bash "$script" >"$work/output" 2>&1
