@@ -1,0 +1,25 @@
+/private/var/folders/fw/sxjfzyxn1w58yrhpvd5mctvh0000gn/T/l.1doBmb/h
+[16:34:38Z] 2.1.334 (Claude Code); tmux tmux 3.8; isolated 132x38 panes
+fm-gate-refuse: gate agent lifecycle permitted only against lab home /private/var/folders/fw/sxjfzyxn1w58yrhpvd5mctvh0000gn/T/l.1doBmb/h
+warning: secondmate mate-probe sync skipped before launch: primary default-branch commit cannot be resolved
+spawned mate-probe harness=claude kind=secondmate mode=secondmate yolo=off window=primary:fm-mate-probe worktree=/private/var/folders/fw/sxjfzyxn1w58yrhpvd5mctvh0000gn/T/l.1doBmb/m
+[16:34:49Z] Claude initialization settled: v1 gen=g1796229279.56260.7673 seq=4 state=idle source=claude-hook event=stop ts=1796229288
+[16:34:50Z] Real foreground attempt: v1 gen=g1796229279.56260.7673 seq=6 state=busy source=claude-hook event=pre-tool-use ts=1796229290
+[16:35:00Z] Successor 002.msg stayed pending without a wake across completed polls; immutable predecessor row remained: 001.msg	1
+[16:35:01Z] Wake with immutable current counter: 1796229301	1	stale	primary:fm-mate-probe	stale: primary:fm-mate-probe (steering-inbox busy bookkeeping unwritable: /private/var/folders/fw/sxjfzyxn1w58yrhpvd5mctvh0000gn/T/l.1doBmb/h/state/mate-probe.inbox/.busy-state cannot be reset after fresh tool progress; inspect the inbox directory)
+[16:35:02Z] Watcher exited 0; watcher output:
+stale: primary:fm-mate-probe (steering-inbox busy bookkeeping unwritable: /private/var/folders/fw/sxjfzyxn1w58yrhpvd5mctvh0000gn/T/l.1doBmb/h/state/mate-probe.inbox/.busy-state cannot be reset after fresh tool progress; inspect the inbox directory)
+1796229301	1	stale	primary:fm-mate-probe	stale: primary:fm-mate-probe (steering-inbox busy bookkeeping unwritable: /private/var/folders/fw/sxjfzyxn1w58yrhpvd5mctvh0000gn/T/l.1doBmb/h/state/mate-probe.inbox/.busy-state cannot be reset after fresh tool progress; inspect the inbox directory)
+WAKE_ACK_REQUIRED: after handling completes run bin/fm-wake-drain.sh --ack-through 1 --recovery-generation 67350.1796229301.HqhtnO
+
+Idle wake: if inspection confirms a finished ship awaiting a still-open captain decision, record it on the existing task before reporting (see --idle-handoff in bin/fm-captain-hold.sh --help); do not replace a different hold.
+●━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+●  WATCHER DOWN - SUPERVISION IS OFF
+●  1 task(s) in flight, but no live watcher process holds this home lock (last beat: 3s ago).
+●  Trust the emitted supervision protocol for this harness; do not use shell & for watcher repair.
+●  This is a supervision warning only; the guarded operation WILL still run.
+●  After draining queued wakes, repair a missing or failed watcher cycle with the Pi tool fm_watch_arm_pi, or restart Pi with -e {run-worktree}/.pi/extensions/fm-primary-turnend-guard.ts -e {run-worktree}/.pi/extensions/fm-primary-pi-watch.ts if the extensions are not loaded.
+●━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+WARNING: queued wakes pending - drain them with bin/fm-wake-drain.sh before anything else.
+[16:35:13Z] Restarted watcher re-polled the same unhandled steer after main acknowledged the wake; no duplicate wake.
+[16:35:13Z] Restarted watcher stopped; exit status 143.
