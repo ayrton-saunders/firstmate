@@ -143,12 +143,6 @@ fm_bash_timeout_child() {
   exit "$command_rc"
 }
 
-fm_timeout_register_helper() {
-  [ -n "${fm_timeout_owned_work:-}" ] || return 0
-  local pid=${BASHPID:-$(exec bash -c 'printf "%s\n" "$PPID"')}
-  register_timeout_group "$fm_timeout_owned_work" "$pid" timeout-owner
-}
-
 fm_run_bash_timeout() {
   local seconds=$1 command_status deadline_status child_pid watchdog_pid command_rc recorded_rc monitor_was_on=0
   shift
@@ -160,7 +154,14 @@ fm_run_bash_timeout() {
   child_pid=$!
   (
     set +m
-    fm_timeout_register_helper || exit 1
+    if [ -n "${fm_timeout_owned_work:-}" ]; then
+      cd "$fm_timeout_owned_work" || exit 1
+      while [ -f admit ]; do
+        if [ -f timeout-owner ] && IFS= read -r <timeout-owner; then break; fi
+        sleep 0.01
+      done
+      [ -f admit ] || exit 1
+    fi
     sleep "$seconds"
     printf 'expired\n' > "$deadline_status"
     kill -TERM -- "-$child_pid" 2>/dev/null || true
@@ -170,6 +171,10 @@ fm_run_bash_timeout() {
   ) &
   watchdog_pid=$!
   [ "$monitor_was_on" -eq 1 ] || set +m
+  if [ -n "${fm_timeout_owned_work:-}" ] &&
+      ! register_timeout_group "$fm_timeout_owned_work" "$watchdog_pid" timeout-owner; then
+    return 1
+  fi
 
   if wait "$child_pid" 2>/dev/null; then
     command_rc=0
@@ -247,7 +252,7 @@ fm_run_timed() {  # <seconds> <command...>
       fm_run_external_timeout "$timeout_path" "$seconds" "$@"
       ;;
     perl)
-      local saved_traps='' caller_trap signal runner_pid='' interrupted='' runner_rc monitor_was_on=0
+      local saved_traps='' caller_trap signal runner_pid='' interrupted='' runner_rc monitor_was_on=0 pid
       if [ -z "${fm_timeout_owned_work:-}" ]; then
         # Bash 4.3+ drops inherited inactive trap strings on any trap change.
         # Older Bash retains them across a reset, so save only strings it clears.
@@ -268,10 +273,7 @@ $caller_trap"
       fi
       case $- in *m*) monitor_was_on=1 ;; esac
       set -m
-      (
-        set +m
-        fm_timeout_register_helper || exit 1
-        exec perl -MPOSIX=WNOHANG,setpgid -MTime::HiRes=clock_gettime,CLOCK_MONOTONIC -e '
+      local perl_program='
         my ($bound, $owned) = (shift, shift);
         my ($signal, $kill_at, $result) = (0, 0, 0);
         for my $entry ([HUP => 1], [INT => 2], [TERM => 15]) {
@@ -309,8 +311,19 @@ $caller_trap"
           }
           select undef, undef, undef, 0.02;
         }
-        ' -- "$seconds" "${fm_timeout_owned_work:-}" "$@"
-      ) <&0 &
+      '
+      if [ -n "${fm_timeout_owned_work:-}" ]; then
+        (
+          set +m
+          pid=${BASHPID:-$(exec bash -c 'printf "%s\n" "$PPID"')}
+          register_timeout_group "$fm_timeout_owned_work" "$pid" timeout-owner || exit 1
+          exec perl -MPOSIX=WNOHANG,setpgid -MTime::HiRes=clock_gettime,CLOCK_MONOTONIC \
+            -e "$perl_program" -- "$seconds" 1 "$@"
+        ) <&0 &
+      else
+        perl -MPOSIX=WNOHANG,setpgid -MTime::HiRes=clock_gettime,CLOCK_MONOTONIC \
+          -e "$perl_program" -- "$seconds" 0 "$@" <&0 &
+      fi
       runner_pid=$!
       [ "$monitor_was_on" -eq 1 ] || set +m
       if [ -n "${fm_timeout_owned_work:-}" ]; then

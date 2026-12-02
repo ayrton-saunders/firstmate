@@ -2212,7 +2212,7 @@ interrupt_run() {
 stop_owned_workers() {
   local slot work pid record child_owner
   local -a owner_records=()
-  for slot in "$@"; do : >"$RUN_TMP/w$slot/stopping"; done
+  for slot in "$@"; do rm -f -- "$RUN_TMP/w$slot/admit" || return 1; done
   for slot in "$@"; do
     work="$RUN_TMP/w$slot"
     pid=${WORKER_PIDS[$slot]:-}
@@ -2638,6 +2638,7 @@ start_worker() {
   # Monitor mode gives each worker its own group before this shell proceeds.
   # Turn it off inside the worker so the test and tee share the same group.
   : >"$work/output"
+  : >"$work/admit" || die "could not open worker admission at $work"
   WORKER_SCRIPTS[worker_n]=$script
   active_workers=$((active_workers + 1))
   if [ "$foreground" -eq 1 ]; then
@@ -2673,8 +2674,8 @@ register_timed_owner() {
 register_timeout_group() (
   local work=$1 group=$2 owner_file=$3 RUN_TMP=.
   case "$group" in ''|0*|*[!0-9]*) return 1 ;; esac
-  cd "$work" && [ ! -e stopping ] &&
-    record_run_owner "$group" "$group" "$owner_file" && [ ! -e stopping ]
+  cd "$work" && [ -f admit ] &&
+    record_run_owner "$group" "$group" "$owner_file" && [ -f admit ]
 )
 
 run_owned_timed() {
@@ -2697,7 +2698,7 @@ execute_worker() {
   pid=${BASHPID:-$(exec bash -c 'printf "%s\n" "$PPID"')}
   [ "$foreground" -eq 1 ] || group=$pid
   record_run_owner "$pid" "$group" || exit 1
-  [ ! -e "$work/stopping" ] && kill -0 "$$" 2>/dev/null || exit 1
+  [ -f "$work/admit" ] && kill -0 "$$" 2>/dev/null || exit 1
   export TMPDIR="$work/t" TMP="$work/t" TEMP="$work/t"
   export FM_TEST_RETAIN_MARKER="$RUN_TMP/.retain-scratch.${work##*/}"
   if [ "$stream" -eq 0 ]; then

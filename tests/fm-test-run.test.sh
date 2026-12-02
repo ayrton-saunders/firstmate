@@ -3003,13 +3003,18 @@ for mechanism, mode in itertools.product(mechanisms, ('background', 'foreground'
         group = os.getpgid(payload)
         for _ in range(200):
             rows = subprocess.check_output(
-                ['ps', '-e', '-o', 'pid=', '-o', 'ppid=', '-o', 'pgid=', '-o', 'stat=', '-o', 'comm='], text=True)
+                ['ps', '-e', '-o', 'pid=', '-o', 'ppid=', '-o', 'pgid=', '-o', 'stat=', '-o', 'args='], text=True)
             tree = {}
+            deadline_groups = set()
             for row in rows.splitlines():
                 if row.strip():
                     pid, ppid, pgid, state, command = row.split(maxsplit=4)
                     if not state.startswith('Z'):
-                        tree[int(pid)] = (int(ppid), int(pgid), pathlib.Path(command).name)
+                        executable, *args = command.split()
+                        executable = pathlib.Path(executable).name
+                        tree[int(pid)] = (int(ppid), int(pgid), executable)
+                        if executable == 'sleep' and args == ['60']:
+                            deadline_groups.add(int(pgid))
             workers = {pid for pid, (ppid, pgid, _) in tree.items()
                        if ppid == child.pid and pgid == (child.pid if foreground else pid)}
             parent, _, _ = tree[group]
@@ -3018,7 +3023,8 @@ for mechanism, mode in itertools.product(mechanisms, ('background', 'foreground'
                                           tree[parent][0] in workers and tree[parent][1:] == (parent, 'perl')) else []
             else:
                 candidates = [pid for pid, (ppid, pgid, _) in tree.items()
-                              if ppid == parent and parent in workers and pid == pgid and pid != group]
+                              if ppid == parent and parent in workers and pid == pgid and pid != group
+                              and pgid in deadline_groups]
             if len(candidates) == 1:
                 helper = candidates[0]
                 break
@@ -3055,6 +3061,30 @@ for mechanism, mode in itertools.product(mechanisms, ('background', 'foreground'
                     pass
         if foreground:
             os.close(master)
+
+allocator = fakebin / 'mktemp'
+allocator.write_bytes(b'''#!/usr/bin/env bash
+case "${1:-}" in
+    */fm-bash-timeout-command.*) mkdir "${TMPDIR%/t}/timeout-owner" || exit 1 ;;
+esac
+exec "$REAL_MKTEMP" "$@"
+''')
+allocator.chmod(0o755)
+saved_env = fixture_env.copy()
+fixture_env.update(FM_TIMEOUT_MECHANISM_OVERRIDE='bash', REAL_MKTEMP=shutil.which('mktemp'))
+try:
+    child, proof = launch('watchdog-registration-failure', 'hang', bounded=True)
+    try:
+        assert child.wait(timeout=10) == 1, proof.with_suffix('.log').read_text()
+        assert not list(base.glob('fm*/r.*')), 'registration failure left run scratch behind'
+    finally:
+        if child.poll() is None:
+            child.terminate()
+            child.wait(timeout=10)
+finally:
+    fixture_env.clear()
+    fixture_env.update(saved_env)
+    allocator.unlink()
 
 ps_probe = fakebin / 'ps'
 ps_probe.write_bytes(b'''#!/usr/bin/env bash
