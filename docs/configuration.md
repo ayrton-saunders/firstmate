@@ -2855,6 +2855,7 @@ This repository contains parent-side commands and the lifecycle hook, not the pr
 Leave the integration configuration absent for ordinary operation.
 The hook's [header and help](../bin/fm-discord-hook.py) own the exact configuration, enrolled release requirements, permit interface, and invocation mechanics; this is not a standalone bot setup path.
 The [owner install-and-test sheet](discord-owner-reply-install.md) coordinates both machines, owner approvals and the one-message round-trip proof.
+Its [optional Discord health watch](discord-owner-reply-install.md#optional-discord-health-watch-inactive-by-default) section owns separate activation and rollback.
 
 Ordinary local coordination with a mapped second mate remains available without a Discord permit; see the [hook's configuration contract](../bin/fm-discord-hook.py) for routing and authorization limits.
 See the [hook's configuration contract](../bin/fm-discord-hook.py) for source status fields and the [owner cutover protections](discord-owner-reply-install.md#3-owner-action-preserve-the-domain-protections) for retained domain checks.

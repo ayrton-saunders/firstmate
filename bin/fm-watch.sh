@@ -3647,6 +3647,49 @@ watcher_waited() {  # <command...>
   return "$rc"
 }
 
+# The private helper persists the deadline before running either probe, so an
+# early wake or watcher rearm doesn't buy another sample.
+DISCORD_HEALTH_DUE=
+discord_health_tick() {
+  local config="$CONFIG/discord-health.json" record="$STATE/.discord-health.json"
+  local key reason summary='' queued pending=0
+  local published=()
+  DISCORD_HEALTH_DUE=
+  if [ ! -e "$config" ] && [ ! -L "$config" ]; then
+    [ ! -e "$record" ] || rm -f -- "$record"
+    return 0
+  fi
+  watcher_waited python3 -I "$SCRIPT_DIR/fm-discord-health.py" tick "$FM_HOME" "$CONFIG" "$STATE" "$(date +%s)" 2>/dev/null || return 0
+  while IFS=$'\t' read -r key reason; do
+    case "$key" in
+      due) DISCORD_HEALTH_DUE=$reason ;;
+      discord-health:*) pending=1 ;;
+    esac
+  done <<< "$WATCHER_CAPTURE"
+  [ "$pending" -eq 1 ] || return 0
+  local lock_bound=2
+  fm_lock_acquire_wait_max "$FM_WAKE_QUEUE_LOCK" "$lock_bound" || return 0
+  queued=$(fm_wake_queued_keys_locked check)
+  while IFS=$'\t' read -r key reason; do
+    [[ "$key" == discord-health:* ]] || continue
+    if [[ $'\n'$queued$'\n' == *$'\n'"$key"$'\n'* ]] || {
+      python3 -I "$SCRIPT_DIR/fm-discord-health.py" attempting "$STATE" "$key" >/dev/null 2>&1 &&
+        FM_JARVIS_WAKE_MARKER_BOUND=$lock_bound fm_wake_append_locked check "$key" "$reason"
+    }; then
+      published+=("$key")
+      summary="${summary:+$summary; }${reason#check: }"
+    fi
+  done <<< "$WATCHER_CAPTURE"
+  if [ -n "$summary" ]; then
+    # Hold the queue lock across the receipt so a concurrent drain cannot ack
+    # a row between append and receipt. A crash before the receipt is retried
+    # against the queued key; after it, ordinary wake recovery owns the row.
+    python3 -I "$SCRIPT_DIR/fm-discord-health.py" published "$STATE" "${published[@]}" >/dev/null 2>&1 || true
+  fi
+  fm_lock_release "$FM_WAKE_QUEUE_LOCK"
+  [ -z "$summary" ] || wake "check: $summary"
+}
+
 # watcher_capture: fm_backend_capture through watcher_waited.
 watcher_capture() {  # <backend> <target> <lines> [expected-label]
   watcher_waited fm_backend_capture "$@"
@@ -3771,6 +3814,11 @@ heartbeat_scan_finds_actionable() {
   return "$found"
 }
 
+discord_health_wait_budget() {
+  awk -v due="$DISCORD_HEALTH_DUE" -v now="$(date +%s)" -v poll="$POLL" \
+    'BEGIN { left = due - now; print (left <= 0 ? 0 : left < poll ? left : poll) }'
+}
+
 # event_wait_or_sleep: the terminal wait of each supervision cycle. For a home
 # with push-capable windows (herdr, rex), it replaces the blind `sleep POLL` with a
 # bounded wait on the backend's native transition stream, so a crew going
@@ -3783,7 +3831,7 @@ heartbeat_scan_finds_actionable() {
 # supervision cycle: the reader is a short-lived subprocess of THIS watcher, not
 # a second watcher, so every guard/beacon/arm/turn-end mechanism is unchanged.
 event_wait_or_sleep() {
-  local w b session first_backend="" first_session="" rec rc
+  local w b session first_backend="" first_session="" rec rc budget=$POLL
   local windows=() t3_windows=()
   while IFS= read -r w; do
     b=$(window_backend "$w")
@@ -3816,7 +3864,8 @@ event_wait_or_sleep() {
   fi
 
   if [ "${#windows[@]}" -eq 0 ]; then
-    sleep "$POLL"
+    [ -z "$DISCORD_HEALTH_DUE" ] || budget=$(discord_health_wait_budget)
+    sleep "$budget"
     return
   fi
 
@@ -3831,17 +3880,19 @@ event_wait_or_sleep() {
     fi
     _event_cap_fails=0
   fi
+  [ -z "$DISCORD_HEALTH_DUE" ] || budget=$(discord_health_wait_budget)
   if [ "$_event_cap_ok" != 1 ]; then
-    sleep "$POLL"
+    sleep "$budget"
     return
   fi
+  [ -z "$DISCORD_HEALTH_DUE" ] || [ "$budget" != 0 ] || return 0
 
-  # Waited, never $(...): this blocks up to POLL, and bash 3.2 would hold a stop
+  # Waited, never $(...): this blocks up to the budget, and bash 3.2 would hold a stop
   # signal for all of it (watcher_waited).
   fm_wait_tmp_cleanup
   WATCHER_WAIT_TMP=$(mktemp -d "${TMPDIR:-/tmp}/fm-watch-wait.XXXXXX") || WATCHER_WAIT_TMP=
   TMPDIR=${WATCHER_WAIT_TMP:-${TMPDIR:-/tmp}} FM_BACKEND_EVENTS_CAPABILITY_CONFIRMED=1 watcher_waited \
-    fm_backend_wait_transition "$first_backend" "$first_session" "$POLL" "$STATE" "${windows[@]}"
+    fm_backend_wait_transition "$first_backend" "$first_session" "$budget" "$STATE" "${windows[@]}"
   rc=$?
   rec=$WATCHER_CAPTURE
   fm_wait_tmp_cleanup
@@ -3856,7 +3907,8 @@ event_wait_or_sleep() {
       # pure polling for the rest of this watcher process.
       _event_cap_fails=$((_event_cap_fails + 1))
       [ "$_event_cap_fails" -ge "$EVENT_CAP_FAIL_MAX" ] && _event_cap_ok=0
-      sleep "$POLL"
+      [ -z "$DISCORD_HEALTH_DUE" ] || budget=$(discord_health_wait_budget)
+      sleep "$budget"
       ;;
     *)
       # 1: a clean full-budget wait with no actionable edge - the reader already
@@ -4286,6 +4338,7 @@ while :; do
   # Liveness beacon for fm-guard.sh: a fresh mtime here means a watcher is
   # alive. Supervision scripts warn when this goes stale with tasks in flight.
   watcher_beat_touch
+  discord_health_tick
 
   # Snapshot the window->meta index once per cycle (bin/fm-backend.sh) so the
   # many per-window lookups below stop rescanning every meta file each time.
