@@ -965,10 +965,10 @@ _fm_atomic_replace() {
 # the row commit boundary; never turn a torn write into a record by joining it
 # to another row (or by letting a line filter add its missing terminator).
 _fm_wake_queue_io() {
-  local lock=$1 owner status=0
+  local lock=$1 owner
   shift
   fm_current_pid owner || return 1
-  if command -v python3 >/dev/null 2>&1; then
+  if python3 -I -c pass </dev/null >/dev/null 2>&1; then
     _fm_lock_run_guarded "$lock" "$owner" python3 -I -c '
 import errno
 import os
@@ -1039,30 +1039,44 @@ def repair(fd, path):
             end = complete_end(stream)
         if end != size:
             os.ftruncate(fd, end)
-            return True
-    return False
+        return end
+    return 0
+
+
+class AppendUncertain(OSError):
+    pass
 
 
 def append(queue, counter, seq):
-    with open(queue, "ab") as stream:
-        repair(stream.fileno(), queue)
+    with open(queue, "ab", buffering=0) as stream:
+        fd = stream.fileno()
+        end = repair(fd, queue)
         # Persist the high-water mark before publishing its row, even if
         # the row is acknowledged and removed before the next append.
         if os.path.lexists(counter):
             with open(counter, "ab"):
                 pass
-        fd, name = tempfile.mkstemp(dir=os.path.dirname(counter), prefix=".wake-queue.seq.tmp.")
+        counter_fd, name = tempfile.mkstemp(dir=os.path.dirname(counter), prefix=".wake-queue.seq.tmp.")
         try:
-            with os.fdopen(fd, "wb") as out:
+            with os.fdopen(counter_fd, "wb") as out:
                 out.write(seq.encode("ascii") + b"\n")
             replace(name, counter)
         finally:
             if os.path.exists(name):
                 os.unlink(name)
-        stream.write(sys.stdin.buffer.read())
-        stream.flush()
-        sync_file(stream.fileno())
-    sync_parent(queue)
+        row = sys.stdin.buffer.read()
+        try:
+            if stream.write(row) != len(row):
+                raise OSError("short wake row write")
+            sync_file(fd)
+            sync_parent(queue)
+        except OSError:
+            try:
+                os.ftruncate(fd, end)
+            except OSError as exc:
+                raise AppendUncertain(f"wake row may remain queued; truncation failed: {exc}") from exc
+            sync_file(fd)
+            raise
 
 
 operation, *args, lib, steal = sys.argv[1:]
@@ -1087,14 +1101,16 @@ try:
                 sync_file(stream.fileno())
     status = 0
 except Exception as exc:
+    if isinstance(exc, AppendUncertain):
+        status = 4
     print(f"wake queue {operation}: {exc}", file=sys.stderr)
 finally:
     if not os.environ.get("FM_LOCK_GUARDED_WAIT"):
         os.execvp("bash", ["bash", "-c", ". \"$1\"; fm_lock_release \"$2\"; exit \"$3\"",
                            "_", lib, steal, str(status)])
 sys.exit(status)
-' "$@" || status=$?
-    [ "$status" -eq 127 ] || return "$status"
+' "$@"
+    return $?
   fi
   [ "$1" != sync ] || return 1
   _fm_lock_run_guarded "$lock" "$owner" _fm_wake_queue_io_shell "$@"
@@ -1130,10 +1146,11 @@ _fm_wake_queue_repair_tail_locked() { # <lock> <queue>
 }
 
 _fm_wake_complete_rows() {
-  local row
+  local row queue=${1:-$FM_WAKE_QUEUE}
+  if [ ! -e "$queue" ] && [ ! -L "$queue" ]; then return 0; fi
   while IFS= read -r row; do
     printf '%s\n' "$row" || return 1
-  done 2>/dev/null < "${1:-$FM_WAKE_QUEUE}"
+  done 2>/dev/null < "$queue"
 }
 
 _fm_wake_scan_complete_rows() (
@@ -3091,7 +3108,7 @@ fm_wake_append_locked() {
 $epoch	$seq	$kind	$clean_key	$clean_payload
 EOF
   fi
-  if [ "$status" -ne 0 ]; then
+  if [ "$status" -ne 0 ] && [ "$status" -ne 4 ]; then
     _fm_wake_append_recovery_restore_locked "$bound" || true
   else
     FM_WAKE_APPEND_RECOVERY_PREVIOUS_TOKEN=
@@ -3107,21 +3124,14 @@ EOF
 # for it is queued and unacknowledged, and disappears only after post-handling
 # acknowledgement consumes it.
 fm_wake_queued_keys() {
-  local kind=$1 sync=${2:-} status=0
+  local kind=$1
   case "$kind" in
     signal|stale|check|heartbeat) ;;
     *) printf 'fm_wake_queued_keys: invalid wake kind: %s\n' "$kind" >&2; return 2 ;;
   esac
   fm_lock_acquire_wait "$FM_WAKE_QUEUE_LOCK" || return 1
-  if [ "$sync" = --sync ] && [ -s "$FM_WAKE_QUEUE" ]; then
-    _fm_wake_queue_io "$FM_WAKE_QUEUE_LOCK" sync "$FM_WAKE_QUEUE" || status=$?
-  fi
-  if [ "$status" -eq 0 ]; then
-    fm_wake_queued_keys_locked "$kind" || status=$?
-  fi
+  fm_wake_queued_keys_locked "$kind" || true
   fm_lock_release "$FM_WAKE_QUEUE_LOCK"
-  [ "$sync" = --sync ] || return 0
-  return "$status"
 }
 
 fm_wake_queued_keys_locked() {
@@ -3235,12 +3245,12 @@ fm_wake_commit_secondmate_stall_receipts_through() { # <cutoff> [<rows-file>]
     case "$task" in ''|*[!A-Za-z0-9._-]*) return 1 ;; esac
     row_key="$epoch-$seq"
     fm_wake_secondmate_stall_receipt_write "$task" "$row_key" || return 1
-  done < <(awk -F '\t' -v cutoff="$cutoff" -v rows="$rows" '
+  done < <(_fm_wake_scan_complete_rows -F '\t' -v cutoff="$cutoff" -v rows="$rows" '
     BEGIN { if (rows != "") while ((getline line < rows) > 0) owned[line]=1 }
     NF >= 5 && $2 ~ /^[0-9]+$/ && $2 <= cutoff \
       && (rows == "" || ($2 in owned)) && $3 == "check" \
       && $4 ~ /^secondmate-wake-loop-[A-Za-z0-9._-]+-[0-9]+-[0-9]+$/ { print $4 }
-  ' "$FM_WAKE_QUEUE" 2>/dev/null)
+  ')
 }
 
 fm_wake_restore_queue() {
@@ -3263,17 +3273,16 @@ fm_wake_queue_prune_task() {  # <state> <task-id> [target]
   [ -f "$queue" ] || return 0
   [ -s "$queue" ] || return 0
   fm_lock_acquire_wait "$lock" || return 1
-  _fm_wake_queue_repair_tail_locked "$lock" "$queue" || { fm_lock_release "$lock"; return 1; }
   tmp=$(mktemp "$state/.wake-queue.prune.XXXXXX") || { fm_lock_release "$lock"; return 1; }
   chmod 0600 "$tmp" 2>/dev/null || true
-  awk -F '\t' -v task="$task" -v target="$target" -v state="$state" '
+  FM_WAKE_QUEUE="$queue" _fm_wake_scan_complete_rows -F '\t' -v task="$task" -v target="$target" -v state="$state" '
     NF >= 5 {
       if ($3 == "stale" && target != "" && $4 == target) next
       if ($3 == "signal" && ($4 == task || $4 == task ".status" || $4 == task ".turn-ended" || $4 == state "/" task ".status" || $4 == state "/" task ".turn-ended")) next
       if ($3 == "check" && $4 == state "/" task ".check.sh") next
     }
     { print }
-  ' "$queue" > "$tmp" || { rm -f "$tmp"; fm_lock_release "$lock"; return 1; }
+  ' > "$tmp" || { rm -f "$tmp"; fm_lock_release "$lock"; return 1; }
   if ! _fm_wake_queue_replace_locked "$lock" "$tmp" "$queue"; then
     rm -f "$tmp"
     fm_lock_release "$lock"

@@ -117,12 +117,12 @@ retire_unconsumable_rows_locked() {
   [ -f "$FM_WAKE_QUEUE" ] || return 0
   if DRAIN_TMP=$(mktemp "$STATE/.wake-queue.retire.XXXXXX") \
     && chmod 0600 "$DRAIN_TMP" \
-    && unusable=$(awk -F '\t' -v keep="$DRAIN_TMP" '
+    && unusable=$(_fm_wake_scan_complete_rows -F '\t' -v keep="$DRAIN_TMP" '
       NF >= 5 && $2 ~ /^[0-9]+$/ { print > keep; next }
       { shown++; if (shown <= 20) printf "wake drain:   %s\n", $0 }
       END { if (shown > 20) printf "wake drain:   ... %d further unusable row(s) not shown\n", shown - 20 }
-    ' "$FM_WAKE_QUEUE"); then
-    queued=$(awk 'END { print NR }' "$FM_WAKE_QUEUE")
+    '); then
+    queued=$(_fm_wake_scan_complete_rows 'END { print NR }')
     kept=$(awk 'END { print NR }' "$DRAIN_TMP")
     retired=$(( queued - kept ))
     if [ "$retired" -eq 0 ]; then
@@ -169,7 +169,7 @@ write_rows_file_locked() { # <target> <source>
 # owns stay owned either way.
 claim_main_rows_locked() {
   DRAIN_TMP=$(mktemp "$STATE/.main-eligible-rows.tmp.XXXXXX") || return 1
-  awk -F '\t' -v branch="$ELIGIBLE_ROWS_FILE" -v main="$MAIN_ROWS_FILE" -v cutoff="${1:-}" '
+  _fm_wake_scan_complete_rows -F '\t' -v branch="$ELIGIBLE_ROWS_FILE" -v main="$MAIN_ROWS_FILE" -v cutoff="${1:-}" '
     BEGIN {
       while ((getline line < branch) > 0) reserved[line]=1
       while ((getline line < main) > 0) owned[line]=1
@@ -179,7 +179,8 @@ claim_main_rows_locked() {
       if (!($2 in reserved) && (cutoff == "" || $2 + 0 <= cutoff + 0)) owned[$2]=1
     }
     END { for (seq in owned) if (seq in present) print seq }
-  ' "$FM_WAKE_QUEUE" | LC_ALL=C sort -n > "$DRAIN_TMP" || return 1
+  ' > "$DRAIN_TMP" || return 1
+  LC_ALL=C sort -n -o "$DRAIN_TMP" "$DRAIN_TMP" || return 1
   write_rows_file_locked "$MAIN_ROWS_FILE" "$DRAIN_TMP" || return 1
   DRAIN_TMP=
 }
@@ -854,7 +855,6 @@ else
   exit 1
 fi
 DRAIN_LOCK_HELD=true
-_fm_wake_queue_repair_tail_locked "$FM_WAKE_QUEUE_LOCK" "$FM_WAKE_QUEUE" || exit 1
 rotate_scratch_locked
 [ "$ACTOR" = branch ] || reclaim_stale_branch_grant_locked || exit 1
 [ "$ACTOR" != main ] || retire_unconsumable_rows_locked
@@ -905,7 +905,6 @@ if [ -n "$ACK_THROUGH" ]; then
   fi
   fm_lock_acquire_wait "$FM_WAKE_QUEUE_LOCK"
   DRAIN_LOCK_HELD=true
-  _fm_wake_queue_repair_tail_locked "$FM_WAKE_QUEUE_LOCK" "$FM_WAKE_QUEUE" || exit 1
   DRAIN_TMP=$(mktemp "$STATE/.wake-queue.ack.XXXXXX") || exit 1
   chmod 0600 "$DRAIN_TMP" || exit 1
   if [ "$ACTOR" = branch ]; then
@@ -913,31 +912,31 @@ if [ -n "$ACK_THROUGH" ]; then
     # Delete a row only when its sequence is <= cutoff AND it is named in the
     # extension's eligible snapshot; every other row - including one whose
     # sequence is below cutoff but not in the snapshot - is kept untouched.
-    awk -F '\t' -v cutoff="$ACK_THROUGH" -v seqs="$ELIGIBLE_ROWS_FILE" '
+    _fm_wake_scan_complete_rows -F '\t' -v cutoff="$ACK_THROUGH" -v seqs="$ELIGIBLE_ROWS_FILE" '
       BEGIN { while ((getline line < seqs) > 0) if (line ~ /^[0-9]+$/) keep[line] = 1 }
       NF < 5 || $2 !~ /^[0-9]+$/ || $2 > cutoff || !($2 in keep) { print }
-    ' "$FM_WAKE_QUEUE" > "$DRAIN_TMP" || exit 1
+    ' > "$DRAIN_TMP" || exit 1
     fm_wake_commit_secondmate_stall_receipts_through "$ACK_THROUGH" "$ELIGIBLE_ROWS_FILE" || {
       echo "wake drain: secondmate stall receipt could not be recorded safely" >&2
       exit 1
     }
   else
-    awk -F '\t' -v cutoff="$ACK_THROUGH" -v seqs="$MAIN_ROWS_FILE" '
+    _fm_wake_scan_complete_rows -F '\t' -v cutoff="$ACK_THROUGH" -v seqs="$MAIN_ROWS_FILE" '
       BEGIN { while ((getline line < seqs) > 0) owned[line]=1 }
       NF < 5 || $2 !~ /^[0-9]+$/ || $2 > cutoff || !($2 in owned) { print }
-    ' "$FM_WAKE_QUEUE" > "$DRAIN_TMP" || exit 1
+    ' > "$DRAIN_TMP" || exit 1
     fm_wake_commit_secondmate_stall_receipts_through "$ACK_THROUGH" "$MAIN_ROWS_FILE" || {
       echo "wake drain: secondmate stall receipt could not be recorded safely" >&2
       exit 1
     }
   fi
-  JARVIS_ACKS=$(awk -F '\t' '
+  JARVIS_ACKS=$(_fm_wake_scan_complete_rows -F '\t' '
     FILENAME == ARGV[1] { retained[$2] = 1; next }
     NF >= 5 && $2 ~ /^[0-9]+$/ && !($2 in retained) && $3 == "check" &&
       length($4) == 45 && $4 ~ /^inbox:jarvis-[0-9a-f]+$/ {
         print substr($4, 7)
       }
-  ' "$DRAIN_TMP" "$FM_WAKE_QUEUE") || exit 1
+  ' "$DRAIN_TMP" -) || exit 1
   if [ -n "$JARVIS_ACKS" ]; then
     jarvis_ids=()
     while IFS= read -r jarvis_id; do
@@ -950,12 +949,13 @@ if [ -n "$ACK_THROUGH" ]; then
   HANDOFF_ACK=
   if [ "$ACTOR" = main ] && [ -f "$STATE/.supervision-handoff-pending" ]; then
     HANDOFF_TOKEN=$(cat "$STATE/.supervision-handoff-pending") || exit 1
-    if awk -F '\t' -v key="supervision-handoff:$HANDOFF_TOKEN" '$3 == "check" && $4 == key { found=1 } END { exit !found }' "$FM_WAKE_QUEUE" \
+    if _fm_wake_scan_complete_rows -F '\t' -v key="supervision-handoff:$HANDOFF_TOKEN" '$3 == "check" && $4 == key { found=1 } END { exit !found }' \
       && ! awk -F '\t' -v key="supervision-handoff:$HANDOFF_TOKEN" '$3 == "check" && $4 == key { found=1 } END { exit !found }' "$DRAIN_TMP"; then
       HANDOFF_ACK=$HANDOFF_TOKEN
     fi
   fi
-  ACK_REMOVED=$(( $(awk 'END { print NR }' "$FM_WAKE_QUEUE") - $(awk 'END { print NR }' "$DRAIN_TMP") ))
+  QUEUE_ROWS=$(_fm_wake_scan_complete_rows 'END { print NR }') || exit 1
+  ACK_REMOVED=$(( QUEUE_ROWS - $(awk 'END { print NR }' "$DRAIN_TMP") ))
   if [ ! -s "$DRAIN_TMP" ]; then
     fm_recovery_marker_ack "$RECOVERY_MARKER" "$ACK_GENERATION"
     RECOVERY_ACK_STATUS=$?
@@ -1018,8 +1018,9 @@ if [ -n "$ACK_THROUGH" ]; then
   exit 0
 fi
 
-if [ ! -s "$FM_WAKE_QUEUE" ]; then
-  : > "$FM_WAKE_QUEUE"
+QUEUE_ROWS=$(_fm_wake_scan_complete_rows 'END { print NR }') || exit 1
+if [ "$QUEUE_ROWS" -eq 0 ]; then
+  [ -e "$FM_WAKE_QUEUE" ] || : > "$FM_WAKE_QUEUE"
   fm_recovery_marker_snapshot "$RECOVERY_MARKER" || true
   RECOVERY_MARKER_TOKEN=$FM_RECOVERY_MARKER_TOKEN
   case "$RECOVERY_MARKER_TOKEN" in
@@ -1093,10 +1094,10 @@ if [ "$ACTOR" = branch ]; then
 else
   ACTOR_ROWS_FILE=$MAIN_ROWS_FILE
 fi
-awk -F '\t' -v seqs="$ACTOR_ROWS_FILE" '
+_fm_wake_scan_complete_rows -F '\t' -v seqs="$ACTOR_ROWS_FILE" '
   BEGIN { while ((getline line < seqs) > 0) keep[line]=1 }
   NF >= 5 && ($2 in keep)
-' "$FM_WAKE_QUEUE" > "$DRAIN_VIEW_TMP" || exit 1
+' > "$DRAIN_VIEW_TMP" || exit 1
 RAW_ROWS=$(fm_wake_print_deduped "$DRAIN_VIEW_TMP") || exit "$?"
 rm -f -- "$DRAIN_VIEW_TMP" || exit 1
 DRAIN_VIEW_TMP=

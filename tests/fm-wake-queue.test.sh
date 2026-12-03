@@ -3283,6 +3283,10 @@ test_torn_wake_tail_does_not_merge_or_survive_ack() {
   [ -n "$generation" ] || fail 'presentation omitted acknowledgement'
   tail -n 1 "$queue" > "$dir/retained"
   printf '1\t3\tcheck\ttorn\tcheck: incomplete payload' >> "$queue"
+  chmod 0400 "$queue" || fail 'could not make the queue read-only'
+  FM_STATE_OVERRIDE="$state" "$DRAIN" > "$dir/readonly.out" 2> "$dir/readonly.err" || fail 'read-only queue presentation failed'
+  assert_contains "$(< "$dir/readonly.out")" 'check: original' 'read-only queue presents the complete prefix'
+  assert_not_contains "$(< "$dir/readonly.out")" 'incomplete payload' 'read-only queue does not present the torn suffix'
   FM_STATE_OVERRIDE="$state" "$DRAIN" --ack-through 1 --recovery-generation "$generation" \
     > "$dir/ack.out" 2> "$dir/ack.err" || fail 'partial acknowledgement failed'
   cmp -s "$dir/retained" "$queue" || fail 'ack must keep the later complete row and discard the torn suffix'
@@ -3303,13 +3307,13 @@ test_ack_finishes_bookkeeping_after_directory_sync_failure() {
   real_python=$(command -v python3) || fail 'Python required to inject a sync failure'
   cat > "$dir/fakebin/python3" <<'SH'
 #!/usr/bin/env bash
-if [ "${4:-}" = replace ]; then
+if [ "${4:-}" = "${FM_SYNC_FAULT_OPERATION:-replace}" ]; then
   exec "$FM_REAL_PYTHON" -I -c '
 import errno, os, stat, sys
 code = sys.argv.pop(1)
 real_sync = os.fsync
 def sync(fd):
-    if stat.S_ISDIR(os.fstat(fd).st_mode):
+    if stat.S_ISDIR(os.fstat(fd).st_mode) and (sys.argv[1] != "append" or os.stat(sys.argv[2]).st_size):
         raise OSError(errno.EIO, "injected directory sync failure")
     return real_sync(fd)
 os.fsync = sync
@@ -3327,6 +3331,16 @@ SH
   assert_absent "$state/.main-eligible-rows" 'ack consumes the detached claim'
   assert_absent "$state/.supervision-handoff-pending" 'ack clears the detached handoff'
   pass 'wake queue: a visible ack finishes bookkeeping despite a sync failure'
+
+  rc=0
+  FM_REAL_PYTHON="$real_python" FM_SYNC_FAULT_OPERATION=append PATH="$dir/fakebin:$PATH" \
+    append_wake "$state" check failed 'check: failed append' > "$dir/append.out" 2> "$dir/append.err" || rc=$?
+  expect_code 1 "$rc" 'append reports the sync failure'
+  assert_contains "$(< "$dir/append.err")" 'injected directory sync failure' 'append reached the fault after writing the row'
+  [ ! -s "$state/.wake-queue" ] || fail 'failed append must roll back its visible row'
+  append_wake "$state" check retry 'check: retry'
+  assert_equals $'check\tretry\tcheck: retry' "$(cut -f3- "$state/.wake-queue")" 'retry leaves just one complete wake'
+  pass 'wake queue: failed append rolls back before retry'
 }
 
 test_wake_queue_prune_task() {
@@ -3344,6 +3358,7 @@ test_wake_queue_prune_task() {
   append_wake "$state" check "$state/task-b.check.sh" "check: $state/task-b.check.sh: merged: https://example.test/pr/2"
   tail -n 3 "$queue" > "$dir/expected"
   printf '1\t8\tcheck\ttorn\tcheck: incomplete payload' >> "$queue"
+  chmod 0400 "$queue" || fail 'could not make the queue read-only'
 
   FM_STATE_OVERRIDE="$state" bash -c '. "$0/bin/fm-wake-lib.sh"; fm_wake_queue_prune_task "$1" "$2" "$3"' "$ROOT" "$state" "task-a" "test:window-a" \
     || fail "fm_wake_queue_prune_task returned non-zero"

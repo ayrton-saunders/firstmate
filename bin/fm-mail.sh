@@ -312,10 +312,10 @@ mail_rollback_wake_locked() {
   # Queue row: remove it (required) so nothing ackable survives without a
   # durable record.
   tmp=$(mktemp "$FM_WAKE_QUEUE.rollback.XXXXXX") || return 1
-  if ! awk -F '\t' -v key="$clean_key" '
+  if ! _fm_wake_scan_complete_rows -F '\t' -v key="$clean_key" '
     NF >= 5 && $3 == "check" && $4 == key { next }
     { print }
-  ' "$FM_WAKE_QUEUE" > "$tmp"; then
+  ' > "$tmp"; then
     rm -f -- "$tmp"
     return 1
   fi
@@ -375,8 +375,10 @@ wake_for() {
   # shellcheck source=bin/fm-wake-lib.sh
   # shellcheck disable=SC1091
   . "$lib"
+  local append_rc=0
   fm_lock_acquire_wait "$FM_WAKE_QUEUE_LOCK" || return 3
-  if fm_wake_append_locked check "$wake_key" "check: mail $id - $summary"; then
+  fm_wake_append_locked check "$wake_key" "check: mail $id - $summary" || append_rc=$?
+  if [ "$append_rc" -eq 0 ]; then
     if ! mail_record_evidence "$generation" "$id" "$tag"; then
       mail_rollback_wake_locked "$wake_key" "$generation" "$id" || rollback_rc=$?
       case "$rollback_rc" in
@@ -395,6 +397,9 @@ wake_for() {
           fi ;;
       esac
     fi
+  elif [ "$append_rc" -eq 4 ]; then
+    echo "fm-mail: wake append durability is uncertain for $id; the next poll will heal or retry it" >&2
+    status=2
   else
     echo "fm-mail: wake append failed for $id; retried on next poll" >&2
     status=3
@@ -440,7 +445,7 @@ mail_heal() {
   # Both are generation-scoped: only evidence matching the CURRENT mailbox
   # generation is healed, so a legacy key or a stale prior-generation wake can
   # never mark a reused numeric uid as surfaced in the new mailbox.
-  local generation=$1 jgen juid jtag keyrest keygen keyuid heal_ok=0 keys k
+  local generation=$1 jgen juid jtag heal_ok=0 uids uid
   if [ -s "$WOKEN" ]; then
     while IFS=$'\t' read -r jgen juid jtag; do
       [ -n "$juid" ] || continue
@@ -461,7 +466,19 @@ mail_heal() {
       mail_prune_journal || true
     fi
   fi
-  keys=$(fm_wake_queued_keys check --sync) || return 1
+  uids=$(mail_queued_evidence "$generation") || return 1
+  while IFS= read -r uid; do
+    [ -n "$uid" ] || continue
+    printf '%s\n' "$uid" >> "$CURSOR" || heal_ok=1
+  done <<< "$uids"
+  return "$heal_ok"
+}
+
+mail_queued_evidence() (
+  local generation=$1 keys k keyrest keygen keyuid uids=()
+  fm_lock_acquire_wait "$FM_WAKE_QUEUE_LOCK" || return 1
+  trap 'fm_lock_release "$FM_WAKE_QUEUE_LOCK"' EXIT
+  keys=$(fm_wake_queued_keys_locked check) || return 1
   while IFS= read -r k; do
     keyrest="${k#mail:}"
     [ "$keyrest" = "$k" ] && continue
@@ -474,15 +491,13 @@ mail_heal() {
     [ -z "$keyuid" ] && continue
     [ "$keygen" != "$generation" ] && continue
     if ! mail_seen "$keyuid"; then
-      if printf '%s\n' "$keyuid" >> "$CURSOR"; then
-        :
-      else
-        heal_ok=1
-      fi
+      uids+=("$keyuid")
     fi
   done <<< "$keys"
-  return "$heal_ok"
-}
+  [ "${#uids[@]}" -gt 0 ] || return 0
+  _fm_wake_queue_io "$FM_WAKE_QUEUE_LOCK" sync "$FM_WAKE_QUEUE" || return 1
+  printf '%s\n' "${uids[@]}"
+)
 
 mail_poll() {
   # List unseen mail (uid,date,from,subj,status) plus the mailbox generation

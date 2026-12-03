@@ -95,7 +95,7 @@ mkdir "$no_python"
 cat > "$no_python/python3" <<'EOF'
 #!/bin/sh
 : > "$FM_PYTHON_CALLED"
-exit 127
+exit 1
 EOF
 chmod +x "$no_python/python3"
 (
