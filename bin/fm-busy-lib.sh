@@ -35,7 +35,7 @@
 #   omp-ext          omp (Oh My Pi) per-task extension (agent_start/agent_end without willContinue)
 #   opencode-plugin  OpenCode per-task plugin (2.x session.execution.*;
 #                    1.x session.status/session.idle, also accepted by 2.x)
-#   claude-hook      Claude lifecycle hooks (UserPromptSubmit/Stop/StopFailure/SessionEnd)
+#   claude-hook      Claude lifecycle hooks and secondmate PreToolUse progress
 #   devin-hook       Devin UserPromptSubmit / Stop / SessionEnd hooks; manual
 #                    cancellation emits no Stop, so control invalidates to unknown.
 #   commandcode-mod  Command Code per-task mod (run_start opens; run_end, including
@@ -366,13 +366,14 @@ fm_busy_source_trusted() {  # <harness> <source>
 }
 
 # fm_busy_record_read: parse and validate state/<id>.busy-state against the
-# armed gen. Prints "<state> <source> <event> <seq>" for a valid record.
+# armed gen. Prints "<state> <source> <event> <seq>" for a valid record,
+# with the validated timestamp appended only when requested.
 # Non-zero returns name the reason on stdout instead:
 #   missing      no record file (or no armed gen and no record)
 #   malformed    unparseable line, bad tokens, or a missing armed gen for an
 #                existing record
 #   gen-mismatch a record from a stale incarnation
-fm_busy_record_read() {  # <state-dir> <id>
+fm_busy_record_read() {  # <state-dir> <id> [--with-ts]
   local state=$1 id=$2 rec gen line extra ver f
   local r_gen='' r_seq='' r_state='' r_source='' r_event='' r_ts=''
   rec=$(fm_busy_record_path "$state" "$id")
@@ -418,6 +419,20 @@ fm_busy_record_read() {  # <state-dir> <id>
     return 1
   fi
   printf '%s %s %s %s' "$r_state" "$r_source" "$r_event" "$r_seq"
+  if [ "${3:-}" = --with-ts ]; then printf ' %s' "$r_ts"; fi
+}
+
+# A tool boundary is evidence only for a short window (two default watcher
+# polls). Prompt submission and Stop are not tool progress. Reading the time
+# from the same record binds it to both the current incarnation and busy turn.
+fm_busy_claude_tool_progress_fresh() {  # <state-dir> <id>
+  local record ts now
+  record=$(fm_busy_record_read "$1" "$2" --with-ts) || return 1
+  case "$record" in 'busy claude-hook pre-tool-use '*) ;; *) return 1 ;; esac
+  ts=${record##* }
+  fm_busy_stream_uint_valid "$ts" || return 1
+  now=$(date +%s) || return 1
+  [ "$ts" -le "$now" ] && [ "$((now - ts))" -lt 30 ]
 }
 
 # ---------------------------------------------------------------------------

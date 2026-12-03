@@ -309,6 +309,21 @@ Each record is bound to an incarnation token minted when the task's wiring is ar
 Delivery checks deliberately remain outside this contract: pane-backed submit acknowledgement and the away-mode supervisor busy guard consume the shared delivery-footer matcher owned by `bin/fm-composer-lib.sh`, T3 Code uses adapter-native status and turn results, and `bin/fm-pending-reply-lib.sh` owns the secondmate delivery-confirmation observation.
 Rendered delivery guards are harness-scoped rather than a global pattern union, and none is a recorded worker state source.
 
+### Claude secondmate steering progress
+
+Pane-backed Claude secondmate launches that pass a generated `--settings` file use `PreToolUse` hooks to record tool attempts, not confirmed execution.
+The writer accepts these events only while the current incarnation has an open Claude hook turn, so a late hook cannot reopen a settled turn.
+`AskUserQuestion` replaces any progress credit without ending the turn, so the normal busy budget applies while the question is open.
+On a due check for a busy mate, a tool attempt less than 30 seconds old resets the busy-deferral streak for the pending steer without delivering it.
+The window is fixed, independent of `FM_POLL`.
+If the watcher cannot remove the matching counter, it reports a bookkeeping error instead of `stuck-busy`; the scoped reset can skip an unreadable counter, which the normal idle reset still attempts to remove.
+
+Claude secondmates on `t3code` start through the native thread API and do not load these settings-file hooks, so consecutive busy due polls can still trigger a `stuck-busy` wake while tools are running.
+Even on a pane-backed launch, a single long-running tool call or model-only span can outlast the progress window and trigger the same wake, while a tool attempt that waits for permission can delay a wake without executing.
+An event that arrives after the watcher's progress check may not prevent a wake already being queued.
+
+[`fm-busy-adapter-wiring.test.sh`](../tests/fm-busy-adapter-wiring.test.sh) exercises the generated hook commands, and [`fm-task-inbox.test.sh`](../tests/fm-task-inbox.test.sh) covers the watcher's reset, expiry, and bookkeeping behavior.
+
 ## Runtime session backends
 
 The runtime backend is the session-provider layer below firstmate's scripts.

@@ -922,6 +922,66 @@ test_watcher_waits_on_busy_pane() {
   pass "watcher: busy deferrals survive restart, escalate once at the bound, and never type"
 }
 
+test_watcher_claude_mate_tool_progress() {
+  local mode=$1 dir state gen writer now rec FM_TEST_POLL_TIME FM_FAKE_TMUX_AGENT
+  dir=$(busy_case "claude-mate-progress-$mode")
+  state="$dir/state"
+  writer="$ROOT/bin/fm-busy-event.sh"
+  fm_write_meta "$state/t1.meta" "window=sess:fm-t1" "kind=secondmate" "harness=claude"
+  gen=$("$writer" arm "$state" t1) || fail "could not arm Claude mate"
+  "$writer" apply "$state" t1 busy --gen "$gen" --source claude-hook --event user-prompt-submit || fail "could not open turn"
+  now=$(date +%s)
+  cat > "$dir/fakebin/date" <<'EOF'
+#!/usr/bin/env bash
+if [ "${1:-}" = +%s ]; then
+  printf '%s\n' "$FM_TEST_POLL_TIME"
+else
+  exec /bin/date "$@"
+fi
+EOF
+  chmod +x "$dir/fakebin/date"
+  export FM_TEST_POLL_TIME=$now FM_FAKE_TMUX_AGENT=claude
+  busy_steer_check "$dir"
+  [ "$(cut -f2 "$state/t1.inbox/.busy-state")" = 1 ] || fail "prompt submission did not leave one busy deferral"
+  PATH="$dir/fakebin:$PATH" "$writer" apply "$state" t1 busy --gen "$gen" --source claude-hook --event pre-tool-use || fail "could not record tool progress"
+  if [ "$mode" = reset-failure ]; then
+    block_busy_reset "$dir"
+    busy_steer_check "$dir"
+    busy_steer_check "$dir"
+    [ "$(grep -c 'busy bookkeeping unwritable: .* cannot be reset after fresh tool progress' "$state/.wake-queue")" = 1 ] \
+      || fail "failed progress reset did not report one bookkeeping error"
+    ! grep -q 'stuck-busy' "$state/.wake-queue" || fail "failed progress reset was treated as a stuck mate"
+    [ "$(cut -f2 "$state/t1.inbox/.busy-state")" = 1 ] || fail "failed progress reset spent the busy budget"
+    [ -f "$state/t1.inbox/001.msg" ] || fail "failed progress reset lost the steer"
+    [ ! -s "$dir/send.log" ] || fail "failed progress reset typed into the pane"
+    pass "watcher: failed Claude progress reset reports a bookkeeping error once without spending the busy budget"
+    return
+  fi
+  if [ "$mode" = successor ]; then
+    rec=$(inbox_lib "$state" fm_task_inbox_write "$state" t1 "queued successor")
+    age_path "$rec"
+    mv "$state/t1.inbox/001.msg" "$state/t1.inbox/handled/"
+    block_busy_reset "$dir"
+    busy_steer_check "$dir"
+    FM_TEST_POLL_TIME=$((now + 15)) busy_steer_check "$dir"
+    [ ! -s "$state/.wake-queue" ] || fail "fresh progress escalated the successor for its predecessor's busy state"
+    [ ! -s "$dir/send.log" ] || fail "fresh progress typed into a busy Claude mate"
+    [ "$(cut -f1 "$state/t1.inbox/.busy-state")" = 001.msg ] || fail "successor fixture did not retain predecessor state"
+    [ -f "$rec" ] || fail "fresh progress lost the successor"
+    pass "watcher: a Claude successor waits during fresh progress despite retained predecessor bookkeeping"
+    return
+  fi
+  busy_steer_check "$dir"
+  FM_TEST_POLL_TIME=$((now + 15)) busy_steer_check "$dir"
+  [ ! -s "$state/.wake-queue" ] || fail "fresh tool progress escalated an uninterrupted turn"
+  FM_TEST_POLL_TIME=$((now + 30)) busy_steer_check "$dir"
+  [ ! -s "$state/.wake-queue" ] || fail "stale tool progress escalated on its first due poll"
+  FM_TEST_POLL_TIME=$((now + 45)) busy_steer_check "$dir"
+  grep -q 'stuck-busy after 2 consecutive' "$state/.wake-queue" || fail "stale tool progress suppressed escalation"
+  [ ! -s "$dir/send.log" ] || fail "the watcher typed into a busy Claude mate"
+  pass "watcher: fresh Claude mate tool progress defers escalation, stale progress restores the busy budget"
+}
+
 test_watcher_busy_budget_resets_on_ring_and_ack() {
   local dir rec
   dir=$(busy_case busy-reset)
@@ -1393,6 +1453,9 @@ test_fire_and_forget_retry_is_quiet_without_the_flag
 test_ring_ladder_policy
 test_watcher_rerings_idle_pane_quietly
 test_watcher_waits_on_busy_pane
+test_watcher_claude_mate_tool_progress reset
+test_watcher_claude_mate_tool_progress reset-failure
+test_watcher_claude_mate_tool_progress successor
 test_watcher_busy_budget_resets_on_ring_and_ack
 test_watcher_busy_bookkeeping_failure_surfaces
 test_watcher_successor_busy_reset_failure_surfaces idle

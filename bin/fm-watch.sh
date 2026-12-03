@@ -647,6 +647,12 @@ inbox_steer_busy() {  # <window> <backend> <task> <tail40>
   fi
 }
 
+inbox_steer_mate_progress_fresh() {  # <window> <task>
+  case "$(window_harness "$1")" in claude*) ;; *) return 1 ;; esac
+  [ "$(fm_meta_get "$STATE/$2.meta" kind)" = secondmate ] || return 1
+  fm_busy_claude_tool_progress_fresh "$STATE" "$2"
+}
+
 # Steering-inbox loss detection, one cheap check per recorded window per poll.
 # bin/fm-task-inbox-lib.sh owns delivery, busy-deferral, retry, and escalation policy.
 # Endpoint and busy checks precede delivery so recovery never types into a busy,
@@ -686,7 +692,10 @@ inbox_steer_check() {  # <window> <task>
   tail40=$WATCHER_CAPTURE
   if inbox_steer_busy "$w" "$backend" "$task" "$tail40"; then
     [ "$verb" != retry ] || return 0
-    if ! count=$(fm_task_inbox_record_busy "$STATE" "$task" "$rec"); then
+    if inbox_steer_mate_progress_fresh "$w" "$task"; then
+      fm_task_inbox_clear_busy "$STATE" "$task" "$rec" && return 0
+      reason="stale: $w (steering-inbox busy bookkeeping unwritable: ${rec%/*}/.busy-state cannot be reset after fresh tool progress; inspect the inbox directory)"
+    elif ! count=$(fm_task_inbox_record_busy "$STATE" "$task" "$rec"); then
       [ -f "$rec" ] || return 0
       reason="stale: $w (steering-inbox busy bookkeeping unwritable: ${rec%/*}/.busy-state cannot be written while $rec stays unhandled; inspect the inbox directory)"
     elif [ "$count" -ge "$(fm_task_inbox_busy_max)" ]; then

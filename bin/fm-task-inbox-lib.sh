@@ -58,7 +58,8 @@
 # by the caller's delivery guard consume a separate durable consecutive-poll budget,
 # FM_TASK_INBOX_BUSY_MAX. At that bound the same escalation path surfaces a
 # stuck-busy reason without submission. An allowed due check or acknowledgement
-# resets this budget. fm-busy-lib.sh owns the backend-specific delivery guard.
+# resets this budget. Fresh Claude secondmate tool progress also resets it;
+# the evidence and its freshness bound are owned by fm-busy-lib.sh.
 # Fire-and-forget retries remain outside escalation. A positively
 # dead or missing endpoint skips delivery and the ladder and escalates directly.
 # This library owns the schedule, durable budgets, and escalation marker.
@@ -149,9 +150,13 @@ fm_task_inbox_record_busy() {  # <state-dir> <task-id> <record-path>
   printf '%s' "$count"
 }
 
-fm_task_inbox_clear_busy() {  # <state-dir> <task-id>
-  local dir
+fm_task_inbox_clear_busy() {  # <state-dir> <task-id> [record-path]
+  local dir previous
   dir=$(fm_task_inbox_dir "$1" "$2")
+  if [ "$#" -eq 3 ]; then
+    { IFS=$'\t' read -r previous _ < "$dir/.busy-state"; } 2>/dev/null || true
+    [ "${previous:-}" = "${3##*/}" ] || return 0
+  fi
   rm -f "$dir/.busy-state" 2>/dev/null
 }
 
