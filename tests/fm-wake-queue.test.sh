@@ -3344,11 +3344,17 @@ if os.getenv("FM_FAIL_ROLLBACK_SYNC"):
         os.fsync = fail_sync
     os.ftruncate = rollback
 real_sync = os.fsync
-initial_size = os.stat(sys.argv[2]).st_size if sys.argv[1] == "append" else 0
+queue = os.stat(sys.argv[2]) if sys.argv[1] == "append" else None
+initial_size = queue.st_size if queue else 0
+if os.getenv("FM_FAIL_REPAIR_SYNC") and hasattr(fcntl, "F_FULLFSYNC"):
+    del fcntl.F_FULLFSYNC
 directory_synced = False
 def sync(fd):
     global directory_synced
-    if stat.S_ISDIR(os.fstat(fd).st_mode) and (sys.argv[1] != "append" or os.stat(sys.argv[2]).st_size > initial_size):
+    info = os.fstat(fd)
+    if os.getenv("FM_FAIL_REPAIR_SYNC") and os.path.samestat(info, queue) and info.st_size < initial_size:
+        raise OSError(errno.EIO, "injected repair sync failure")
+    if stat.S_ISDIR(info.st_mode) and (sys.argv[1] != "append" or os.stat(sys.argv[2]).st_size > initial_size):
         if not os.getenv("FM_FAIL_DEVICE_FLUSH"):
             raise OSError(errno.EIO, "injected directory sync failure")
         directory_synced = True
@@ -3411,6 +3417,17 @@ SH
   assert_contains "$(< "$dir/retire.err")" 'retirement is visible but could not be synced' 'retirement reports its uncertain durability'
   assert_contains "$(< "$dir/retire.err")" 'wake drain:   bad row fixture' 'retirement reports the removed row'
   assert_contains "$(< "$dir/retire.out")" 'check: retry' 'retirement retains the valid wake'
+
+  cp "$state/.wake-queue" "$dir/complete-prefix"
+  cp "$state/.wake-queue.seq" "$dir/counter-before-repair"
+  printf '1\t999\tcheck\ttorn\ttorn wake' >> "$state/.wake-queue"
+  rc=0
+  FM_REAL_PYTHON="$real_python" FM_SYNC_FAULT_OPERATION=append FM_FAIL_REPAIR_SYNC=1 PATH="$dir/fakebin:$PATH" \
+    append_wake "$state" check after-repair 'check: after repair' 2> "$dir/repair.err" || rc=$?
+  expect_code 1 "$rc" 'failed repair sync prevents publishing a retry'
+  assert_contains "$(< "$dir/repair.err")" 'injected repair sync failure' 'truncation sync failure reaches the caller'
+  cmp -s "$dir/complete-prefix" "$state/.wake-queue" || fail 'retry reused the torn offset before the repair synced'
+  cmp -s "$dir/counter-before-repair" "$state/.wake-queue.seq" || fail 'retry published a counter before the repair synced'
 }
 
 test_queue_read_error_blocks_prune_and_append() {

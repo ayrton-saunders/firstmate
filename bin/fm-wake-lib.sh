@@ -1041,6 +1041,7 @@ def repair(fd, path):
             end = complete_end(stream)
         if end != size:
             os.ftruncate(fd, end)
+            sync_file(fd)
         return end
     return 0
 
@@ -1137,16 +1138,14 @@ _fm_wake_queue_replace_locked() { # <lock> <staged-file> <queue>
 
 _fm_wake_complete_rows() (
   set -o pipefail
-  local row queue=${1:-$FM_WAKE_QUEUE} parent
+  local queue=${1:-$FM_WAKE_QUEUE} parent
   if [ ! -e "$queue" ] && [ ! -L "$queue" ]; then
     fm_dirname_to parent "$queue"
     [ -x "$parent" ]
     return
   fi
   [ -f "$queue" ] || return 1
-  cat -- "$queue" | while IFS= read -r row; do
-    printf '%s\n' "$row" || return 1
-  done
+  { cat -- "$queue" && printf '.\n'; } | LC_ALL=C awk 'NR > 1 { print previous } { previous = $0 }'
 )
 
 fm_wake_has_complete_rows() {
