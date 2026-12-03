@@ -1041,7 +1041,6 @@ def repair(fd, path):
             end = complete_end(stream)
         if end != size:
             os.ftruncate(fd, end)
-            sync_file(fd)
         return end
     return 0
 
@@ -1054,6 +1053,7 @@ def append(queue, counter, seq):
     with open(queue, "ab", buffering=0) as stream:
         fd = stream.fileno()
         end = repair(fd, queue)
+        sync_file(fd)
         # Persist the high-water mark before publishing its row, even if
         # the row is acknowledged and removed before the next append.
         if os.path.lexists(counter):

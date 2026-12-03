@@ -420,13 +420,15 @@ import errno, os, sys
 code = sys.argv.pop(1)
 queue = sys.argv[2]
 real_sync = os.fsync
+initial_size = os.stat(queue).st_size
 if os.name != "nt":
     import fcntl
     if hasattr(fcntl, "F_FULLFSYNC"):
         del fcntl.F_FULLFSYNC
 
 def sync(fd):
-    if os.path.samestat(os.fstat(fd), os.stat(queue)):
+    info = os.fstat(fd)
+    if info.st_size > initial_size and os.path.samestat(info, os.stat(queue)):
         raise OSError(errno.EIO, "injected append sync failure")
     return real_sync(fd)
 

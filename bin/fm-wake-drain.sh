@@ -266,10 +266,10 @@ assert_watcher_liveness() {
 # turn has completed and before this acknowledgement consumes its queue rows.
 # The helper ignores non-presentation and legacy keys, so this is a narrow
 # receipt path rather than a second interpretation of general check wakes.
-inactive_outcome_fingerprints() { # <sequence> <key-prefix> [<rows-file>]
-  local cutoff=$1 prefix=$2 rows=${3:-} epoch seq kind key payload complete_rows
-  complete_rows=$(_fm_wake_complete_rows) || return 1
-  while IFS=$(printf '\t') read -r epoch seq kind key payload; do
+inactive_outcome_fingerprints() ( # <sequence> <key-prefix> [<rows-file>]
+  set -o pipefail
+  local cutoff=$1 prefix=$2 rows=${3:-} epoch seq kind key payload
+  _fm_wake_complete_rows | while IFS=$'\t' read -r epoch seq kind key payload; do
     [ "$kind" = check ] || continue
     case "$seq" in ''|*[!0-9]*) continue ;; esac
     [ "$seq" -le "$cutoff" ] || continue
@@ -277,8 +277,8 @@ inactive_outcome_fingerprints() { # <sequence> <key-prefix> [<rows-file>]
     case "$key" in
       "$prefix"*) printf '%s\n' "${key#"$prefix"}" ;;
     esac
-  done <<< "$complete_rows"
-}
+  done
+)
 
 acknowledge_inactive_outcomes() { # <mode> <newline-separated-fingerprints>
   local mode=$1 fingerprints=$2 fingerprint

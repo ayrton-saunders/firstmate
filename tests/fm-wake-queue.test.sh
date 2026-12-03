@@ -3352,7 +3352,7 @@ directory_synced = False
 def sync(fd):
     global directory_synced
     info = os.fstat(fd)
-    if os.getenv("FM_FAIL_REPAIR_SYNC") and os.path.samestat(info, queue) and info.st_size < initial_size:
+    if os.getenv("FM_FAIL_REPAIR_SYNC") and os.path.samestat(info, queue) and info.st_size <= initial_size:
         raise OSError(errno.EIO, "injected repair sync failure")
     if stat.S_ISDIR(info.st_mode) and (sys.argv[1] != "append" or os.stat(sys.argv[2]).st_size > initial_size):
         if not os.getenv("FM_FAIL_DEVICE_FLUSH"):
@@ -3428,6 +3428,17 @@ SH
   assert_contains "$(< "$dir/repair.err")" 'injected repair sync failure' 'truncation sync failure reaches the caller'
   cmp -s "$dir/complete-prefix" "$state/.wake-queue" || fail 'retry reused the torn offset before the repair synced'
   cmp -s "$dir/counter-before-repair" "$state/.wake-queue.seq" || fail 'retry published a counter before the repair synced'
+
+  rc=0
+  FM_REAL_PYTHON="$real_python" FM_SYNC_FAULT_OPERATION=append FM_FAIL_REPAIR_SYNC=1 PATH="$dir/fakebin:$PATH" \
+    append_wake "$state" check after-repair 'check: after repair' 2> "$dir/second-repair.err" || rc=$?
+  expect_code 1 "$rc" 'a shortened queue still needs a successful pre-write sync'
+  assert_contains "$(< "$dir/second-repair.err")" 'injected repair sync failure' 'retry syncs EOF even without a visible torn tail'
+  cmp -s "$dir/complete-prefix" "$state/.wake-queue" || fail 'second retry changed the queue before EOF synced'
+  cmp -s "$dir/counter-before-repair" "$state/.wake-queue.seq" || fail 'second retry advanced the counter before EOF synced'
+  append_wake "$state" check after-repair 'check: after repair' || fail 'append did not recover after the sync fault cleared'
+  assert_equals $'check\tretry\tcheck: retry\ncheck\tafter-repair\tcheck: after repair' \
+    "$(cut -f3- "$state/.wake-queue")" 'successful retry preserves the prefix and adds one row'
 }
 
 test_queue_read_error_blocks_prune_and_append() {
