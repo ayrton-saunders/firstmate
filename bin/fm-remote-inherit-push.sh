@@ -14,10 +14,11 @@
 # their output is replayed in allowlist order.
 # The caller holds the sender transaction lock. Before sending, read the
 # receiver's committed high-water mark and durably advance a lost or restored
-# sender counter beyond it. For older receivers, a query usage refusal (exit 2)
-# uses floor zero and leaves write-time generation checks intact; counter
-# recovery requires a receiver that supports the query. Other query failures
-# and malformed replies fail closed.
+# sender counter beyond it. A generation query usage refusal normally uses
+# floor zero. For explicit named-session relaunch, only the historical
+# dispatcher's usage reply triggers a fallback to reading per-item records via
+# the route-bound file transfer verb; other refusals fail closed. The receiver
+# still checks each write.
 set -eu
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -57,6 +58,12 @@ EMPTY="$TMP/empty"
 : > "$EMPTY"
 EMPTY_HASH=$(sha256_file "$EMPTY") || die "cannot hash empty inheritance payload"
 
+RELAUNCH=0
+if [ "${FM_CONFIG_PUSH_RELAUNCH_ID:-}" = "$ID" ]; then
+  RELAUNCH=1
+  # shellcheck source=bin/fm-launch-config-lib.sh
+  . "$SCRIPT_DIR/fm-launch-config-lib.sh"
+fi
 ITEMS=$(fm_config_inherit_items)
 # Phase 1 is local: every item is classified, validated, and snapshotted in
 # allowlist order before anything is sent, so a refusal here leaves the remote
@@ -95,9 +102,19 @@ while IFS= read -r rel; do
         die "$reason"
       fi
     fi
-    snapshot="$TMP/item.$N.snapshot"
+    mkdir -- "$TMP/item.$N.snapshot"
+    snapshot="$TMP/item.$N.snapshot/${rel##*/}"
     cp -p -- "$source" "$snapshot" || die "cannot snapshot inherited source: $source"
     [ -f "$snapshot" ] && [ ! -L "$snapshot" ] || die "inherited source snapshot is unsafe: $source"
+    if [ "$RELAUNCH" = 1 ]; then
+      case "$rel" in
+        config/launch-env-allowlist|config/claude-permission-mode|config/codex-approval-mode|config/lavish-axi-host)
+          if ! validation=$(fm_read_launch_setting "$snapshot" 1 2>&1 >/dev/null); then
+            die "invalid inherited $rel${validation:+: ${validation#error: }}"
+          fi
+          ;;
+      esac
+    fi
     bytes=$(LC_ALL=C wc -c < "$snapshot" | tr -d ' ')
     hash=$(sha256_file "$snapshot") || die "cannot hash inherited source: $source"
     printf 'put %s %s\n' "$bytes" "$hash" > "$TMP/item.$N.plan"
@@ -108,12 +125,73 @@ done <<EOF
 $ITEMS
 EOF
 
+# Historical named dispatchers accept only writes via `inherit`, but `file get`
+# has the same endpoint binding and can read each atomically published record.
+read_named_generation_records() {
+  local rel record rc value bytes hash command extra maximum=0
+  while IFS= read -r rel; do
+    record="${rel%/*}/.fm-inherit-${rel##*/}.generation"
+    rc=0
+    "$SCRIPT_DIR/fm-on.sh" "$ID" fm-remote-file.sh get "$record" 256 \
+      > "$TMP/generation.record" 2> "$TMP/generation.err" || rc=$?
+    if [ "$rc" -ne 0 ]; then
+      # Historical get has no dedicated missing-file status. The receiver
+      # still validates the destination and record independently on writes.
+      if [ "$rc" -eq 1 ] && [ ! -s "$TMP/generation.record" ] &&
+        [ "$(<"$TMP/generation.err")" = "error: file is not a non-symlink regular file: $record" ]; then
+        continue
+      fi
+      cat "$TMP/generation.err" >&2
+      return "$rc"
+    fi
+    {
+      IFS= read -r value && IFS= read -r bytes && IFS= read -r hash && IFS= read -r command &&
+        { ! IFS= read -r extra && [ -z "$extra" ]; }
+    } < "$TMP/generation.record" || die "malformed receiver inheritance generation record: $record"
+    if ! [[ "$value" =~ ^[0-9]{1,18}$ && "$bytes" =~ ^[0-9]+$ && "$hash" =~ ^[A-Fa-f0-9]{64}$ &&
+      ( "$command" = put || "$command" = absent ) ]] || [ "$value" -lt 1 ]; then
+      die "malformed receiver inheritance generation record: $record"
+    fi
+    [ "$value" -le "$maximum" ] || maximum=$value
+  done <<EOF
+$ITEMS
+EOF
+  printf '%s\n' "$maximum"
+}
+
 # Query only after local validation, before any payload can change the receiver.
+GENERATION_COMMAND=(fm-remote-inherit.sh generation)
+NAMED_RELAUNCH=0
+# Legacy inheritance does not carry a requested ID. Check the selected home
+# through the ID-aware control verb before any inheritance RPC, without
+# requiring that the parent's recorded pane still exists on the host.
+if [ "$RELAUNCH" = 1 ]; then
+  secondmate_registry_line_for_id "$DATA/secondmates.md" "$ID" || die "remote route is unavailable"
+  if [ "$SECONDMATE_REGISTRY_SESSION" = "$FM_REMOTE_HERDR_LEGACY_SESSION" ]; then
+    "$SCRIPT_DIR/fm-on.sh" "$ID" fm-remote-secondmate-control.sh route "$ID" >/dev/null
+  else
+    # Named routes need the ID/session-aware dispatcher; its inherit verb
+    # accepts writes only. Keep the ordinary push's wire arguments unchanged.
+    GENERATION_COMMAND=(fm-remote-secondmate-control.sh inherit-generation "$ID")
+    NAMED_RELAUNCH=1
+  fi
+fi
+
 query_rc=0
-REMOTE_GENERATION=$("$SCRIPT_DIR/fm-on.sh" "$ID" fm-remote-inherit.sh generation) || query_rc=$?
+REMOTE_GENERATION=$("$SCRIPT_DIR/fm-on.sh" "$ID" "${GENERATION_COMMAND[@]}") || query_rc=$?
 case "$query_rc" in
   0) ;;
-  2) REMOTE_GENERATION=0 ;;
+  2)
+    if [ "$NAMED_RELAUNCH" = 1 ]; then
+      case "$REMOTE_GENERATION" in
+        'Host-local lifecycle control for the remote secondmate home selected by fm-on.'$'\n'*)
+          REMOTE_GENERATION=$(read_named_generation_records) || exit "$?" ;;
+        *) die "receiver refused the named inheritance generation query" ;;
+      esac
+    else
+      REMOTE_GENERATION=0
+    fi
+    ;;
   *) exit "$query_rc" ;;
 esac
 case "$REMOTE_GENERATION" in ''|*[!0-9]*) die "receiver inheritance generation is malformed" ;; esac
@@ -138,7 +216,7 @@ send_item() {  # <n>
   read -r plan bytes hash < "$TMP/item.$n.plan"
   if [ "$plan" = put ]; then
     "$SCRIPT_DIR/fm-on.sh" --stdin "$ID" fm-remote-inherit.sh put "$rel" "$bytes" "$hash" "$GENERATION" \
-      < "$TMP/item.$n.snapshot" > "$TMP/item.$n.out" 2> "$TMP/item.$n.err" || rc=$?
+      < "$TMP/item.$n.snapshot/${rel##*/}" > "$TMP/item.$n.out" 2> "$TMP/item.$n.err" || rc=$?
   else
     "$SCRIPT_DIR/fm-on.sh" "$ID" fm-remote-inherit.sh absent "$rel" 0 "$EMPTY_HASH" "$GENERATION" \
       < /dev/null > "$TMP/item.$n.out" 2> "$TMP/item.$n.err" || rc=$?

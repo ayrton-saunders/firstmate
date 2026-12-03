@@ -6,6 +6,7 @@
 #   fm-remote-secondmate-control.sh relaunch <id> <harness> <model|default|-> <effort|default|->
 #   fm-remote-secondmate-control.sh state <id>
 #   fm-remote-secondmate-control.sh route <id>
+#   fm-remote-secondmate-control.sh inherit-generation <id>  # explicit relaunch preflight
 #   fm-remote-secondmate-control.sh send <id> <message> [fire-and-forget]
 #   fm-remote-secondmate-control.sh send-stdin <id> [fire-and-forget]  # message on stdin
 #   fm-remote-secondmate-control.sh key <id> <key>
@@ -143,7 +144,7 @@ remote_endpoint_require() {
 }
 
 case "${1:-}" in
-  launch|relaunch|state|route|send|send-stdin|key|capture|observe|sync|update|retire|file|inherit|migrate-session) ;;
+  launch|relaunch|state|route|send|send-stdin|key|capture|observe|sync|update|retire|file|inherit|inherit-generation|migrate-session) ;;
   *) usage ;;
 esac
 validate_id "${2:-}"
@@ -603,6 +604,7 @@ case "${1:-}" in
   retire) shift; [ "$#" -ge 1 ] && [ "$#" -le 2 ] || usage; cmd_retire "$@" ;;
   file) shift; [ "$#" -ge 2 ] || usage; cmd_home_transfer fm-remote-file.sh "$@" ;;
   inherit) shift; [ "$#" -eq 6 ] || usage; cmd_home_transfer fm-remote-inherit.sh "$@" ;;
+  inherit-generation) shift; [ "$#" -eq 1 ] || usage; cmd_home_transfer fm-remote-inherit.sh "$1" generation ;;
   ''|-h|--help|help) usage ;;
   *) die "unknown command: $1" ;;
 esac

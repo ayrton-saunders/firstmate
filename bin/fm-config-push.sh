@@ -68,7 +68,9 @@ STATE="${FM_STATE_OVERRIDE:-$FM_HOME/state}"
 DATA="${FM_DATA_OVERRIDE:-$FM_HOME/data}"
 SECONDMATES_MD="$DATA/secondmates.md"
 
-"$SCRIPT_DIR/fm-guard.sh" || true
+if [ -z "${FM_CONFIG_PUSH_RELAUNCH_ID:-}" ]; then
+  "$SCRIPT_DIR/fm-guard.sh" || true
+fi
 
 # shellcheck source=bin/fm-ff-lib.sh
 . "$SCRIPT_DIR/fm-ff-lib.sh"
@@ -92,6 +94,84 @@ print_item_report() {
     fi
   done < "$report"
 }
+
+push_remote_home() {
+  local id=$1 home=$2 rc=0 remote_lock
+  remote_lock=$(fm_remote_inherit_transaction_lock_path "$STATE" "$id" 2>/dev/null || true)
+  if [ -z "$remote_lock" ] || ! fm_lock_acquire_wait "$remote_lock"; then
+    echo "  config-reread: transaction lock failed"
+    return 1
+  fi
+  push_remote_home_locked "$id" "$home" notify || rc=$?
+  fm_lock_release "$remote_lock" || true
+  return "$rc"
+}
+
+push_remote_home_locked() {
+  local id=$1 home=$2 delivery=$3
+  local remote_generation remote_marker remote_pending remote_nudge remote_rc remote_out
+  remote_generation=$(fm_remote_inherit_generation_next "$STATE" "$id" 2>/dev/null || true)
+  if [ -z "$remote_generation" ]; then
+    echo "  config-reread: generation publication failed"
+    return 1
+  fi
+  remote_marker=$(fm_secondmate_nudge_marker_path "$STATE" "$id" 2>/dev/null || true)
+  remote_pending=0
+  if fm_secondmate_remote_nudge_owed "$STATE" "$id"; then remote_pending=1; fi
+  # Write-ahead: the reread is owed before the push can change the home, so
+  # a kill at any point leaves it owed (bin/fm-secondmate-nudge-lib.sh).
+  if ! fm_secondmate_nudge_write "$STATE" "$id" "$home" "" remote \
+    "$FM_REMOTE_SECOND_MATE_NUDGE_MESSAGE" 1 1; then
+    echo "  config-reread: retry marker failed"
+    return 1
+  fi
+  remote_nudge=$remote_pending
+  remote_rc=0
+  remote_out=$(FM_CONFIG_INHERIT_LIVE=1 \
+    "$SCRIPT_DIR/fm-remote-inherit-push.sh" "$id" "$remote_generation" </dev/null 2>&1) || remote_rc=$?
+  [ -z "$remote_out" ] || printf '%s\n' "$remote_out" | sed 's/^/  /'
+  if [ "$remote_rc" -eq 255 ] || printf '%s\n' "$remote_out" | grep -Eq '^(pushed|removed):'; then
+    remote_nudge=1
+  fi
+  if [ "$remote_rc" -ne 0 ] && [ "$remote_nudge" -eq 0 ] && [ "$delivery" = notify ]; then
+    fm_secondmate_nudge_write "$STATE" "$id" "$home" "" remote \
+      "$FM_REMOTE_SECOND_MATE_NUDGE_MESSAGE" 1 0 || echo "  config-reread: retry marker update failed"
+  fi
+  if [ "$remote_rc" -eq 0 ]; then
+    if [ "$remote_nudge" -eq 0 ]; then
+      rm -f -- "$remote_marker"
+    elif [ "$delivery" = notify ]; then
+      if FM_HOME="$FM_HOME" FM_ROOT_OVERRIDE="$FM_ROOT" FM_STATE_OVERRIDE="$STATE" \
+        "$SCRIPT_DIR/fm-send.sh" "fm-$id" "$FM_REMOTE_SECOND_MATE_NUDGE_MESSAGE" >/dev/null 2>&1; then
+        rm -f -- "$remote_marker"
+        echo "  config-reread: sent"
+      else
+        echo "  config-reread: send failed; retry retained"
+        remote_rc=1
+      fi
+    fi
+  fi
+  return "$remote_rc"
+}
+
+if [ -n "${FM_CONFIG_PUSH_RELAUNCH_ID:-}" ]; then
+  id=$FM_CONFIG_PUSH_RELAUNCH_ID
+  jobs=${FM_REMOTE_INHERIT_PUSH_JOBS:-4}
+  if [ -z "${jobs//0/}" ]; then
+    echo 'error: FM_REMOTE_INHERIT_PUSH_JOBS must not be zero for relaunch' >&2
+    exit 1
+  fi
+  if ! secondmate_registry_line_for_id "$SECONDMATES_MD" "$id" ||
+    [ "$SECONDMATE_REGISTRY_REMOTE" -ne 1 ] ||
+    [ "$SECONDMATE_REGISTRY_LINE" != "${FM_REMOTE_EXPECTED_ROUTE_LINE:-}" ] ||
+    [ -z "${FM_REMOTE_EXPECTED_PARENT_BINDING:-}" ]; then
+    printf 'error: remote route is unavailable for %s\n' "$id" >&2
+    exit 1
+  fi
+  # The relaunch wrapper owns this lock until the replacement is confirmed.
+  push_remote_home_locked "$id" "$SECONDMATE_REGISTRY_HOME" relaunch
+  exit $?
+fi
 
 records=$(mktemp "${TMPDIR:-/tmp}/fm-config-push-records.XXXXXX" 2>/dev/null) || exit 1
 reports=""
@@ -124,60 +204,7 @@ while IFS='|' read -r id home _window meta; do
   remote_host=$(fm_meta_get "$meta" remote_host)
   if [ -n "$remote_host" ]; then
     printf 'secondmate %s (%s:%s):\n' "$id" "$remote_host" "$home"
-    remote_lock=$(fm_remote_inherit_transaction_lock_path "$STATE" "$id" 2>/dev/null || true)
-    if [ -z "$remote_lock" ] || ! fm_lock_acquire_wait "$remote_lock"; then
-      echo "  config-reread: transaction lock failed"
-      errors=1
-      continue
-    fi
-    remote_generation=$(fm_remote_inherit_generation_next "$STATE" "$id" 2>/dev/null || true)
-    if [ -z "$remote_generation" ]; then
-      echo "  config-reread: generation publication failed"
-      errors=1
-      fm_lock_release "$remote_lock" || true
-      continue
-    fi
-    remote_marker=$(fm_secondmate_nudge_marker_path "$STATE" "$id" 2>/dev/null || true)
-    remote_pending=0
-    if fm_secondmate_remote_nudge_owed "$STATE" "$id"; then remote_pending=1; fi
-    # Write-ahead: the reread is owed before the push can change the home, so
-    # a kill at any point leaves it owed (bin/fm-secondmate-nudge-lib.sh).
-    if ! fm_secondmate_nudge_write "$STATE" "$id" "$home" "" remote \
-      "$FM_REMOTE_SECOND_MATE_NUDGE_MESSAGE" 1 1; then
-      echo "  config-reread: retry marker failed"
-      errors=1
-      fm_lock_release "$remote_lock" || true
-      continue
-    fi
-    remote_nudge=$remote_pending
-    remote_rc=0
-    remote_out=$(FM_CONFIG_INHERIT_LIVE=1 \
-      "$SCRIPT_DIR/fm-remote-inherit-push.sh" "$id" "$remote_generation" 2>&1) || remote_rc=$?
-    [ -z "$remote_out" ] || printf '%s\n' "$remote_out" | sed 's/^/  /'
-    if [ "$remote_rc" -eq 255 ] || printf '%s\n' "$remote_out" | grep -Eq '^(pushed|removed):'; then
-      remote_nudge=1
-    fi
-    if [ "$remote_rc" -ne 0 ] && [ "$remote_nudge" -eq 0 ]; then
-      fm_secondmate_nudge_write "$STATE" "$id" "$home" "" remote \
-        "$FM_REMOTE_SECOND_MATE_NUDGE_MESSAGE" 1 0 || echo "  config-reread: retry marker update failed"
-    fi
-    if [ "$remote_rc" -eq 0 ]; then
-      if [ "$remote_nudge" -eq 1 ]; then
-        if FM_HOME="$FM_HOME" FM_ROOT_OVERRIDE="$FM_ROOT" FM_STATE_OVERRIDE="$STATE" \
-          "$SCRIPT_DIR/fm-send.sh" "fm-$id" "$FM_REMOTE_SECOND_MATE_NUDGE_MESSAGE" >/dev/null 2>&1; then
-          rm -f -- "$remote_marker"
-          echo "  config-reread: sent"
-        else
-          echo "  config-reread: send failed; retry retained"
-          errors=1
-        fi
-      else
-        rm -f -- "$remote_marker"
-      fi
-    else
-      errors=1
-    fi
-    fm_lock_release "$remote_lock" || true
+    push_remote_home "$id" "$home" || errors=1
     continue
   fi
   if ! validate_secondmate_home "$id" "$home"; then

@@ -734,15 +734,18 @@ There is no two-phase journal and no additional tasks-axi release requirement.
 
 ### Inherited-material transfer
 
-Locked startup convergence and `bin/fm-config-push.sh` transfer only the declared inherited-material allowlist.
+Locked startup convergence, fleet config pushes, and [explicit remote relaunch](#relaunch-a-live-remote-second-mate) transfer only the declared inherited-material allowlist.
+On legacy routes, verify restored routes before a fleet push: the legacy inheritance request does not carry the selected mate ID.
 The receiver accepts only the items its own remote Firstmate code root declares, so a remote secondmate must run code at least as new as its primary before the primary pushes newly declared inherited material it actually has: an older receiver refuses a present `config/t3code-instances`, and the remaining items of that push are skipped.
 When the primary does not have a newly declared item, the older receiver's refusal of its `absent` record counts as `unchanged` and the push continues, so a home that never configures `config/t3code-instances` converges as before.
 That item still costs one extra `absent` call on every inheritance push to a remote secondmate, on every home, including one that never selects `config/backend=t3code`: the remote job worker runs one home's commands one after another, and the lifecycle test legs that push inheritance measure about 5-12% slower; an older remote code root tolerates the call as above.
-Lost or restored sender counters recover automatically before inherited material is sent, without relaxing the receiver's rejection of delayed older writes or same-generation conflicting payloads.
-Malformed or unreadable generation state stops the push before inherited payloads change.
-Counter recovery requires a receiver that supports the generation query, so synchronize an older receiver's code before relying on recovery.
-The [`fm-remote-inherit-push.sh`](../bin/fm-remote-inherit-push.sh) header owns generation negotiation, transaction locking, and the compatibility fallback that keeps ordinary pushes to older receivers working.
-The synthetic transport regression is [`fm-remote-inherit-generation.test.sh`](../tests/fm-remote-inherit-generation.test.sh).
+When the receiver supports the generation query for the route, lost or restored sender counters recover automatically before inherited material is sent.
+For explicit relaunch on a named session, a peer that predates the relaunch generation query can still supply its committed records through route-bound file transfer.
+Other pushes may still proceed without counter recovery if the receiver does not support the generation query for that route.
+Neither recovery path relaxes the receiver's rejection of delayed older writes or same-generation conflicting payloads.
+Malformed generation replies and read failures other than the compatibility fallbacks stop the push before inherited payloads change.
+The [`fm-remote-inherit-push.sh`](../bin/fm-remote-inherit-push.sh) header owns generation negotiation and compatibility mechanics.
+The ordinary push transport regression is [`fm-remote-inherit-generation.test.sh`](../tests/fm-remote-inherit-generation.test.sh).
 The [`secondmate-provisioning` skill](../.agents/skills/secondmate-provisioning/SKILL.md#charter-and-seed) owns the placement-specific re-read contract, including changed transfers, unchanged retries, and partial or unknown completion.
 
 ### Relaunch a live remote second mate
@@ -754,8 +757,17 @@ So the transaction, its checkpoint, and its postconditions are the local ones.
 The primary passes `<harness> <model|default|-> <effort|default|->` explicitly, using `default` when an axis has no parent pin.
 It passes them explicitly because `config/secondmate-harness` is not inherited into a second mate's home, and the file on that host belongs to a different home.
 Letting the far side re-resolve it would silently move the mate onto another runtime.
-SSH exit 255 leaves completion unknown and the route preserved, exactly as every other verb here.
-Move a live remote second mate onto a newly pinned harness, model, or effort with [`bin/fm-remote-secondmate-relaunch.sh`](../bin/fm-remote-secondmate-relaunch.sh) rather than calling `relaunch` through `fm-on.sh` directly: the host-local relaunch it drives can only rewrite the host's own endpoint record, so this wrapper reads the confirmed identity back from that record afterward and republishes the primary's own route metadata to match, the same way launch already records a fresh route.
+For an explicit relaunch, use [`bin/fm-remote-secondmate-relaunch.sh`](../bin/fm-remote-secondmate-relaunch.sh) rather than calling `relaunch` through `fm-on.sh` directly.
+The wrapper validates the staged inherited launch settings under the mate's inheritance lock and requires a successful push to that mate before asking the host to relaunch.
+On legacy routes, it verifies that the selected home belongs to the requested mate before transferring inherited material, without requiring that the old pane still exist.
+The push follows live convergence rules and leaves session-scoped settings unchanged.
+The replacement reads the updated config at launch, including removals, without sending a reread message to the outgoing agent.
+The wrapper holds the lock through confirmation so a concurrent fleet push cannot replace the validated settings before startup.
+The host-local relaunch can only rewrite the host's endpoint record, so the wrapper reads back the confirmed identity, updates the primary's route record, and clears any pending reread for the transaction.
+
+If the push fails, the wrapper reports why it did not attempt the relaunch, even if some inherited files already changed.
+If the host relaunch was sent but SSH returns 255, completion is unknown and the primary preserves its route and any pending reread.
+See [`fm-remote-secondmate-relaunch.test.sh`](../tests/fm-remote-secondmate-relaunch.test.sh) for transport coverage of changes, removals, refusals, and counter recovery.
 
 ### Firstmate code convergence
 

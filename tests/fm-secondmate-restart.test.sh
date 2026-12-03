@@ -255,7 +255,7 @@ run_restart() {  # <case-dir> <args...>
   env PATH="$dir/fakebin:$PATH" FM_HOME="$dir/home" FM_FAKE_DIR="$dir/fake" \
     FM_ROOT_OVERRIDE="$ROOT" FM_STATE_OVERRIDE="$dir/home/state" \
     FM_DATA_OVERRIDE="$dir/home/data" FM_CONFIG_OVERRIDE="$dir/home/config" \
-    FM_PROJECTS_OVERRIDE="$dir/home/projects" \
+    FM_PROJECTS_OVERRIDE="$dir/home/projects" FM_INHERITABLE_CONFIG=codex-approval-mode \
     FM_SPAWN_NO_GUARD=1 FM_SECONDMATE_PERSIST_POLL=1 \
     FM_SECONDMATE_PERSIST_WAIT="${FM_TEST_PERSIST_WAIT:-30}" \
     FM_CONTROL_POLL=0.01 FM_CONTROL_EXIT_WAIT=0.05 FM_CONTROL_LAUNCH_WAIT=0.05 \
@@ -487,6 +487,20 @@ while :; do
     *) break ;;
   esac
 done
+if [ "${rargs[0]}" = fm-remote-inherit.sh ]; then
+  case "${rargs[1]:-}" in
+    generation) printf '0\n' ;;
+    absent)
+      if [ "${FM_FAKE_SSH_MODE:-}" = fail-push ]; then
+        printf 'error: injected transfer refusal\n' >&2
+        exit 1
+      fi
+      printf 'unchanged: %s\n' "${rargs[2]}"
+      ;;
+    *) exit 93 ;;
+  esac
+  exit 0
+fi
 case "${rargs[1]:-}" in
   send-stdin)
     # Model the live remote mate: act on the instruction and report back on the
@@ -499,6 +513,24 @@ case "${rargs[1]:-}" in
     ;;
   relaunch)
     case "${FM_FAKE_SSH_MODE:-ok}" in
+      wait-for-local)
+        : > "$FM_FAKE_DIR/remote-relaunch-start"
+        # Answer the local persist request only while this remote hop is in
+        # flight, so overlap does not depend on the prelaunch push duration.
+        for ((i=0; i<300; i++)); do
+          corr=$(grep -hoE 'corr=[0-9a-f]{16}' "$FM_HOME/state/sm2.inbox/"*.msg 2>/dev/null | head -1)
+          [ -z "$corr" ] || break
+          /bin/sleep 0.1
+        done
+        [ -n "$corr" ] || exit 94
+        printf 'done [%s]: open records written down\n' "$corr" >> "$FM_HOME/state/sm2.status"
+        for ((i=0; i<300; i++)); do
+          [ ! -e "$FM_FAKE_DIR/local-relaunch-during-remote" ] || break
+          /bin/sleep 0.1
+        done
+        [ -e "$FM_FAKE_DIR/local-relaunch-during-remote" ] || exit 95
+        : > "$FM_FAKE_DIR/remote-relaunch-end"
+        ;;
       slow-relaunch)
         : > "$FM_FAKE_DIR/remote-relaunch-start"
         /bin/sleep 2
@@ -523,6 +555,21 @@ SH
   export FM_FAKE_SSH_LOG="$dir/ssh.log"
   export FM_FAKE_SSH_MODE="$mode"
   export FM_TEST_SSH_BIN="$fb/fake-ssh"
+}
+
+test_remote_restart_reports_prelaunch_refusal() {
+  local dir out rc
+  dir=$(new_case push-refusal)
+  setup_remote_case "$dir" sm2 fail-push
+  export FM_FAKE_ANSWER_STATUS="$dir/home/state/sm2.status"
+  out=$(run_restart "$dir" sm2); rc=$?
+  unset FM_FAKE_ANSWER_STATUS
+  expect_code 3 "$rc" "prelaunch refusal must not count as a restart: $out"
+  assert_contains "$out" 'unreached: sm2: inherited config push failed for sm2; relaunch not attempted' 'restart must report the known refusal'
+  assert_contains "$out" 'injected transfer refusal' 'restart must keep the push diagnostic'
+  assert_not_contains "$out" 'outcome is unknown' 'relaunch was never sent'
+  assert_no_regex '^fm-remote-secondmate-control.sh relaunch ' "$dir/ssh.log" 'failed transfer must not reach host relaunch'
+  pass 'remote restart reports prelaunch refusal and its cause'
 }
 
 test_remote_mate_restarts_over_the_transport_hop() {
@@ -767,14 +814,13 @@ test_post_stop_failure_is_reported_unreached() {
 test_relaunches_do_not_block_persist_polling() {
   local dir out rc
   dir=$(new_case relaunch-polling)
-  setup_remote_case "$dir" sm1 slow-relaunch
+  setup_remote_case "$dir" sm1 wait-for-local
   add_local_mate "$dir" sm2
   printf -- '- sm2 - local domain (home: %s; scope: things; projects: p; added 2026-09-03)\n' \
     "$dir/sm2-home" >> "$dir/home/data/secondmates.md"
   export FM_FAKE_ANSWER_STATUS="$dir/home/state/sm1.status"
-  arm_answer "$dir" sm2
 
-  out=$(FM_TEST_PERSIST_WAIT=5 run_restart "$dir" sm1 sm2); rc=$?
+  out=$(run_restart "$dir" sm1 sm2); rc=$?
   unset FM_FAKE_ANSWER_STATUS
 
   expect_code 0 "$rc" "both confirmed mates should restart independently"$'\n'"$out"
@@ -800,13 +846,16 @@ test_unpublished_worker_result_is_accounted_for() {
   driver=$!
   result_dir=
   i=0
-  while [ "$i" -lt 200 ]; do
+  while [ "$i" -lt 300 ]; do
     result_dir=$(find "$dir/home/state" -maxdepth 1 -type d -name '.secondmate-restart.*' -print -quit)
     [ -e "$dir/fake/remote-relaunch-start" ] && [ -n "$result_dir" ] && break
-    /bin/sleep 0.01
+    /bin/sleep 0.1
     i=$((i + 1))
   done
-  [ -n "$result_dir" ] || { kill "$driver" 2>/dev/null || true; fail "restart result directory never appeared"; }
+  if [ ! -e "$dir/fake/remote-relaunch-start" ] || [ -z "$result_dir" ]; then
+    kill "$driver" 2>/dev/null || true
+    fail "remote relaunch did not start with a result directory"
+  fi
   rm -rf -- "$result_dir"
   i=0
   while kill -0 "$driver" 2>/dev/null && [ "$i" -lt 400 ]; do
@@ -1044,6 +1093,7 @@ test_unknown_mate_is_accounted_for
 test_refused_restart_falls_back_without_claiming_a_reload
 test_local_restart_uses_the_home_pin_and_reports_what_ran
 test_native_ultra_restart_keeps_local_and_remote_profiles
+test_remote_restart_reports_prelaunch_refusal
 test_remote_mate_restarts_over_the_transport_hop
 test_remote_restart_lands_on_the_per_mate_pin
 test_remote_restart_uses_the_default_for_an_unpinned_mate

@@ -41,15 +41,15 @@
 # clean reload. Once a relaunch is attempted, any failed or ambiguous result is
 # reported as unknown rather than attributing it to either incarnation.
 #
-# Placement changes the transport and nothing else. A local mate is restarted
-# with bin/fm-control.sh <id> relaunch, which republishes this home's own
-# metadata directly; a remote mate is restarted with
-# bin/fm-remote-secondmate-relaunch.sh, which runs that same command on its
-# host over bin/fm-on.sh and then republishes this primary's own route
-# metadata from the identity the host confirmed, since the host-local verb can
-# only rewrite its own endpoint record. The restart decision, the profile, the
-# request text, the bound, the failure vocabulary, and this report are all
-# computed here in the primary and are identical for both.
+# Both placements share the persist gate, profile resolution, and wait bound.
+# This command drives local relaunch through bin/fm-control.sh and remote
+# relaunch through bin/fm-remote-secondmate-relaunch.sh. See the remote
+# relaunch procedure in docs/remote-secondmates.md for its prelaunch push
+# and parent route reconciliation.
+# A remote refusal of the inheritance lock or push is reported as unreached
+# with the actual diagnostic instead of as an unknown relaunch outcome.
+# The remote wrapper reserves exit 4 for these prelaunch refusals, so a
+# host-side result cannot be mistaken for a relaunch that was never sent.
 #
 # Nothing here forces, stashes, or discards anything. bin/fm-control.sh owns the
 # restart transaction, its checkpoint, its journal, and its rollback; a refusal
@@ -186,6 +186,10 @@ restart_mate() {  # <array-index>
     return
   fi
 
+  if [ "${PLACEMENT[i]}" = remote ] && [ "$restart_rc" -eq 4 ]; then
+    report_unreached "$id" "${restart_out#error: }"
+    return
+  fi
   restart_reason=$(first_reported_line "$restart_out")
   [ -n "$restart_reason" ] || restart_reason="the restart failed without a reported reason"
   report_unreached "$id" "the restart outcome is unknown: $restart_reason"

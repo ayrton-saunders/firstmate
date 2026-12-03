@@ -838,70 +838,16 @@ CONFIG="${FM_CONFIG_OVERRIDE:-$FM_HOME/config}"
 . "$SCRIPT_DIR/fm-config-inherit-lib.sh"
 # shellcheck source=bin/fm-exclude-tools-lib.sh
 . "$SCRIPT_DIR/fm-exclude-tools-lib.sh"
-if ! LAUNCH_ENV_ENABLED=$(fm_config_source_present "$CONFIG/launch-env-allowlist"); then
-  exit 1
-fi
-LAUNCH_ENV_NAMES=
-if [ "$LAUNCH_ENV_ENABLED" = 1 ]; then
-  if [ ! -f "$CONFIG/launch-env-allowlist" ] || [ ! -r "$CONFIG/launch-env-allowlist" ]; then
-    echo "error: config/launch-env-allowlist must be a readable regular file" >&2
-    exit 1
-  fi
-  if ! LAUNCH_ENV_NAMES=$(jq -Rrs '
-    split("\n") | map(select(. != "" and (startswith("#") | not))) |
-    if all(.[]; test("^[A-Za-z_][A-Za-z0-9_]*$")) then .[]
-    else error("expected environment names only") end
-  ' "$CONFIG/launch-env-allowlist" 2>/dev/null); then
-    echo "error: config/launch-env-allowlist must contain one environment name per line, blank lines, or # comments" >&2
-    exit 1
-  fi
-fi
-# config/claude-permission-mode (header above): resolved once per spawn or
-# relaunch, before any mutation, so a malformed file refuses instead of
-# launching a worker on a permission posture the captain did not choose.
-if ! CLAUDE_PERM_PRESENT=$(fm_config_source_present "$CONFIG/claude-permission-mode"); then
-  exit 1
-fi
-CLAUDE_PERMISSION_MODE=bypass
-if [ "$CLAUDE_PERM_PRESENT" = 1 ]; then
-  if [ ! -f "$CONFIG/claude-permission-mode" ] || [ ! -r "$CONFIG/claude-permission-mode" ]; then
-    echo "error: config/claude-permission-mode must be a readable regular file holding one of: bypass, auto" >&2
-    exit 1
-  fi
-  CLAUDE_PERMISSION_MODE=$(tr -d '[:space:]' <"$CONFIG/claude-permission-mode" || true)
-  case "$CLAUDE_PERMISSION_MODE" in
-  bypass | auto) ;;
-  *)
-    echo "error: config/claude-permission-mode holds '$CLAUDE_PERMISSION_MODE'; accepted values are: bypass (--dangerously-skip-permissions, the default when the file is absent), auto (--permission-mode auto)" >&2
-    exit 1
-    ;;
-  esac
-fi
+# shellcheck source=bin/fm-launch-config-lib.sh
+. "$SCRIPT_DIR/fm-launch-config-lib.sh"
+LAUNCH_ENV_ENABLED=$(fm_config_source_present "$CONFIG/launch-env-allowlist") || exit 1
+LAUNCH_ENV_NAMES=$(fm_read_launch_setting "$CONFIG/launch-env-allowlist" "$LAUNCH_ENV_ENABLED") || exit 1
+CLAUDE_PERMISSION_MODE=$(fm_read_launch_setting "$CONFIG/claude-permission-mode") || exit 1
 case "$CLAUDE_PERMISSION_MODE" in
 auto) CLAUDE_PERM_FLAG='--permission-mode auto' ;;
 *) CLAUDE_PERM_FLAG='--dangerously-skip-permissions' ;;
 esac
-if ! CODEX_APPROVAL_PRESENT=$(fm_config_source_present "$CONFIG/codex-approval-mode"); then
-  exit 1
-fi
-CODEX_APPROVAL_MODE=bypass
-if [ "$CODEX_APPROVAL_PRESENT" = 1 ]; then
-  if [ ! -f "$CONFIG/codex-approval-mode" ] || [ ! -r "$CONFIG/codex-approval-mode" ]; then
-    echo "error: config/codex-approval-mode must be a readable regular file holding one of: bypass, approve-for-me" >&2
-    exit 1
-  fi
-  if ! CODEX_APPROVAL_MODE=$(perl -0777 -pe 's/\A\s+|\s+\z//g' <"$CONFIG/codex-approval-mode"); then
-    echo 'error: could not read config/codex-approval-mode' >&2
-    exit 1
-  fi
-  case "$CODEX_APPROVAL_MODE" in
-    bypass | approve-for-me) ;;
-    *)
-      echo "error: config/codex-approval-mode holds '$CODEX_APPROVAL_MODE'; accepted values are: bypass (the default), approve-for-me" >&2
-      exit 1
-      ;;
-  esac
-fi
+CODEX_APPROVAL_MODE=$(fm_read_launch_setting "$CONFIG/codex-approval-mode") || exit 1
 case "$CODEX_APPROVAL_MODE" in
   approve-for-me) CODEX_APPROVAL_FLAG='--approve-for-me' ;;
   *) CODEX_APPROVAL_FLAG='--dangerously-bypass-approvals-and-sandbox' ;;
@@ -918,21 +864,9 @@ fi
 # config/lavish-axi-host is the primary-owned per-machine address for the
 # shared Lavish server. Read it once per launch and refuse malformed values so
 # every worker reaches the same server instead of starting a second one.
-if ! LAVISH_AXI_HOST_CONFIG_PRESENT=$(fm_config_source_present "$CONFIG/lavish-axi-host"); then
-  exit 1
-fi
+LAVISH_AXI_HOST_CONFIG_PRESENT=$(fm_config_source_present "$CONFIG/lavish-axi-host") || exit 1
 if [ "$LAVISH_AXI_HOST_CONFIG_PRESENT" = 1 ]; then
-  if [ ! -f "$CONFIG/lavish-axi-host" ] || [ ! -r "$CONFIG/lavish-axi-host" ]; then
-    echo "error: config/lavish-axi-host must be a readable regular file" >&2
-    exit 1
-  fi
-  LAVISH_AXI_HOST=$(cat "$CONFIG/lavish-axi-host") || exit 1
-  case "$LAVISH_AXI_HOST" in
-    ''|*[[:space:][:cntrl:]]*)
-      echo "error: config/lavish-axi-host must contain one non-empty address without whitespace" >&2
-      exit 1
-      ;;
-  esac
+  LAVISH_AXI_HOST=$(fm_read_launch_setting "$CONFIG/lavish-axi-host" "$LAVISH_AXI_HOST_CONFIG_PRESENT") || exit 1
 fi
 if ! KEEP_AI_TRAILERS=$(fm_config_source_present "$CONFIG/keep-ai-trailers"); then
   exit 1

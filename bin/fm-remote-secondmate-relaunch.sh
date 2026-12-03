@@ -11,8 +11,9 @@
 # the relaunch alone therefore leaves this file naming the runtime the mate
 # used to run, not the one it runs now.
 #
-# This wrapper is the missing other half. It runs the host-local relaunch
-# through bin/fm-on.sh exactly as secondmate-provisioning documents, then reads
+# This wrapper first converges inherited material for this mate.
+# It then runs the host-local relaunch through
+# bin/fm-on.sh exactly as secondmate-provisioning documents, and reads
 # the confirmed harness, model, and effort back out of the endpoint's own
 # route report - the same read-back-from-the-endpoint shape bin/fm-spawn.sh
 # already uses when it first records a remote route - and republishes this
@@ -33,6 +34,7 @@ STATE="${FM_STATE_OVERRIDE:-$FM_HOME/state}"
 . "$SCRIPT_DIR/fm-secondmate-registry-lib.sh"
 
 die() { printf 'error: %s\n' "$1" >&2; exit 1; }
+refuse_relaunch() { printf 'error: %s\n' "$1" >&2; exit 4; }
 usage() { sed -n '2,4p' "$0" | sed 's/^# \{0,1\}//'; exit 2; }
 
 [ "$#" -eq 4 ] || usage
@@ -40,23 +42,39 @@ ID=$1
 HARNESS=$2
 MODEL=$3
 EFFORT=$4
-case "$ID" in ''|*[!A-Za-z0-9._-]*) die "invalid secondmate id: $ID" ;; esac
+case "$ID" in ''|-*|*[!A-Za-z0-9._-]*) die "invalid secondmate id: $ID" ;; esac
 
 META="$STATE/$ID.meta"
 [ -f "$META" ] && [ ! -L "$META" ] || die "no metadata for $ID at $META"
-REMOTE_HOST=$(fm_meta_get "$META" remote_host)
-[ -n "$REMOTE_HOST" ] \
+[ -n "$(fm_meta_get "$META" remote_host)" ] \
   || die "task $ID is not a remotely placed secondmate; use bin/fm-control.sh $ID relaunch instead"
 
 REG="${FM_DATA_OVERRIDE:-$FM_HOME/data}/secondmates.md"
-secondmate_registry_line_for_id "$REG" "$ID" || die "remote route is unavailable"
+secondmate_registry_line_for_id "$REG" "$ID" && [ "$SECONDMATE_REGISTRY_REMOTE" -eq 1 ] \
+  || die "remote route is unavailable"
 ROUTE_LINE=$SECONDMATE_REGISTRY_LINE
 SESSION=$SECONDMATE_REGISTRY_SESSION
 BINDING=$(secondmate_registry_parent_binding "$META") || die "parent binding is invalid"
+# shellcheck source=bin/fm-secondmate-nudge-lib.sh
+. "$SCRIPT_DIR/fm-secondmate-nudge-lib.sh"
+if ! INHERIT_LOCK=$(fm_remote_inherit_transaction_lock_path "$STATE" "$ID") \
+  || ! fm_lock_acquire_wait "$INHERIT_LOCK"; then
+  refuse_relaunch "could not acquire the inheritance transaction lock for $ID; relaunch not attempted"
+fi
+trap 'fm_lock_release "$INHERIT_LOCK"' EXIT
+trap 'exit 129' HUP
+trap 'exit 130' INT
+trap 'exit 143' TERM
+if ! PUSH_OUT=$(FM_CONFIG_PUSH_RELAUNCH_ID="$ID" \
+  FM_REMOTE_EXPECTED_PARENT_BINDING="$BINDING" FM_REMOTE_EXPECTED_ROUTE_LINE="$ROUTE_LINE" \
+  "$SCRIPT_DIR/fm-config-push.sh" </dev/null 2>&1); then
+  refuse_relaunch "inherited config push failed for $ID; relaunch not attempted"$'\n'"$PUSH_OUT"
+fi
 RELAUNCH_OUT=$(FM_REMOTE_EXPECTED_PARENT_BINDING="$BINDING" FM_REMOTE_EXPECTED_ROUTE_LINE="$ROUTE_LINE" "$SCRIPT_DIR/fm-on.sh" "$ID" fm-remote-secondmate-control.sh \
   relaunch "$ID" "$HARNESS" "$MODEL" "$EFFORT" </dev/null 2>&1) || {
   rc=$?
   printf '%s\n' "$RELAUNCH_OUT" >&2
+  [ "$rc" -ne 4 ] || rc=1
   exit "$rc"
 }
 printf '%s\n' "$RELAUNCH_OUT"
@@ -122,3 +140,5 @@ done < "$META"
 chmod 0600 "$META_TMP"
 mv -f -- "$META_TMP" "$META"
 fm_lock_release "$META_LOCK"
+REREAD_MARKER=$(fm_secondmate_nudge_marker_path "$STATE" "$ID")
+rm -f -- "$REREAD_MARKER"
