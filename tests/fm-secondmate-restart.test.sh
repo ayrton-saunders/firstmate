@@ -490,7 +490,13 @@ done
 if [ "${rargs[0]}" = fm-remote-inherit.sh ]; then
   case "${rargs[1]:-}" in
     generation) printf '0\n' ;;
-    absent) printf 'unchanged: %s\n' "${rargs[2]}" ;;
+    absent)
+      if [ "${FM_FAKE_SSH_MODE:-}" = fail-push ]; then
+        printf 'error: injected transfer refusal\n' >&2
+        exit 1
+      fi
+      printf 'unchanged: %s\n' "${rargs[2]}"
+      ;;
     *) exit 93 ;;
   esac
   exit 0
@@ -549,6 +555,21 @@ SH
   export FM_FAKE_SSH_LOG="$dir/ssh.log"
   export FM_FAKE_SSH_MODE="$mode"
   export FM_TEST_SSH_BIN="$fb/fake-ssh"
+}
+
+test_remote_restart_reports_prelaunch_refusal() {
+  local dir out rc
+  dir=$(new_case push-refusal)
+  setup_remote_case "$dir" sm2 fail-push
+  export FM_FAKE_ANSWER_STATUS="$dir/home/state/sm2.status"
+  out=$(run_restart "$dir" sm2); rc=$?
+  unset FM_FAKE_ANSWER_STATUS
+  expect_code 3 "$rc" "prelaunch refusal must not count as a restart: $out"
+  assert_contains "$out" 'unreached: sm2: inherited config push failed for sm2; relaunch not attempted' 'restart must report the known refusal'
+  assert_contains "$out" 'injected transfer refusal' 'restart must keep the push diagnostic'
+  assert_not_contains "$out" 'outcome is unknown' 'relaunch was never sent'
+  assert_no_regex '^fm-remote-secondmate-control.sh relaunch ' "$dir/ssh.log" 'failed transfer must not reach host relaunch'
+  pass 'remote restart reports prelaunch refusal and its cause'
 }
 
 test_remote_mate_restarts_over_the_transport_hop() {
@@ -1072,6 +1093,7 @@ test_unknown_mate_is_accounted_for
 test_refused_restart_falls_back_without_claiming_a_reload
 test_local_restart_uses_the_home_pin_and_reports_what_ran
 test_native_ultra_restart_keeps_local_and_remote_profiles
+test_remote_restart_reports_prelaunch_refusal
 test_remote_mate_restarts_over_the_transport_hop
 test_remote_restart_lands_on_the_per_mate_pin
 test_remote_restart_uses_the_default_for_an_unpinned_mate

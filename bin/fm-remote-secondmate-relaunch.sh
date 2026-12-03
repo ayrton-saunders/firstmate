@@ -34,6 +34,7 @@ STATE="${FM_STATE_OVERRIDE:-$FM_HOME/state}"
 . "$SCRIPT_DIR/fm-secondmate-registry-lib.sh"
 
 die() { printf 'error: %s\n' "$1" >&2; exit 1; }
+refuse_relaunch() { printf 'error: %s\n' "$1" >&2; exit 4; }
 usage() { sed -n '2,4p' "$0" | sed 's/^# \{0,1\}//'; exit 2; }
 
 [ "$#" -eq 4 ] || usage
@@ -54,15 +55,29 @@ secondmate_registry_line_for_id "$REG" "$ID" && [ "$SECONDMATE_REGISTRY_REMOTE" 
 ROUTE_LINE=$SECONDMATE_REGISTRY_LINE
 SESSION=$SECONDMATE_REGISTRY_SESSION
 BINDING=$(secondmate_registry_parent_binding "$META") || die "parent binding is invalid"
+# shellcheck source=bin/fm-config-inherit-lib.sh
+. "$SCRIPT_DIR/fm-config-inherit-lib.sh"
+# shellcheck source=bin/fm-launch-config-lib.sh
+. "$SCRIPT_DIR/fm-launch-config-lib.sh"
+for setting in $FM_INHERITABLE_CONFIG; do
+  case "$setting" in
+    launch-env-allowlist|claude-permission-mode|codex-approval-mode|lavish-axi-host)
+      if ! VALIDATION=$(fm_read_launch_setting "${FM_CONFIG_OVERRIDE:-$FM_HOME/config}/$setting" 2>&1 >/dev/null); then
+        refuse_relaunch "invalid inherited config/$setting; relaunch not attempted${VALIDATION:+: ${VALIDATION#error: }}"
+      fi
+      ;;
+  esac
+done
 if ! PUSH_OUT=$(FM_CONFIG_PUSH_RELAUNCH_ID="$ID" \
   FM_REMOTE_EXPECTED_PARENT_BINDING="$BINDING" FM_REMOTE_EXPECTED_ROUTE_LINE="$ROUTE_LINE" \
   "$SCRIPT_DIR/fm-config-push.sh" </dev/null 2>&1); then
-  die "inherited config push failed for $ID; relaunch not attempted"$'\n'"$PUSH_OUT"
+  refuse_relaunch "inherited config push failed for $ID; relaunch not attempted"$'\n'"$PUSH_OUT"
 fi
 RELAUNCH_OUT=$(FM_REMOTE_EXPECTED_PARENT_BINDING="$BINDING" FM_REMOTE_EXPECTED_ROUTE_LINE="$ROUTE_LINE" "$SCRIPT_DIR/fm-on.sh" "$ID" fm-remote-secondmate-control.sh \
   relaunch "$ID" "$HARNESS" "$MODEL" "$EFFORT" </dev/null 2>&1) || {
   rc=$?
   printf '%s\n' "$RELAUNCH_OUT" >&2
+  [ "$rc" -ne 4 ] || rc=1
   exit "$rc"
 }
 printf '%s\n' "$RELAUNCH_OUT"

@@ -68,7 +68,9 @@ STATE="${FM_STATE_OVERRIDE:-$FM_HOME/state}"
 DATA="${FM_DATA_OVERRIDE:-$FM_HOME/data}"
 SECONDMATES_MD="$DATA/secondmates.md"
 
-"$SCRIPT_DIR/fm-guard.sh" || true
+if [ -z "${FM_CONFIG_PUSH_RELAUNCH_ID:-}" ]; then
+  "$SCRIPT_DIR/fm-guard.sh" || true
+fi
 
 # shellcheck source=bin/fm-ff-lib.sh
 . "$SCRIPT_DIR/fm-ff-lib.sh"
@@ -150,6 +152,11 @@ push_remote_home() {
 
 if [ -n "${FM_CONFIG_PUSH_RELAUNCH_ID:-}" ]; then
   id=$FM_CONFIG_PUSH_RELAUNCH_ID
+  jobs=${FM_REMOTE_INHERIT_PUSH_JOBS:-4}
+  if [ -z "${jobs//0/}" ]; then
+    echo 'error: FM_REMOTE_INHERIT_PUSH_JOBS must not be zero for relaunch' >&2
+    exit 1
+  fi
   if ! secondmate_registry_line_for_id "$SECONDMATES_MD" "$id" ||
     [ "$SECONDMATE_REGISTRY_REMOTE" -ne 1 ] ||
     [ "$SECONDMATE_REGISTRY_LINE" != "${FM_REMOTE_EXPECTED_ROUTE_LINE:-}" ] ||

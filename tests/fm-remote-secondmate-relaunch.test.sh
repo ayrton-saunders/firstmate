@@ -136,7 +136,18 @@ printf -- '- sibling - Other delivery (host: sibling-mac; root: /srv/fm; home: /
 awk '{gsub(/ios/, "sibling"); gsub(/remote-mac/, "sibling-mac"); gsub(/fm-home/, "sibling"); print}' \
   "$HOME_DIR/state/ios.meta" > "$HOME_DIR/state/sibling.meta"
 printf 'bypass\n' > "$REMOTE_HOME/config/codex-approval-mode"
+printf 'approve-for-m\n' > "$HOME_DIR/config/codex-approval-mode"
+OUT=$(run_relaunch ios claude - -); RC=$?
+expect_code 4 "$RC" "invalid inherited approval must refuse relaunch: $OUT"
+assert_contains "$OUT" 'invalid inherited config/codex-approval-mode' 'refusal identifies the invalid setting'
+assert_absent "$REMOTE_HOME/approval-at-relaunch" 'invalid approval reached host relaunch'
+grep -Fxq bypass "$REMOTE_HOME/config/codex-approval-mode" || fail 'invalid approval reached the receiver'
+
 printf 'approve-for-me\n' > "$HOME_DIR/config/codex-approval-mode"
+OUT=$(FM_REMOTE_INHERIT_PUSH_JOBS=00 run_relaunch ios codex - -); RC=$?
+expect_code 4 "$RC" "a zero job count must refuse relaunch: $OUT"
+assert_contains "$OUT" 'FM_REMOTE_INHERIT_PUSH_JOBS must not be zero' 'refusal identifies the job count'
+assert_absent "$REMOTE_HOME/approval-at-relaunch" 'a false-success push reached host relaunch'
 OUT=$(run_relaunch ios codex - -); RC=$?
 expect_code 0 "$RC" "a remote relaunch with an inherited change should succeed"$'\n'"$OUT"
 grep -Fxq 'approve-for-me' "$REMOTE_HOME/approval-at-relaunch" \
