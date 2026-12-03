@@ -965,7 +965,7 @@ _fm_atomic_replace() {
 # the row commit boundary; never turn a torn write into a record by joining it
 # to another row (or by letting a line filter add its missing terminator).
 _fm_wake_queue_io() {
-  local lock=$1 owner
+  local lock=$1 owner probe_status
   shift
   fm_current_pid owner || return 1
   if python3 -I -c pass </dev/null >/dev/null 2>&1; then
@@ -1105,6 +1105,12 @@ finally:
 sys.exit(status)
 ' "$@"
     return $?
+  else
+    probe_status=$?
+  fi
+  if [ "$probe_status" -ge 128 ] || [ "${_FM_WAKE_REQUIRE_PYTHON:-0}" = 1 ]; then
+    printf 'wake queue %s: Python startup failed (status %s)\n' "$1" "$probe_status" >&2
+    return "$probe_status"
   fi
   [ "$1" != sync ] || return 0
   _fm_lock_run_guarded "$lock" "$owner" _fm_wake_queue_io_shell "$@"

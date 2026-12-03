@@ -408,6 +408,7 @@ announce_note() {  # <id> <summary>
   fi
   local key="inbox:$id" row="check: captain inbox note $id - $summary" owner
   if [[ "$id" = jarvis-* ]]; then
+    local _FM_WAKE_REQUIRE_PYTHON=1
     if fm_current_pid owner && inbox_store sync "$INBOX" "$INBOX/$id.note"; then
       if inbox_store check-wake "$FM_WAKE_QUEUE" "$key"; then
         { [ ! -f "$STATE/.wake-queue.seq" ] || inbox_store sync "$STATE/.wake-queue.seq"; } &&

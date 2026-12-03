@@ -216,8 +216,10 @@ sync_fault = home/'sync-fault'
 sync_fault.mkdir()
 launcher = sync_fault/'python3'
 launcher.write_text(f'''#!/bin/sh
+if [ "${{3:-}}" = pass ] && [ "${{FM_TEST_PROBE_FAIL:-}}" = 1 ]; then exit 1; fi
 case "${{2:-}}:${{3:-}}:${{4:-}}" in
-    */fm_jarvis_store.py:sync:*/.wake-queue.seq|-c:*:sync) exit 1 ;;
+    */fm_jarvis_store.py:sync:*/.wake-queue.seq|-c:*:sync)
+        if [ "${{FM_TEST_PROBE_FAIL:-}}" != 1 ]; then exit 1; fi ;;
 esac
 exec {shlex.quote(sys.executable)} "$@"
 ''')
@@ -261,9 +263,15 @@ queue.write_bytes(queue.read_bytes().replace(repaired, old_row, 1) + b'123\t999\
 queued = queue.read_bytes()
 env['PATH'] = f'{sync_fault}:{original_path}'
 try:
+    env['FM_TEST_PROBE_FAIL'] = '1'
+    call('bridge-submit', a, data=packet, want='saved-not-announced')
+    assert not (inbox/'.announced'/first).exists()
+    assert queue.read_bytes() == queued
+    env.pop('FM_TEST_PROBE_FAIL')
     call('bridge-submit', a, data=packet, want='saved-not-announced')
     assert queue.read_bytes() == queued
 finally:
+    env.pop('FM_TEST_PROBE_FAIL', None)
     env['PATH'] = original_path
 call('bridge-submit', a, data=packet, want='announced')
 assert queue.read_bytes() == queued

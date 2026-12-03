@@ -3329,6 +3329,7 @@ test_ack_finishes_bookkeeping_after_directory_sync_failure() {
   real_python=$(command -v python3) || fail 'Python required to inject a sync failure'
   cat > "$dir/fakebin/python3" <<'SH'
 #!/usr/bin/env bash
+if [ "${3:-}" = pass ] && [ "${FM_INTERRUPT_PROBE:-0}" = 1 ]; then kill -KILL "$$"; fi
 if [ "${4:-}" = "${FM_SYNC_FAULT_OPERATION:-replace}" ]; then
   exec "$FM_REAL_PYTHON" -I -c '
 import errno, fcntl, os, stat, sys
@@ -3382,6 +3383,14 @@ SH
   assert_absent "$state/.main-eligible-rows" 'ack consumes the detached claim'
   assert_absent "$state/.supervision-handoff-pending" 'ack clears the detached handoff'
   pass 'wake queue: a visible ack finishes bookkeeping despite a sync failure'
+
+  rc=0
+  cp "$state/.wake-queue.seq" "$dir/counter-before-probe"
+  FM_REAL_PYTHON="$real_python" FM_INTERRUPT_PROBE=1 PATH="$dir/fakebin:$PATH" \
+    append_wake "$state" check failed 'check: interrupted probe' > "$dir/probe.out" 2> "$dir/probe.err" || rc=$?
+  expect_code 137 "$rc" 'an interrupted probe fails instead of selecting the shell writer'
+  [ ! -s "$state/.wake-queue" ] || fail 'an interrupted probe published a wake'
+  cmp -s "$dir/counter-before-probe" "$state/.wake-queue.seq" || fail 'an interrupted probe advanced the counter'
 
   rc=0
   FM_REAL_PYTHON="$real_python" FM_SYNC_FAULT_OPERATION=append PATH="$dir/fakebin:$PATH" \

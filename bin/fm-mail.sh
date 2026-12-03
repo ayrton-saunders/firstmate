@@ -501,6 +501,7 @@ mail_poll() {
   # interrupted run can never lose a mail. wake_for owns the remaining
   # kill-window duplicate residual.
   local list generation first_line uid fr subj status woke=0 need_wake line wake_rc=0
+  local _FM_WAKE_REQUIRE_PYTHON=1
   if [ ! -f "$SCRIPT_DIR/fm-wake-lib.sh" ]; then
     echo "fm-mail: $SCRIPT_DIR/fm-wake-lib.sh missing; cannot poll" >&2
     return 1
