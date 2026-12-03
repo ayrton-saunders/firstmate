@@ -758,6 +758,10 @@ Letting the far side re-resolve it would silently move the mate onto another run
 SSH exit 255 leaves completion unknown and the route preserved, exactly as every other verb here.
 Move a live remote second mate onto a newly pinned harness, model, or effort with [`bin/fm-remote-secondmate-relaunch.sh`](../bin/fm-remote-secondmate-relaunch.sh) rather than calling `relaunch` through `fm-on.sh` directly: the host-local relaunch it drives can only rewrite the host's own endpoint record, so this wrapper reads the confirmed identity back from that record afterward and republishes the primary's own route metadata to match, the same way launch already records a fresh route.
 
+The wrapper validates inherited launch settings on the primary at relaunch start and requires a successful push before asking the host to relaunch.
+Edits made while the push waits for the inheritance lock, or changes applied by a concurrent fleet push before the replacement reads its config, are not revalidated; if the replacement fails to start, correct the setting on the primary and relaunch again.
+After a confirmed relaunch, the next fleet push or startup convergence may send one redundant reread reminder to the replacement, which has already read its config.
+
 ### Firstmate code convergence
 
 Session start and every remote launch converge the persistent remote home on the primary's own default-branch commit rather than on the Firstmate copy that host keeps.
