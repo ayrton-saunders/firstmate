@@ -1435,10 +1435,9 @@ _fm_recovery_marker_arm_check() {
     fm_lock_release "$FM_WAKE_QUEUE_LOCK"
     return 1
   fi
-  # shellcheck disable=SC2034 # Output read by callers after this function returns.
   if fm_wake_has_complete_rows; then FM_RECOVERY_MARKER_QUEUED=1; fi
   if [ ! -e "$marker" ] && [ ! -L "$marker" ]; then
-    if fm_wake_has_complete_rows; then
+    if [ "$FM_RECOVERY_MARKER_QUEUED" = 1 ]; then
       if ! _fm_recovery_marker_write_locked "$marker" downtime "" announced; then
         fm_lock_release "$lock"
         fm_lock_release "$FM_WAKE_QUEUE_LOCK"
@@ -1487,7 +1486,7 @@ _fm_recovery_marker_arm_check() {
       FM_RECOVERY_MARKER_ACTION='recover'
       ;;
     acked:*)
-      if fm_wake_has_complete_rows; then
+      if [ "$FM_RECOVERY_MARKER_QUEUED" = 1 ]; then
         if ! _fm_recovery_marker_write_locked "$marker" downtime "" announced; then
           fm_lock_release "$lock"
           fm_lock_release "$FM_WAKE_QUEUE_LOCK"

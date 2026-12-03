@@ -212,10 +212,24 @@ assert b'inbox:' not in (state/'.wake-queue').read_bytes()
 call('jarvis-expire', want='cleaned')
 assert not marker_scratch.exists()
 (state/'.wake-queue').write_bytes(f'123\t999\tcheck\tinbox:{first}\ttorn payload'.encode())
-with ThreadPoolExecutor(3) as pool:
-    jobs = [pool.submit(call, 'bridge-submit', a, data=packet, want='announced') for _ in range(2)]
-    pool.submit(call, 'jarvis-expire', want='cleaned').result()
-    assert all(j.result()['receipt'] == first for j in jobs)
+sync_fault = home/'sync-fault'
+sync_fault.mkdir()
+launcher = sync_fault/'python3'
+launcher.write_text(f'''#!/bin/sh
+case "${{2:-}}:${{3:-}}:${{4:-}}" in
+    */fm_jarvis_store.py:sync:*/.wake-queue.seq|-c:*:sync) exit 1 ;;
+esac
+exec {shlex.quote(sys.executable)} "$@"
+''')
+launcher.chmod(0o700)
+env['PATH'] = f'{sync_fault}:{original_path}'
+try:
+    with ThreadPoolExecutor(3) as pool:
+        jobs = [pool.submit(call, 'bridge-submit', a, data=packet, want='announced') for _ in range(2)]
+        pool.submit(call, 'jarvis-expire', want='cleaned').result()
+        assert all(j.result()['receipt'] == first for j in jobs)
+finally:
+    env['PATH'] = original_path
 repaired, = (state/'.wake-queue').read_bytes().splitlines(keepends=True)
 assert repaired.endswith(b'\n')
 epoch, seq, kind, key, payload = repaired.split(b'\t')
@@ -245,6 +259,12 @@ old_row = repaired.replace(payload, b'older warning text\n', 1)
 queue.write_bytes(queue.read_bytes().replace(repaired, old_row, 1) + b'123\t999\t')
 (inbox/'.announced'/first).unlink()
 queued = queue.read_bytes()
+env['PATH'] = f'{sync_fault}:{original_path}'
+try:
+    call('bridge-submit', a, data=packet, want='saved-not-announced')
+    assert queue.read_bytes() == queued
+finally:
+    env['PATH'] = original_path
 call('bridge-submit', a, data=packet, want='announced')
 assert queue.read_bytes() == queued
 (inbox/'.announced'/first).unlink()

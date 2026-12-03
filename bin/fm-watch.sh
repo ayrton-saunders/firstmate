@@ -3449,7 +3449,7 @@ procevent_surface_after_output() {
 procevent_surface_queued() {
   local key keys reason captured="" stranded="" unstarted=""
   PROCEVENT_SURFACED=
-  fm_wake_has_complete_rows || return 0
+  [ -s "$FM_WAKE_QUEUE" ] || return 0
   fm_lock_acquire_wait "$FM_WAKE_QUEUE_LOCK" || return 1
   keys=$(fm_wake_queued_keys_locked check) || { fm_lock_release "$FM_WAKE_QUEUE_LOCK"; return 1; }
   while IFS= read -r key; do
