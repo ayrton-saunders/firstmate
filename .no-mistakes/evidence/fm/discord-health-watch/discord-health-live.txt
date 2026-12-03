@@ -1,0 +1,43 @@
+16:53:46Z Synthetic inputs: parent=ok, loopback transport=ok
+16:53:48Z binding absent: completed watcher loop; no executable reads, state or wake
+16:53:49Z explicitly disabled: completed watcher loop; no executable reads, state or wake
+check: Discord health watch configuration is invalid or belongs to another home
+16:53:51Z $ bin/fm-wake-drain.sh
+1796316829	1	check	discord-health:config:8769f04df7a64ca19749df4c7c0e1af7:invalid	check: Discord health watch configuration is invalid or belongs to another home
+WAKE_ACK_REQUIRED: after handling completes run bin/fm-wake-drain.sh --ack-through 1 --recovery-generation 17688.1796316829.Y9BN05
+
+16:53:51Z Wrong-home binding: rejected and never executed either role
+16:53:51Z Synthetic inputs: parent=refused, loopback transport=wrong-role
+signal: {run-worktree}/.discord-live-crkjx9zb/firstmate-home/state/synthetic-task.status
+16:53:56Z $ bin/fm-wake-drain.sh
+1796316834	3	signal	synthetic-task.status	signal: {run-worktree}/.discord-live-crkjx9zb/firstmate-home/state/synthetic-task.status
+wake annotation: latest wake-EVENT observed at drain, not current state: synthetic-task.status: done: synthetic early wake
+STATUS OUTCOME BACKSTOP (newest captain-facing task event has no covering branch outcome):
+synthetic-task done: synthetic early wake
+WAKE_ACK_REQUIRED: after handling completes run bin/fm-wake-drain.sh --ack-through 3 --recovery-generation 20255.1796316833.Hj90SO
+
+16:53:56Z Due role reads ran before the unrelated task wake; one bad pair produced no health notice
+16:53:56Z Synthetic inputs: parent=refused, loopback transport=hang
+16:53:59Z Rearm before deadline: zero replays, unchanged deadline
+16:54:52Z Observed transport GET at +59.87s with FM_POLL=90 (unmodified wall clock)
+16:54:57Z Adapter timeout and reap observed after 4.96s; blocked queue caused no wake
+check: Discord local-lab: parent health check refused; Discord local-lab: could not read transport health (read timed out)
+16:54:59Z $ bin/fm-wake-drain.sh
+1796316897	4	check	discord-health:parent:1666ad286d8044eb8b04ade38fb6690e:outage	check: Discord local-lab: parent health check refused
+1796316898	5	check	discord-health:transport:e87b3ccdb85c4d26b5ece5951d00b430:outage	check: Discord local-lab: could not read transport health (read timed out)
+WAKE_ACK_REQUIRED: after handling completes run bin/fm-wake-drain.sh --ack-through 5 --recovery-generation 83365.1796316897.7ErbK9
+
+16:54:59Z Restored queue / rearm: both original pending keys delivered without another read
+16:54:59Z Synthetic inputs: parent=refused, loopback transport=wrong-role
+16:55:53Z Third failed pair: no repeated outage wake
+16:55:53Z Synthetic inputs: parent=ok, loopback transport=ok
+16:56:54Z First good pair: no premature recovery
+check: Discord local-lab: parent health recovered; Discord local-lab: transport health recovered
+16:57:53Z $ bin/fm-wake-drain.sh
+1796317071	6	check	discord-health:parent:1666ad286d8044eb8b04ade38fb6690e:recovery	check: Discord local-lab: parent health recovered
+1796317071	7	check	discord-health:transport:e87b3ccdb85c4d26b5ece5951d00b430:recovery	check: Discord local-lab: transport health recovered
+WAKE_ACK_REQUIRED: after handling completes run bin/fm-wake-drain.sh --ack-through 7 --recovery-generation 85092.1796317071.MDge1d
+
+16:57:53Z Verified parent received the bound manifest and parent role each time; transport requests: ['/health?role=transport&manifest=local-transport', '/health?role=transport&manifest=local-transport', '/health?role=transport&manifest=local-transport', '/health?role=transport&manifest=local-transport', '/health?role=transport&manifest=local-transport']
+16:57:54Z Rollback: removing opt-in reset the incident state and did not read or wake
+16:57:54Z Watcher, drain/ack and durable queue outputs contained no probe canary
