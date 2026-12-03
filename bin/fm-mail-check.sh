@@ -177,7 +177,7 @@ poll_has_publication_evidence() {
   local rc=${1:-0} out=$2 woken_before=$3 row
   [ "$rc" -eq 124 ] && return 0
   if [ -n "$out" ] && printf '%s\n' "$out" | grep -E \
-    '^fm-mail: woke for |the wake stays queued|could not clear retry for recovered' >/dev/null
+    '^fm-mail: (woke for |wake for .* could not be rolled back or durably recorded;|wake append durability is uncertain for |could not clear retry for recovered )' >/dev/null
   then
     return 0
   fi
