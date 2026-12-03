@@ -26,16 +26,19 @@ TMP=$(fm_test_tmproot fm-remote-secondmate-relaunch)
 HOME_DIR="$TMP/home"
 FAKEBIN=$(fm_fakebin "$TMP/fake")
 REMOTE_HOME="$TMP/remote-home"
-mkdir -p "$HOME_DIR/data" "$HOME_DIR/state" "$HOME_DIR/config" "$REMOTE_HOME/config"
+SIBLING_HOME="$TMP/sibling-home"
+IOS_ROUTE_HOME=/srv/fm-home
+SIBLING_ROUTE_HOME=/srv/sibling
+mkdir -p "$HOME_DIR/data" "$HOME_DIR/state" "$HOME_DIR/config" "$REMOTE_HOME/config" "$SIBLING_HOME/config"
 
-printf -- '- ios - iOS delivery (host: remote-mac; root: /srv/fm; home: /srv/fm-home; scope: iOS; projects: alpha; added 2026-08-01)\n' \
-  > "$HOME_DIR/data/secondmates.md"
+printf -- '- ios - iOS delivery (host: remote-mac; root: /srv/fm; home: %s; scope: iOS; projects: alpha; added 2026-08-01)\n' \
+  "$IOS_ROUTE_HOME" > "$HOME_DIR/data/secondmates.md"
 
 reset_meta() {
   fm_write_meta "$HOME_DIR/state/ios.meta" \
     "window=remote:ios" \
     "endpoint_task_id=ios" \
-    "worktree=/srv/fm-home" \
+    "worktree=$IOS_ROUTE_HOME" \
     "project=/srv/fm" \
     "harness=pi" \
     "kind=secondmate" \
@@ -43,7 +46,7 @@ reset_meta() {
     "yolo=off" \
     "model=openai-codex/gpt-5.6-sol" \
     "effort=medium" \
-    "home=/srv/fm-home" \
+    "home=$IOS_ROUTE_HOME" \
     "projects=alpha" \
     "remote_host=remote-mac" \
     "remote_root=/srv/fm" \
@@ -62,6 +65,12 @@ entry=$2
 shift 2
 [ "$host" = remote-mac ] || exit 91
 [ "$entry" = fm-remote-entrypoint.sh ] || exit 92
+wire_home=$(perl -MMIME::Base64=decode_base64 -e 'print decode_base64($ARGV[0])' "$3") || exit 92
+case "$wire_home" in
+  "$FM_FAKE_IOS_ROUTE_HOME") export FM_HOME="$FM_FAKE_REMOTE_HOME"; route_id=ios ;;
+  "$FM_FAKE_SIBLING_ROUTE_HOME") export FM_HOME="$FM_FAKE_SIBLING_HOME"; route_id=sibling ;;
+  *) printf 'unexpected remote home: %s\n' "$wire_home" >&2; exit 92 ;;
+esac
 argv_b64=$4
 command_fields=$(perl -MMIME::Base64=decode_base64 -e '
   my $data=decode_base64($ARGV[0]);
@@ -72,7 +81,6 @@ command_fields=$(perl -MMIME::Base64=decode_base64 -e '
 IFS=$'\t' read -r cmd action id harness model effort <<EOF
 $command_fields
 EOF
-export FM_HOME="$FM_FAKE_REMOTE_HOME"
 if [ "$cmd" = fm-remote-inherit.sh ]; then
   if [ "$FM_FAKE_RELAUNCH_MODE" = fail-push ] && [ "$action" = put ]; then
     echo 'injected inheritance failure' >&2
@@ -84,7 +92,7 @@ if [ "$cmd" = fm-remote-inherit.sh ]; then
   exec "$FM_FAKE_INHERIT" "$action" "$id" "$harness" "$model" "$effort"
 fi
 [ "$cmd" = fm-remote-secondmate-control.sh ] || exit 93
-[ "$id" = ios ] || exit 94
+[ "$id" = "$route_id" ] || exit 94
 if [ "$action" = send-stdin ]; then
   : > "$FM_HOME/reread-attempted"
   exit 1
@@ -106,8 +114,8 @@ case "$FM_FAKE_RELAUNCH_MODE" in
     effort=medium
     ;;
 esac
-printf 'relaunched %s harness=%s from=pi model=%s effort=%s backend=herdr endpoint=fm-remote:w1:p1 worktree=/srv/fm-home\n' \
-  "$id" "$harness" "$model" "$effort"
+printf 'relaunched %s harness=%s from=pi model=%s effort=%s backend=herdr endpoint=fm-remote:w1:p1 worktree=%s\n' \
+  "$id" "$harness" "$model" "$effort" "$wire_home"
 printf 'schema=fm-remote-secondmate-control.v1\n'
 printf 'backend=herdr\n'
 printf 'target=fm-remote:w1:p1\n'
@@ -122,19 +130,28 @@ run_relaunch() {  # <args...>
   env FM_HOME="$HOME_DIR" FM_SSH_BIN="$FAKEBIN/fake-ssh" \
     FM_FAKE_RELAUNCH_MODE="${FM_FAKE_RELAUNCH_MODE:-}" \
     FM_FAKE_INHERIT="$ROOT/bin/fm-remote-inherit.sh" \
-    FM_FAKE_REMOTE_HOME="$REMOTE_HOME" \
+    FM_FAKE_IOS_ROUTE_HOME="$IOS_ROUTE_HOME" FM_FAKE_REMOTE_HOME="$REMOTE_HOME" \
+    FM_FAKE_SIBLING_ROUTE_HOME="$SIBLING_ROUTE_HOME" FM_FAKE_SIBLING_HOME="$SIBLING_HOME" \
     FM_INHERITABLE_CONFIG=codex-approval-mode FM_SEND_SETTLE=0 \
     "$ROOT/bin/fm-remote-secondmate-relaunch.sh" "$@" 2>&1
 }
 
 # --- relaunch sees inherited changes and removals, and refuses a failed push ---
 reset_meta
-# A sibling route cannot be contacted successfully by this fixture, and must
-# not gate a relaunch of ios.
-printf -- '- sibling - Other delivery (host: sibling-mac; root: /srv/fm; home: /srv/sibling; scope: other; projects: alpha; added 2026-08-01)\n' \
-  >> "$HOME_DIR/data/secondmates.md"
-awk '{gsub(/ios/, "sibling"); gsub(/remote-mac/, "sibling-mac"); gsub(/fm-home/, "sibling"); print}' \
-  "$HOME_DIR/state/ios.meta" > "$HOME_DIR/state/sibling.meta"
+printf -- '- sibling - Other delivery (host: remote-mac; root: /srv/fm; home: %s; scope: other; projects: alpha; added 2026-08-01)\n' \
+  "$SIBLING_ROUTE_HOME" >> "$HOME_DIR/data/secondmates.md"
+fm_write_meta "$HOME_DIR/state/sibling.meta" \
+  'window=remote:sibling' 'endpoint_task_id=sibling' 'kind=secondmate' \
+  "home=$SIBLING_ROUTE_HOME" "worktree=$SIBLING_ROUTE_HOME" \
+  'remote_host=remote-mac' 'remote_root=/srv/fm' 'remote_backend=herdr' \
+  'remote_herdr_session=fm-remote' 'remote_target=fm-remote:w2:p2'
+printf 'bypass\n' > "$SIBLING_HOME/config/codex-approval-mode"
+
+assert_sibling_unchanged() {
+  grep -Fxq bypass "$SIBLING_HOME/config/codex-approval-mode" || fail 'relaunch changed the same-host sibling approval mode'
+  assert_absent "$SIBLING_HOME/approval-at-relaunch" 'relaunch reached the same-host sibling'
+}
+
 printf 'bypass\n' > "$REMOTE_HOME/config/codex-approval-mode"
 printf 'approve-for-m\n' > "$HOME_DIR/config/codex-approval-mode"
 OUT=$(run_relaunch ios claude - -); RC=$?
@@ -153,6 +170,7 @@ expect_code 0 "$RC" "a remote relaunch with an inherited change should succeed"$
 grep -Fxq 'approve-for-me' "$REMOTE_HOME/approval-at-relaunch" \
   || fail "the changed approval mode was not in place at relaunch"
 assert_absent "$REMOTE_HOME/reread-attempted" 'relaunch must not depend on delivery to the outgoing agent'
+assert_sibling_unchanged
 pass "a remote relaunch sees the changed inherited approval mode"
 
 rm -f "$HOME_DIR/config/codex-approval-mode" "$REMOTE_HOME/approval-at-relaunch"
@@ -160,6 +178,7 @@ OUT=$(run_relaunch ios codex - -); RC=$?
 expect_code 0 "$RC" "a remote relaunch with an inherited removal should succeed"$'\n'"$OUT"
 grep -Fxq 'absent' "$REMOTE_HOME/approval-at-relaunch" \
   || fail "the removed approval mode was still in place at relaunch"
+assert_sibling_unchanged
 pass "a remote relaunch sees removal of the inherited approval mode"
 
 rm -f "$REMOTE_HOME/approval-at-relaunch"
