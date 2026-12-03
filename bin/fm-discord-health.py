@@ -48,7 +48,7 @@ monitoring. Do not share a binding between homes.
 
 Internal protocol (owned by the singleton watch): tick HOME CONFIG STATE NOW
 reserves a due sample and prints only a deadline and pending key/reason rows.
-Before appending, attempting STATE KEY... marks pending notices as attempted.
+Before appending, attempting STATE KEY marks one pending notice as attempted.
 After durable queue append, published STATE KEY... removes those pending edges.
 STATE is the resolved state directory, not the JSON record itself.
 """
@@ -280,10 +280,12 @@ def main():
     sample.add_argument("config", type=Path)
     sample.add_argument("state", type=Path)
     sample.add_argument("now", type=int)
-    for action in ("attempting", "published"):
-        notice = commands.add_parser(action)
-        notice.add_argument("state", type=Path)
-        notice.add_argument("keys", nargs="+")
+    attempting = commands.add_parser("attempting")
+    attempting.add_argument("state", type=Path)
+    attempting.add_argument("key")
+    published = commands.add_parser("published")
+    published.add_argument("state", type=Path)
+    published.add_argument("keys", nargs="+")
     args = parser.parse_args()
     path = args.state / ".discord-health.json"
     try:
@@ -293,7 +295,7 @@ def main():
             tick(args.home, args.config, path, args.now)
         else:
             state = load(path)
-            remaining = set(args.keys)
+            remaining = {args.key} if args.command == "attempting" else set(args.keys)
             changed = False
             for role, side in state.get("sides", {}).items():
                 if "pending" not in side:

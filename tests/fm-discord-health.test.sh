@@ -150,6 +150,9 @@ helper_cases() {
   check_has "$result" 'transport health check refused'
   outage=$(edge "$result" parent)
   attempted_outage=$(edge "$result" transport)
+  if "$python" -I "$helper" attempting "$state" "$outage" "$attempted_outage" >/dev/null 2>&1; then
+    fail 'attempting accepted more than one key'
+  fi
   "$python" -I "$helper" attempting "$state" "$attempted_outage" || fail 'could not mark attempted outage'
   mkdir "$state/.wake-queue" || fail 'could not simulate unreadable wake queue'
   mode parent ok; mode transport ok
@@ -266,7 +269,7 @@ descendants_gone() {
 }
 
 watch_cases() {
-  local pid epoch result reads lock
+  local pid epoch result reads lock offset parent_outage transport_outage
   epoch=$(date +%s)
   {
     printf '#!/bin/sh\nreal_python="%s"\n' "$python"
@@ -416,6 +419,36 @@ SH
   check_has "$result" 'could not read transport health (route or executable unavailable)'
   [[ "$result" != *'parent health'* ]] || fail 'completed healthy parent read was lost on stop'
   drain_and_ack 'could not read transport health' 'discord-health:transport:' 1
+
+  rm -f "$binding"
+  sample "$home" "$((epoch + 540))" >/dev/null || fail 'could not reset write-ahead fixture'
+  cp "$case_dir/enabled" "$binding"
+  rm -f "$state/.wake-queue.seq"
+  mkdir "$state/.wake-queue.seq" || fail 'could not block write-ahead fixture queue'
+  for offset in 540 600; do
+    set_clock "$offset"
+    start_watch; pid=$!
+    wait_poll_cycle "$state" "$pid" || fail 'watcher did not complete a failing tick'
+    [ ! -s "$case_dir/wake" ] || fail 'unqueued outage surfaced a wake'
+    reap "$pid"
+  done
+  result=$(sample "$home" "$((epoch + 600))") || fail 'could not read pending outage keys'
+  parent_outage=$(edge "$result" parent)
+  transport_outage=$(edge "$result" transport)
+  [[ "$parent_outage" == *:outage && "$transport_outage" == *:outage ]] || fail 'missing pending outages'
+
+  mode parent ok; mode transport ok
+  for offset in 660 720; do
+    set_clock "$offset"
+    start_watch; pid=$!
+    wait_poll_cycle "$state" "$pid" || fail 'watcher did not complete a healthy tick'
+    [ ! -s "$case_dir/wake" ] || fail 'unqueued recovery surfaced a wake'
+    reap "$pid"
+  done
+  rmdir "$state/.wake-queue.seq"
+  start_watch; pid=$!
+  wait_for_exit "$pid" 200 || fail 'attempted outages canceled instead of recovering'
+  drain_and_ack "${parent_outage%:outage}:recovery" "${transport_outage%:outage}:recovery" 2
   pass 'default-off watch, early tick, rearm, durable queue retry and cancellation'
 }
 
