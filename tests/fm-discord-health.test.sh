@@ -339,6 +339,8 @@ SH
     mkdir "$lock" || fail 'could not create fixture lock'
     printf '%s\n' "$$" > "$lock/pid"
     (
+      # These overrides are intentionally local to the lock fixture.
+      # shellcheck disable=SC2030
       export FM_HOME="$home" FM_STATE_OVERRIDE="$state" FM_CONFIG_OVERRIDE="$config" PATH="$fakebin:$PATH"
       # shellcheck source=/dev/null
       . "$WATCH"
@@ -480,6 +482,8 @@ drain_and_ack() {
 # These overrides are called by the sourced terminal-wait function.
 # shellcheck disable=SC2034,SC2329
 run_wait_budget_cases() (
+  # This fixture sets its own overrides, independent of the lock fixture.
+  # shellcheck disable=SC2031
   export FM_HOME="$home" FM_STATE_OVERRIDE="$state" FM_CONFIG_OVERRIDE="$config"
   # shellcheck source=/dev/null
   . "$WATCH"
