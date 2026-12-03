@@ -97,6 +97,15 @@ if [ "$cmd" = fm-remote-inherit.sh ]; then
   exec "$FM_FAKE_INHERIT" "${argv[@]:1}"
 fi
 [ "$cmd" = fm-remote-secondmate-control.sh ] || exit 93
+if [ "$FM_FAKE_RELAUNCH_MODE" = historical-counter ]; then
+  if [ -n "$FM_TEST_HISTORICAL_PEER" ]; then
+    FM_FAKE_CONTROL="$FM_TEST_HISTORICAL_PEER/bin/fm-remote-secondmate-control.sh"
+  elif [ "$action" = inherit-generation ]; then
+    # Historical control returns usage for the unknown verb.
+    printf 'Host-local lifecycle control for the remote secondmate home selected by fm-on.\n\nUsage (an optional route-owned --herdr-session NAME precedes the command):\n'
+    exit 2
+  fi
+fi
 if { [ "$action" != relaunch ] && [ "$action" != send-stdin ]; } || [ "$(<"$FM_HOME/.fm-secondmate-home")" != "$id" ]; then
   exec "$FM_FAKE_CONTROL" "${argv[@]:1}"
 fi
@@ -136,7 +145,7 @@ chmod +x "$FAKEBIN/fake-ssh"
 
 run_relaunch() {  # <args...>
   env FM_HOME="$HOME_DIR" FM_SSH_BIN="$FAKEBIN/fake-ssh" \
-    FM_FAKE_RELAUNCH_MODE="${FM_FAKE_RELAUNCH_MODE:-}" \
+    FM_FAKE_RELAUNCH_MODE="${FM_FAKE_RELAUNCH_MODE:-}" FM_TEST_HISTORICAL_PEER="${FM_TEST_HISTORICAL_PEER:-}" \
     FM_FAKE_INHERIT="$ROOT/bin/fm-remote-inherit.sh" FM_FAKE_CONTROL="$ROOT/bin/fm-remote-secondmate-control.sh" \
     FM_FAKE_IOS_ROUTE_HOME="$IOS_ROUTE_HOME" FM_FAKE_REMOTE_HOME="$REMOTE_HOME" \
     FM_FAKE_SIBLING_ROUTE_HOME="$SIBLING_ROUTE_HOME" FM_FAKE_SIBLING_HOME="$SIBLING_HOME" \
@@ -147,7 +156,7 @@ run_relaunch() {  # <args...>
 # --- relaunch sees inherited changes and removals, and refuses a failed push ---
 reset_meta
 printf 'ios\n' > "$REMOTE_HOME/.fm-secondmate-home"
-mkdir -p "$REMOTE_HOME/state/parent-route" "$REMOTE_HOME/bin"
+mkdir -p "$REMOTE_HOME/state/parent-route" "$REMOTE_HOME/bin" "$REMOTE_HOME/data"
 touch "$REMOTE_HOME/AGENTS.md"
 fm_write_meta "$REMOTE_HOME/state/parent-route/ios.meta" \
   'kind=secondmate' 'endpoint_task_id=ios' 'backend=herdr' \
@@ -258,16 +267,21 @@ fm_write_meta "$REMOTE_HOME/state/parent-route/ios.meta" \
   'project=/srv/fm' "home=$REMOTE_HOME" "worktree=$REMOTE_HOME" 'harness=codex'
 printf 'bypass\n' > "$TMP/bypass"
 HASH=$(shasum -a 256 "$TMP/bypass"); HASH=${HASH%% *}
-FM_HOME="$REMOTE_HOME" FM_REMOTE_COMMAND_SESSION=Fleet.A FM_REMOTE_ROUTE_ID=ios \
-  FM_INHERITABLE_CONFIG=codex-approval-mode "$ROOT/bin/fm-remote-inherit.sh" \
-  put config/codex-approval-mode 7 "$HASH" 40 < "$TMP/bypass" || fail 'could not seed receiver generation 40'
-printf '1\n' > "$HOME_DIR/state/.remote-inherit-ios.generation"
-printf 'approve-for-me\n' > "$HOME_DIR/config/codex-approval-mode"
-rm -f "$REMOTE_HOME/approval-at-relaunch"
-OUT=$(run_relaunch ios codex - -); RC=$?
-expect_code 0 "$RC" "named-session relaunch should recover the sender counter: $OUT"
-grep -Fxq approve-for-me "$REMOTE_HOME/approval-at-relaunch" || fail 'named-session relaunch saw stale approval'
-[ "$(<"$HOME_DIR/state/.remote-inherit-ios.generation")" = 41 ] || fail 'sender did not persist the recovered generation'
+for mode in current historical-counter; do
+  FM_HOME="$REMOTE_HOME" FM_REMOTE_COMMAND_SESSION=Fleet.A FM_REMOTE_ROUTE_ID=ios \
+    FM_INHERITABLE_CONFIG=codex-approval-mode "$ROOT/bin/fm-remote-inherit.sh" \
+    put config/codex-approval-mode 7 "$HASH" 40 < "$TMP/bypass" || fail 'could not seed receiver generation 40'
+  printf '1\n' > "$HOME_DIR/state/.remote-inherit-ios.generation"
+  printf 'approve-for-me\n' > "$HOME_DIR/config/codex-approval-mode"
+  rm -f "$REMOTE_HOME/approval-at-relaunch"
+  OUT=$(FM_FAKE_RELAUNCH_MODE="$mode" run_relaunch ios codex - -); RC=$?
+  expect_code 0 "$RC" "$mode named-session relaunch should recover the sender counter: $OUT"
+  grep -Fxq approve-for-me "$REMOTE_HOME/approval-at-relaunch" || fail "$mode named-session relaunch saw stale approval"
+  RECOVERED=$(<"$HOME_DIR/state/.remote-inherit-ios.generation")
+  [ "$RECOVERED" = 41 ] || fail "$mode sender did not persist generation 41 (got $RECOVERED)"
+  rm -f "$REMOTE_HOME/config/.fm-inherit-codex-approval-mode.generation" \
+    "$REMOTE_HOME/data/.fm-inherit-captain-shared.md.generation"
+done
 mv "$TMP/legacy-registry" "$HOME_DIR/data/secondmates.md"
 mv "$TMP/legacy-endpoint" "$REMOTE_HOME/state/parent-route/ios.meta"
 reset_meta
