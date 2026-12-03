@@ -735,7 +735,7 @@ There is no two-phase journal and no additional tasks-axi release requirement.
 ### Inherited-material transfer
 
 Locked startup convergence and `bin/fm-config-push.sh` transfer only the declared inherited-material allowlist.
-On legacy routes, both fleet push and the pre-relaunch push can write to a different mate's home if a restored parent backup points to a path that was reprovisioned; check restored routes before pushing or relaunching.
+On legacy routes, check restored routes before a fleet push: the legacy inheritance request does not carry the selected mate ID. Explicit relaunch checks that the host still records the requested mate at the selected home before using that inheritance request.
 The receiver accepts only the items its own remote Firstmate code root declares, so a remote secondmate must run code at least as new as its primary before the primary pushes newly declared inherited material it actually has: an older receiver refuses a present `config/t3code-instances`, and the remaining items of that push are skipped.
 When the primary does not have a newly declared item, the older receiver's refusal of its `absent` record counts as `unchanged` and the push continues, so a home that never configures `config/t3code-instances` converges as before.
 That item still costs one extra `absent` call on every inheritance push to a remote secondmate, on every home, including one that never selects `config/backend=t3code`: the remote job worker runs one home's commands one after another, and the lifecycle test legs that push inheritance measure about 5-12% slower; an older remote code root tolerates the call as above.
@@ -758,9 +758,8 @@ Letting the far side re-resolve it would silently move the mate onto another run
 SSH exit 255 leaves completion unknown and the route preserved, exactly as every other verb here.
 Move a live remote second mate onto a newly pinned harness, model, or effort with [`bin/fm-remote-secondmate-relaunch.sh`](../bin/fm-remote-secondmate-relaunch.sh) rather than calling `relaunch` through `fm-on.sh` directly: the host-local relaunch it drives can only rewrite the host's own endpoint record, so this wrapper reads the confirmed identity back from that record afterward and republishes the primary's own route metadata to match, the same way launch already records a fresh route.
 
-The wrapper validates inherited launch settings on the primary at relaunch start and requires a successful push before asking the host to relaunch.
-Edits made while the push waits for the inheritance lock, or changes applied by a concurrent fleet push before the replacement reads its config, are not revalidated; if the replacement fails to start, correct the setting on the primary and relaunch again.
-After a confirmed relaunch, the next fleet push or startup convergence may send one redundant reread reminder to the replacement, which has already read its config.
+The wrapper validates the staged inherited launch settings under the mate's inheritance lock and requires a successful push before asking the host to relaunch.
+It keeps that lock through relaunch confirmation so a concurrent fleet push cannot replace the validated settings before startup. A confirmed replacement clears the pending reread for that transaction; an unconfirmed relaunch preserves it.
 
 ### Firstmate code convergence
 

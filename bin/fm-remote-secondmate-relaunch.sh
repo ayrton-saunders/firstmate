@@ -55,19 +55,15 @@ secondmate_registry_line_for_id "$REG" "$ID" && [ "$SECONDMATE_REGISTRY_REMOTE" 
 ROUTE_LINE=$SECONDMATE_REGISTRY_LINE
 SESSION=$SECONDMATE_REGISTRY_SESSION
 BINDING=$(secondmate_registry_parent_binding "$META") || die "parent binding is invalid"
-# shellcheck source=bin/fm-config-inherit-lib.sh
-. "$SCRIPT_DIR/fm-config-inherit-lib.sh"
-# shellcheck source=bin/fm-launch-config-lib.sh
-. "$SCRIPT_DIR/fm-launch-config-lib.sh"
-for setting in $FM_INHERITABLE_CONFIG; do
-  case "$setting" in
-    launch-env-allowlist|claude-permission-mode|codex-approval-mode|lavish-axi-host)
-      if ! VALIDATION=$(fm_read_launch_setting "${FM_CONFIG_OVERRIDE:-$FM_HOME/config}/$setting" 2>&1 >/dev/null); then
-        refuse_relaunch "invalid inherited config/$setting; relaunch not attempted${VALIDATION:+: ${VALIDATION#error: }}"
-      fi
-      ;;
-  esac
-done
+# shellcheck source=bin/fm-secondmate-nudge-lib.sh
+. "$SCRIPT_DIR/fm-secondmate-nudge-lib.sh"
+INHERIT_LOCK=$(fm_remote_inherit_transaction_lock_path "$STATE" "$ID") \
+  && fm_lock_acquire_wait "$INHERIT_LOCK" \
+  || refuse_relaunch "could not acquire the inheritance transaction lock for $ID; relaunch not attempted"
+trap 'fm_lock_release "$INHERIT_LOCK"' EXIT
+trap 'exit 129' HUP
+trap 'exit 130' INT
+trap 'exit 143' TERM
 if ! PUSH_OUT=$(FM_CONFIG_PUSH_RELAUNCH_ID="$ID" \
   FM_REMOTE_EXPECTED_PARENT_BINDING="$BINDING" FM_REMOTE_EXPECTED_ROUTE_LINE="$ROUTE_LINE" \
   "$SCRIPT_DIR/fm-config-push.sh" </dev/null 2>&1); then
@@ -143,3 +139,5 @@ done < "$META"
 chmod 0600 "$META_TMP"
 mv -f -- "$META_TMP" "$META"
 fm_lock_release "$META_LOCK"
+REREAD_MARKER=$(fm_secondmate_nudge_marker_path "$STATE" "$ID")
+rm -f -- "$REREAD_MARKER"

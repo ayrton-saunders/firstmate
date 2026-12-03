@@ -96,17 +96,23 @@ print_item_report() {
 }
 
 push_remote_home() {
-  local id=$1 home=$2 delivery=$3
-  local remote_lock remote_generation remote_marker remote_pending remote_nudge remote_rc remote_out
+  local id=$1 home=$2 rc=0 remote_lock
   remote_lock=$(fm_remote_inherit_transaction_lock_path "$STATE" "$id" 2>/dev/null || true)
   if [ -z "$remote_lock" ] || ! fm_lock_acquire_wait "$remote_lock"; then
     echo "  config-reread: transaction lock failed"
     return 1
   fi
+  push_remote_home_locked "$id" "$home" notify || rc=$?
+  fm_lock_release "$remote_lock" || true
+  return "$rc"
+}
+
+push_remote_home_locked() {
+  local id=$1 home=$2 delivery=$3
+  local remote_generation remote_marker remote_pending remote_nudge remote_rc remote_out
   remote_generation=$(fm_remote_inherit_generation_next "$STATE" "$id" 2>/dev/null || true)
   if [ -z "$remote_generation" ]; then
     echo "  config-reread: generation publication failed"
-    fm_lock_release "$remote_lock" || true
     return 1
   fi
   remote_marker=$(fm_secondmate_nudge_marker_path "$STATE" "$id" 2>/dev/null || true)
@@ -117,7 +123,6 @@ push_remote_home() {
   if ! fm_secondmate_nudge_write "$STATE" "$id" "$home" "" remote \
     "$FM_REMOTE_SECOND_MATE_NUDGE_MESSAGE" 1 1; then
     echo "  config-reread: retry marker failed"
-    fm_lock_release "$remote_lock" || true
     return 1
   fi
   remote_nudge=$remote_pending
@@ -146,7 +151,6 @@ push_remote_home() {
       fi
     fi
   fi
-  fm_lock_release "$remote_lock" || true
   return "$remote_rc"
 }
 
@@ -164,7 +168,8 @@ if [ -n "${FM_CONFIG_PUSH_RELAUNCH_ID:-}" ]; then
     printf 'error: remote route is unavailable for %s\n' "$id" >&2
     exit 1
   fi
-  push_remote_home "$id" "$SECONDMATE_REGISTRY_HOME" relaunch
+  # The relaunch wrapper owns this lock until the replacement is confirmed.
+  push_remote_home_locked "$id" "$SECONDMATE_REGISTRY_HOME" relaunch
   exit $?
 fi
 
@@ -199,7 +204,7 @@ while IFS='|' read -r id home _window meta; do
   remote_host=$(fm_meta_get "$meta" remote_host)
   if [ -n "$remote_host" ]; then
     printf 'secondmate %s (%s:%s):\n' "$id" "$remote_host" "$home"
-    push_remote_home "$id" "$home" notify || errors=1
+    push_remote_home "$id" "$home" || errors=1
     continue
   fi
   if ! validate_secondmate_home "$id" "$home"; then

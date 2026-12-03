@@ -57,6 +57,12 @@ EMPTY="$TMP/empty"
 : > "$EMPTY"
 EMPTY_HASH=$(sha256_file "$EMPTY") || die "cannot hash empty inheritance payload"
 
+RELAUNCH=0
+if [ "${FM_CONFIG_PUSH_RELAUNCH_ID:-}" = "$ID" ]; then
+  RELAUNCH=1
+  # shellcheck source=bin/fm-launch-config-lib.sh
+  . "$SCRIPT_DIR/fm-launch-config-lib.sh"
+fi
 ITEMS=$(fm_config_inherit_items)
 # Phase 1 is local: every item is classified, validated, and snapshotted in
 # allowlist order before anything is sent, so a refusal here leaves the remote
@@ -95,9 +101,19 @@ while IFS= read -r rel; do
         die "$reason"
       fi
     fi
-    snapshot="$TMP/item.$N.snapshot"
+    mkdir -- "$TMP/item.$N.snapshot"
+    snapshot="$TMP/item.$N.snapshot/${rel##*/}"
     cp -p -- "$source" "$snapshot" || die "cannot snapshot inherited source: $source"
     [ -f "$snapshot" ] && [ ! -L "$snapshot" ] || die "inherited source snapshot is unsafe: $source"
+    if [ "$RELAUNCH" = 1 ]; then
+      case "$rel" in
+        config/launch-env-allowlist|config/claude-permission-mode|config/codex-approval-mode|config/lavish-axi-host)
+          if ! validation=$(fm_read_launch_setting "$snapshot" 1 2>&1 >/dev/null); then
+            die "invalid inherited $rel${validation:+: ${validation#error: }}"
+          fi
+          ;;
+      esac
+    fi
     bytes=$(LC_ALL=C wc -c < "$snapshot" | tr -d ' ')
     hash=$(sha256_file "$snapshot") || die "cannot hash inherited source: $source"
     printf 'put %s %s\n' "$bytes" "$hash" > "$TMP/item.$N.plan"
@@ -107,6 +123,16 @@ while IFS= read -r rel; do
 done <<EOF
 $ITEMS
 EOF
+
+# Legacy inheritance does not carry a requested ID. Check the selected home
+# through the ID-aware control verb before any inheritance RPC, without
+# requiring that the parent's recorded pane still exists on the host.
+if [ "$RELAUNCH" = 1 ]; then
+  secondmate_registry_line_for_id "$DATA/secondmates.md" "$ID" || die "remote route is unavailable"
+  if [ "$SECONDMATE_REGISTRY_SESSION" = "$FM_REMOTE_HERDR_LEGACY_SESSION" ]; then
+    "$SCRIPT_DIR/fm-on.sh" "$ID" fm-remote-secondmate-control.sh route "$ID" >/dev/null
+  fi
+fi
 
 # Query only after local validation, before any payload can change the receiver.
 query_rc=0
@@ -138,7 +164,7 @@ send_item() {  # <n>
   read -r plan bytes hash < "$TMP/item.$n.plan"
   if [ "$plan" = put ]; then
     "$SCRIPT_DIR/fm-on.sh" --stdin "$ID" fm-remote-inherit.sh put "$rel" "$bytes" "$hash" "$GENERATION" \
-      < "$TMP/item.$n.snapshot" > "$TMP/item.$n.out" 2> "$TMP/item.$n.err" || rc=$?
+      < "$TMP/item.$n.snapshot/${rel##*/}" > "$TMP/item.$n.out" 2> "$TMP/item.$n.err" || rc=$?
   else
     "$SCRIPT_DIR/fm-on.sh" "$ID" fm-remote-inherit.sh absent "$rel" 0 "$EMPTY_HASH" "$GENERATION" \
       < /dev/null > "$TMP/item.$n.out" 2> "$TMP/item.$n.err" || rc=$?

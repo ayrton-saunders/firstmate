@@ -92,6 +92,9 @@ if [ "$cmd" = fm-remote-inherit.sh ]; then
   exec "$FM_FAKE_INHERIT" "$action" "$id" "$harness" "$model" "$effort"
 fi
 [ "$cmd" = fm-remote-secondmate-control.sh ] || exit 93
+if [ "$action" = route ] || [ "$(<"$FM_HOME/.fm-secondmate-home")" != "$id" ]; then
+  exec "$FM_FAKE_CONTROL" "$action" "$id"
+fi
 [ "$id" = "$route_id" ] || exit 94
 if [ "$action" = send-stdin ]; then
   : > "$FM_HOME/reread-attempted"
@@ -129,7 +132,7 @@ chmod +x "$FAKEBIN/fake-ssh"
 run_relaunch() {  # <args...>
   env FM_HOME="$HOME_DIR" FM_SSH_BIN="$FAKEBIN/fake-ssh" \
     FM_FAKE_RELAUNCH_MODE="${FM_FAKE_RELAUNCH_MODE:-}" \
-    FM_FAKE_INHERIT="$ROOT/bin/fm-remote-inherit.sh" \
+    FM_FAKE_INHERIT="$ROOT/bin/fm-remote-inherit.sh" FM_FAKE_CONTROL="$ROOT/bin/fm-remote-secondmate-control.sh" \
     FM_FAKE_IOS_ROUTE_HOME="$IOS_ROUTE_HOME" FM_FAKE_REMOTE_HOME="$REMOTE_HOME" \
     FM_FAKE_SIBLING_ROUTE_HOME="$SIBLING_ROUTE_HOME" FM_FAKE_SIBLING_HOME="$SIBLING_HOME" \
     FM_INHERITABLE_CONFIG=codex-approval-mode FM_SEND_SETTLE=0 \
@@ -138,6 +141,15 @@ run_relaunch() {  # <args...>
 
 # --- relaunch sees inherited changes and removals, and refuses a failed push ---
 reset_meta
+printf 'ios\n' > "$REMOTE_HOME/.fm-secondmate-home"
+mkdir -p "$REMOTE_HOME/state/parent-route" "$REMOTE_HOME/bin"
+touch "$REMOTE_HOME/AGENTS.md"
+fm_write_meta "$REMOTE_HOME/state/parent-route/ios.meta" \
+  'kind=secondmate' 'endpoint_task_id=ios' 'backend=herdr' \
+  'herdr_session=fm-remote' 'window=fm-remote:p1' 'herdr_workspace_id=w1' 'herdr_tab_id=t1' 'herdr_pane_id=p1' \
+  'project=/srv/fm' \
+  "home=$REMOTE_HOME" "worktree=$REMOTE_HOME" 'harness=codex'
+printf 'sibling\n' > "$SIBLING_HOME/.fm-secondmate-home"
 printf -- '- sibling - Other delivery (host: remote-mac; root: /srv/fm; home: %s; scope: other; projects: alpha; added 2026-08-01)\n' \
   "$SIBLING_ROUTE_HOME" >> "$HOME_DIR/data/secondmates.md"
 fm_write_meta "$HOME_DIR/state/sibling.meta" \
@@ -160,6 +172,51 @@ assert_contains "$OUT" 'invalid inherited config/codex-approval-mode' 'refusal i
 assert_absent "$REMOTE_HOME/approval-at-relaunch" 'invalid approval reached host relaunch'
 grep -Fxq bypass "$REMOTE_HOME/config/codex-approval-mode" || fail 'invalid approval reached the receiver'
 
+# A restored legacy route still agrees with the parent record even though the
+# host has seeded the old path for someone else. The host marker owns the ID.
+printf 'sibling\n' > "$REMOTE_HOME/.fm-secondmate-home"
+printf 'approve-for-me\n' > "$HOME_DIR/config/codex-approval-mode"
+STALE_OUT=$(run_relaunch ios codex - -); STALE_RC=$?
+STALE_APPROVAL=$(<"$REMOTE_HOME/config/codex-approval-mode")
+printf 'ios\n' > "$REMOTE_HOME/.fm-secondmate-home"
+printf 'bypass\n' > "$REMOTE_HOME/config/codex-approval-mode"
+
+# Save a typo on the first retry of a real, contended sender lock. The valid
+# value was present at invocation, but only the bytes being sent count.
+FM_HOME="$HOME_DIR" . "$ROOT/bin/fm-wake-lib.sh"
+. "$ROOT/bin/fm-secondmate-nudge-lib.sh"
+LOCK=$(fm_remote_inherit_transaction_lock_path "$HOME_DIR/state" ios)
+fm_lock_acquire_wait "$LOCK" || fail 'could not hold sender transaction lock'
+cat > "$FAKEBIN/sleep" <<'SH'
+#!/usr/bin/env bash
+if [ "$1" = 0.1 ] && [ ! -f "$FM_TEST_LOCK_WAIT" ]; then
+  printf 'approve-for-m\n' > "$FM_TEST_APPROVAL_FILE"
+  : > "$FM_TEST_LOCK_WAIT"
+fi
+exec /bin/sleep "$@"
+SH
+chmod +x "$FAKEBIN/sleep"
+PATH="$FAKEBIN:$PATH" FM_TEST_LOCK_WAIT="$TMP/lock-wait" \
+  FM_TEST_APPROVAL_FILE="$HOME_DIR/config/codex-approval-mode" \
+  run_relaunch ios codex - - > "$TMP/concurrent.out" &
+RELAUNCH_PID=$!
+for ((attempt=0; attempt<100; attempt++)); do
+  [ ! -f "$TMP/lock-wait" ] || break
+  /bin/sleep 0.1
+done
+fm_lock_release "$LOCK"
+wait "$RELAUNCH_PID"; RACE_RC=$?
+RACE_OUT=$(<"$TMP/concurrent.out")
+[ -f "$TMP/lock-wait" ] || fail "relaunch did not wait for the sender lock: $RACE_OUT"
+RACE_APPROVAL=$(<"$REMOTE_HOME/config/codex-approval-mode")
+if [ "$STALE_RC:$STALE_APPROVAL" != 4:bypass ] || [ "$RACE_RC:$RACE_APPROVAL" != 4:bypass ]; then
+  fail "expected both relaunches to refuse without writing; stale: $STALE_RC/$STALE_APPROVAL ($STALE_OUT); edit: $RACE_RC/$RACE_APPROVAL ($RACE_OUT)"
+fi
+assert_contains "$STALE_OUT" 'remote home belongs to sibling, not ios' 'refusal identifies the stale legacy route'
+assert_contains "$RACE_OUT" 'invalid inherited config/codex-approval-mode' 'refusal identifies the invalid staged setting'
+assert_absent "$REMOTE_HOME/approval-at-relaunch" 'invalid staged approval reached host relaunch'
+pass 'stale legacy ownership and invalid edits during lock contention refuse before transfer'
+
 printf 'approve-for-me\n' > "$HOME_DIR/config/codex-approval-mode"
 OUT=$(FM_REMOTE_INHERIT_PUSH_JOBS=00 run_relaunch ios codex - -); RC=$?
 expect_code 4 "$RC" "a zero job count must refuse relaunch: $OUT"
@@ -170,6 +227,7 @@ expect_code 0 "$RC" "a remote relaunch with an inherited change should succeed"$
 grep -Fxq 'approve-for-me' "$REMOTE_HOME/approval-at-relaunch" \
   || fail "the changed approval mode was not in place at relaunch"
 assert_absent "$REMOTE_HOME/reread-attempted" 'relaunch must not depend on delivery to the outgoing agent'
+assert_absent "$HOME_DIR/state/.secondmate-nudge-pending/ios.pending" 'a confirmed replacement must discharge the persisted reread obligation'
 assert_sibling_unchanged
 pass "a remote relaunch sees the changed inherited approval mode"
 
@@ -190,6 +248,7 @@ assert_contains "$OUT" 'inherited config push failed for ios; relaunch not attem
   "the failure should explain why the mate did not relaunch"
 assert_contains "$OUT" 'injected inheritance failure' "the push failure reason should reach the caller"
 assert_absent "$REMOTE_HOME/approval-at-relaunch" "a failed config push reached the host relaunch"
+fm_secondmate_remote_nudge_owed "$HOME_DIR/state" ios || fail 'a failed push lost its persisted reread obligation'
 cmp -s "$TMP/ios-before-push-failure.meta" "$HOME_DIR/state/ios.meta" \
   || fail "a failed config push must not touch the parent's route record"
 rm -f "$HOME_DIR/config/codex-approval-mode"
