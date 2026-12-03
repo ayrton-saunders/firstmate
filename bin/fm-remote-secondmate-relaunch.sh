@@ -57,9 +57,10 @@ SESSION=$SECONDMATE_REGISTRY_SESSION
 BINDING=$(secondmate_registry_parent_binding "$META") || die "parent binding is invalid"
 # shellcheck source=bin/fm-secondmate-nudge-lib.sh
 . "$SCRIPT_DIR/fm-secondmate-nudge-lib.sh"
-INHERIT_LOCK=$(fm_remote_inherit_transaction_lock_path "$STATE" "$ID") \
-  && fm_lock_acquire_wait "$INHERIT_LOCK" \
-  || refuse_relaunch "could not acquire the inheritance transaction lock for $ID; relaunch not attempted"
+if ! INHERIT_LOCK=$(fm_remote_inherit_transaction_lock_path "$STATE" "$ID") \
+  || ! fm_lock_acquire_wait "$INHERIT_LOCK"; then
+  refuse_relaunch "could not acquire the inheritance transaction lock for $ID; relaunch not attempted"
+fi
 trap 'fm_lock_release "$INHERIT_LOCK"' EXIT
 trap 'exit 129' HUP
 trap 'exit 130' INT
