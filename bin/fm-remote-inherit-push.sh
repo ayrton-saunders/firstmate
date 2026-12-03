@@ -14,10 +14,11 @@
 # their output is replayed in allowlist order.
 # The caller holds the sender transaction lock. Before sending, read the
 # receiver's committed high-water mark and durably advance a lost or restored
-# sender counter beyond it. For older receivers, a query usage refusal (exit 2)
-# uses floor zero and leaves write-time generation checks intact. Explicit
-# named-session relaunch can read the committed records via the existing file
-# transfer verb when the peer predates its aggregate query.
+# sender counter beyond it. A generation query usage refusal normally uses
+# floor zero. For explicit named-session relaunch, only the historical
+# dispatcher's usage reply triggers a fallback to reading per-item records via
+# the route-bound file transfer verb; other refusals fail closed. The receiver
+# still checks each write.
 set -eu
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
