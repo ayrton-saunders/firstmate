@@ -626,12 +626,167 @@ test_pinned_consumption() {
       assert_contains "$out" 'restart-secondmates: fm-sm1' 'successful pin includes settled mate'
     else
       [ "$rc" -ne 0 ] || fail "unsafe pinned $mode succeeded"
+      assert_not_contains "$out" 'primary-restart:' "unsafe pinned $mode emitted a primary activation verdict"
       [ "$(git -C "$w/main" rev-parse HEAD)" = "$local_before" ] || fail "unsafe pinned $mode moved primary"
       [ "$(git -C "$w/sm1" rev-parse HEAD)" = "$old" ] || fail "unsafe pinned $mode moved mate"
       case "$out" in *'restart-secondmates: fm-'*|*'nudge-secondmates: fm-'*) fail 'refusal emitted actions' ;; esac
     fi
   done
   pass 'pinned consumption rejects moving/unsafe targets before all secondmate effects'
+}
+
+assert_pinned_verdict() {
+  local expected=$2
+  assert_equals "$expected" "$(grep "^${expected%%:*}:" <<< "$1")" "$3"
+}
+
+test_pinned_primary_activation() {
+  local w target out handover path reread
+  w=$(new_world primary-activation)
+  handover="$w/home/state/update-handover"
+  bump_origin "$w" readme
+  target=$(git -C "$w/seed" rev-parse HEAD)
+  out=$(run_update "$w" --consume-origin "$target") || fail 'docs-only consumption refused'
+  assert_pinned_verdict "$out" 'primary-restart: no' 'docs-only advance needs no primary restart'
+  assert_pinned_verdict "$out" 'reread-firstmate: no' 'docs-only advance does not need a reread'
+
+  mkdir -p "$w/seed/docs/supervision-protocols"
+  printf 'Pi startup supervision instructions\n' > "$w/seed/docs/supervision-protocols/pi.md"
+  if ! git -C "$w/seed" add -- docs/supervision-protocols/pi.md \
+    || ! git -C "$w/seed" commit -qm pi-protocol-only \
+    || ! git -C "$w/seed" push -q origin main; then
+    fail 'could not publish Pi protocol-only advance'
+  fi
+  target=$(git -C "$w/seed" rev-parse HEAD)
+  out=$(run_update "$w" --consume-origin "$target") || fail 'Pi protocol-only consumption refused'
+  assert_pinned_verdict "$out" 'primary-restart: launch-resources-changed' 'Pi startup protocol requires handover'
+
+  printf 'Notes about the protocol templates\n' > "$w/seed/docs/supervision-protocols/README.md"
+  if ! git -C "$w/seed" add -- docs/supervision-protocols/README.md \
+    || ! git -C "$w/seed" commit -qm protocol-readme-only \
+    || ! git -C "$w/seed" push -q origin main; then
+    fail 'could not publish protocol README-only advance'
+  fi
+  target=$(git -C "$w/seed" rev-parse HEAD)
+  out=$(run_update "$w" --consume-origin "$target") || fail 'protocol README-only consumption refused'
+  assert_pinned_verdict "$out" 'primary-restart: no' 'protocol README is not a startup input'
+
+  printf '%s\n' '#!/usr/bin/env bash' 'echo "Updated startup supervision instructions"' \
+    > "$w/seed/bin/fm-supervision-instructions.sh"
+  chmod +x "$w/seed/bin/fm-supervision-instructions.sh"
+  if ! git -C "$w/seed" add -- bin/fm-supervision-instructions.sh \
+    || ! git -C "$w/seed" commit -qm supervision-renderer-only \
+    || ! git -C "$w/seed" push -q origin main; then
+    fail 'could not publish renderer-only advance'
+  fi
+  target=$(git -C "$w/seed" rev-parse HEAD)
+  out=$(run_update "$w" --consume-origin "$target") || fail 'renderer-only consumption refused'
+  assert_pinned_verdict "$out" 'primary-restart: launch-resources-changed' 'startup renderer requires handover'
+
+  mkdir -p "$w/seed/.claude"
+  printf '{"hooks":{}}\n' > "$w/seed/.claude/settings.example.json"
+  bump_origin "$w" settings-example
+  target=$(git -C "$w/seed" rev-parse HEAD)
+  out=$(run_update "$w" --consume-origin "$target") || fail 'Claude settings example consumption refused'
+  assert_pinned_verdict "$out" 'primary-restart: no' 'Claude settings example does not require handover'
+
+  cp "$w/seed/.claude/settings.example.json" "$w/seed/.claude/settings.json"
+  bump_origin "$w" settings-registration
+  target=$(git -C "$w/seed" rev-parse HEAD)
+  out=$(run_update "$w" --consume-origin "$target") || fail 'Claude settings registration consumption refused'
+  assert_pinned_verdict "$out" 'primary-restart: launch-resources-changed' 'Claude settings registration requires handover'
+
+  mkdir -p "$w/seed/.claude/mods/firstmate-calm/tests"
+  printf '// test-only code\n' > "$w/seed/.claude/mods/firstmate-calm/tests/working-ship.test.ts"
+  git -C "$w/seed" add .claude/mods/firstmate-calm/tests
+  git -C "$w/seed" commit -qm calm-test-only
+  git -C "$w/seed" push -q origin main
+  target=$(git -C "$w/seed" rev-parse HEAD)
+  out=$(run_update "$w" --consume-origin "$target") || fail 'Calm test-only consumption refused'
+  assert_pinned_verdict "$out" 'primary-restart: no' 'Calm test-only advance needs no primary restart'
+
+  mkdir -p "$w/seed/.claude/mods/firstmate-calm/hooks"
+  printf '// launch-time code\n' > "$w/seed/.claude/mods/firstmate-calm/hooks/register.ts"
+  bump_origin "$w" calm-hook
+  target=$(git -C "$w/seed" rev-parse HEAD)
+  out=$(run_update "$w" --consume-origin "$target") || fail 'Calm hook consumption refused'
+  assert_pinned_verdict "$out" 'primary-restart: launch-resources-changed' 'Calm hook requires handover'
+
+  mkdir -p "$w/seed/.pi/extensions"
+  printf '// launch-time code\n' > "$w/seed/.pi/extensions/watch.ts"
+  bump_origin "$w" launch
+  target=$(git -C "$w/seed" rev-parse HEAD)
+  out=$(run_update "$w" --consume-origin "$target") || fail 'launch-resource consumption refused'
+  assert_pinned_verdict "$out" 'primary-restart: launch-resources-changed' 'launch resource requires handover'
+
+  # The skill persists this same home-local handover after either origin path.
+  printf 'primary-restart: pending\nsource: %s\nhead: %s\nhome: %s\nreason: launch resources changed\nremaining per-home actions: none\n' \
+    "$w/main" "$target" "$w/home" > "$handover"
+  out=$(run_update "$w" --consume-origin "$target") || fail 'same-pin consumption refused'
+  assert_pinned_verdict "$out" 'primary-restart: pending' 'same-pin consumption preserves deferred handover'
+  bump_origin "$w" readme
+  target=$(git -C "$w/seed" rev-parse HEAD)
+  out=$(run_update "$w" --consume-origin "$target") || fail 'later docs-only consumption refused'
+  assert_pinned_verdict "$out" 'primary-restart: pending' 'later docs-only advance preserves deferred handover'
+  assert_pinned_verdict "$out" 'reread-firstmate: no' 'known docs-only range still skips reread'
+
+  # Model the skill marking that same record complete after verified activation.
+  printf 'primary-restart: complete\nsource: %s\nhead: %s\nhome: %s\nreason: launch resources changed\nremaining per-home actions: none\n' \
+    "$w/main" "$target" "$w/home" > "$handover"
+  for path in AGENTS.md CLAUDE.md bin/tool.sh; do
+    case "$path" in
+      AGENTS.md) printf 'v2\n' > "$w/seed/$path"; reread=yes ;;
+      CLAUDE.md) printf '@AGENTS.md\n' > "$w/seed/$path"; reread=yes ;;
+      bin/tool.sh) printf 'echo b\n' > "$w/seed/$path"; reread=no ;;
+    esac
+    if ! git -C "$w/seed" add -- "$path" \
+      || ! git -C "$w/seed" commit -qm "update $path only" -- "$path" \
+      || ! git -C "$w/seed" push -q origin main; then
+      fail "could not publish $path-only advance"
+    fi
+    target=$(git -C "$w/seed" rev-parse HEAD)
+    out=$(run_update "$w" --consume-origin "$target") || fail "$path-only consumption refused"
+    assert_pinned_verdict "$out" 'primary-restart: no' "completed handover and $path-only advance need no restart"
+    assert_pinned_verdict "$out" "reread-firstmate: $reread" "$path-only advance reread verdict"
+  done
+  pass 'pinned activation distinguishes docs, instructions, changed launch resources and pending handover'
+}
+
+test_pinned_primary_unknown_changes() {
+  local w target out real_git diff_scope
+  w=$(new_world primary-unknown)
+  bump_origin "$w" instr
+  target=$(git -C "$w/seed" rev-parse HEAD)
+  # Simulate interruption after the fast-forward, before the caller could reread.
+  git -C "$w/main" pull -q --ff-only origin main || fail 'could not advance interrupted checkout'
+  out=$(run_update "$w" --consume-origin "$target") || fail 'interrupted consumption retry refused'
+  assert_contains "$out" 'firstmate: already current' 'retry is at the same SHA'
+  assert_pinned_verdict "$out" 'reread-firstmate: yes' 'same-SHA retry rereads current instructions'
+  assert_pinned_verdict "$out" 'primary-restart: activation-unproved' 'same-SHA retry cannot prove loaded activation'
+
+  real_git=$(command -v git)
+  cat > "$w/fakebin/git" <<'SH'
+#!/usr/bin/env bash
+if [ "$1" = -C ] && [ "$3" = diff ] && [ "$4" = --quiet ]; then
+  case "${*: -2}" in
+    'AGENTS.md CLAUDE.md') scope=instructions ;;
+    *) scope=launch ;;
+  esac
+  if [ "$scope" = "$FM_TEST_FAIL_DIFF" ]; then exit 128; fi
+fi
+exec "$FM_TEST_REAL_GIT" "$@"
+SH
+  chmod +x "$w/fakebin/git"
+  for diff_scope in instructions launch; do
+    bump_origin "$w" readme
+    target=$(git -C "$w/seed" rev-parse HEAD)
+    out=$(FM_TEST_REAL_GIT="$real_git" FM_TEST_FAIL_DIFF="$diff_scope" run_update "$w" --consume-origin "$target") \
+      || fail "advance with unavailable $diff_scope diff refused"
+    [ "$(git -C "$w/main" rev-parse HEAD)" = "$target" ] || fail "$diff_scope diff error prevented advance"
+    assert_pinned_verdict "$out" 'reread-firstmate: yes' "unavailable $diff_scope diff requires reread"
+    assert_pinned_verdict "$out" 'primary-restart: activation-unproved' "unavailable $diff_scope diff cannot prove activation"
+  done
+  pass 'pinned consumption rereads when the range or its diff is unavailable'
 }
 
 prepare_world() {
@@ -800,6 +955,8 @@ test_standalone_secondmate_keeps_own_origin() {
 test_upstream_preparation
 test_preparation_refusals_preserve_active_sources
 test_pinned_consumption
+test_pinned_primary_activation
+test_pinned_primary_unknown_changes
 test_standalone_secondmate_keeps_own_origin
 # --- self-update source helpers -------------------------------------------
 

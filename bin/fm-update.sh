@@ -51,7 +51,14 @@
 # tmux actions the skill performs. The script's job is the safe git mechanics
 # plus a parseable summary telling the caller what to do next:
 #   - one status line per target (updated/already current/skipped)
-#   - reread-firstmate: yes|no    (did the running firstmate's instructions change)
+#   - reread-firstmate: yes|no (on a successful pinned consumption, yes if
+#     AGENTS.md or CLAUDE.md changed or the changes are unknown; no-argument
+#     mode retains its broader instruction-surface check)
+#   - primary-restart: no|launch-resources-changed|activation-unproved|pending
+#     (successful pinned consumption only; no means no restart indicated by
+#     the classified paths and handover record. The classifier does not check
+#     changes to always-loaded skill descriptions as a separate launch input;
+#     restart the primary when those change to refresh its trigger index.)
 #   - restart-secondmates: fm-<id>...|none (every live secondmate this pass left
 #     on its own update target - advanced OR already there - whose recorded
 #     runtime can prove a restart)
@@ -59,7 +66,12 @@
 #     on their targets whose runtime CANNOT prove a restart, so the older
 #     re-read steer is all that is honest for them)
 #
-# The two sets are disjoint, and restart is UNCONDITIONAL on a successful update
+# The skill owns writing and completing $FM_HOME/state/update-handover, with
+# the first line `primary-restart: pending` or `primary-restart: complete`.
+# Consumption only reads that record; an existing record without a readable
+# completion line cannot clear the outstanding restart.
+#
+# The two secondmate sets are disjoint, and restart is UNCONDITIONAL on a successful update
 # of that home. It is deliberately not gated on the git diff: replacing the agent
 # is the only thing that re-resolves the launch-time wiring - turn-end hooks,
 # harness flags, per-harness feature switches - which a running agent froze when
@@ -113,7 +125,8 @@ SECONDMATES_MD="$FM_HOME/data/secondmates.md"
 usage() {
   printf '%s\n' \
     'usage: fm-update.sh [--consume-origin <full-sha>]' \
-    '       fm-update.sh --prepare-upstream <fork-url> <fork-default> <O> <canonical-url> <canonical-default> <U> <task-record-dir>' >&2
+    '       fm-update.sh --prepare-upstream <fork-url> <fork-default> <O> <canonical-url> <canonical-default> <U> <task-record-dir>' \
+    'Pinned consumption reports reread-firstmate and primary-restart; see the script header.' >&2
 }
 
 update_refuse() { printf 'update refused: %s\n' "$*" >&2; exit 1; }
@@ -281,7 +294,46 @@ EOF
 
 # --- main firstmate repo ---------------------------------------------------
 
-reread_firstmate="no"
+classify_primary_activation() { # <before> <pin> <status>
+  local handover="$FM_HOME/state/update-handover" completion='' diff_status
+  # Default to unproved, including same-SHA retries after an interrupted reread.
+  reread_firstmate=yes
+  primary_restart=activation-unproved
+  if [ "$3" = updated ] && [ -n "$1" ] && [ "$1" != "$2" ]; then
+    diff_status=0
+    git -C "$FM_ROOT" diff --quiet --no-ext-diff --no-textconv "$1" "$2" -- AGENTS.md CLAUDE.md || diff_status=$?
+    if [ "$diff_status" -le 1 ]; then
+      # Union of tracked launch registrations and modules across primary
+      # harnesses (docs/turnend-guard.md, docs/calm.md). Ordinary bin/ helpers
+      # and Pi's session-start supervisor child run from disk on demand.
+      local launch_status=0
+      git -C "$FM_ROOT" diff --quiet --no-ext-diff --no-textconv "$1" "$2" -- \
+        .claude/settings.json .claude/skills .agents/skills/firstmate-calm \
+        .claude/mods/firstmate-calm/.claude-plugin .claude/mods/firstmate-calm/hooks .claude/mods/firstmate-calm/lib \
+        .codex/hooks.json .cursor/hooks.json .grok/hooks .agents/hooks.json .opencode/plugins \
+        bin/fm-session-start.sh bin/fm-supervision-instructions.sh bin/fm-supervision-engine-lib.sh \
+        bin/fm-harness.sh bin/fm-codex-stop-park.sh bin/fm-wake-lib.sh \
+        docs/supervision-protocols/{agy,claude,codex,codex-checkpoint,cursor,grok,omp,opencode,pi,supervision-host,unknown}.md \
+        .pi/extensions .omp/extensions ':(exclude).pi/extensions/lib/fm-sessionstart-supervisor.mjs' || launch_status=$?
+      if [ "$launch_status" -le 1 ]; then
+        if [ "$diff_status" -eq 0 ]; then reread_firstmate=no; fi
+        if [ "$launch_status" -eq 0 ]; then primary_restart=no; else primary_restart=launch-resources-changed; fi
+      fi
+    fi
+  fi
+  if [ -e "$handover" ] || [ -L "$handover" ]; then
+    if ! { [ -f "$handover" ] && [ ! -L "$handover" ] \
+      && IFS= read -r completion < "$handover" && [ "$completion" = 'primary-restart: complete' ]; }; then
+      primary_restart=pending
+    fi
+  fi
+}
+
+reread_firstmate=no
+primary_before=
+if [ -n "$expected_origin" ]; then
+  primary_before=$(git -C "$FM_ROOT" rev-parse --verify HEAD 2>/dev/null) || primary_before=
+fi
 if [ -n "$SELF_UPDATE_REMOTE" ]; then
   echo "self-update source: $SELF_UPDATE_REMOTE $SELF_UPDATE_BRANCH (config/self-update-source)"
   primary_base="refs/remotes/$SELF_UPDATE_REMOTE/$SELF_UPDATE_BRANCH"
@@ -296,16 +348,18 @@ if [ -n "$SELF_UPDATE_REMOTE" ]; then
 else
   ff_target "$FM_ROOT" "firstmate" origin no no '' '' "$expected_origin"
 fi
-if [ -n "$expected_origin" ] && [ "$FF_STATUS" = skipped ]; then
-  echo 'reread-firstmate: no'
-  echo 'restart-secondmates: none'
-  echo 'nudge-secondmates: none'
-  exit 1
+if [ -n "$expected_origin" ]; then
+  if [ "$FF_STATUS" = skipped ]; then
+    echo 'reread-firstmate: no'
+    echo 'restart-secondmates: none'
+    echo 'nudge-secondmates: none'
+    exit 1
+  fi
+  classify_primary_activation "$primary_before" "$expected_origin" "$FF_STATUS"
+elif [ "$FF_STATUS" = updated ] && [ -n "$FF_INSTR" ]; then
+  reread_firstmate=yes
 fi
 if [ "$FF_STATUS" = "updated" ]; then
-  if [ -n "$FF_INSTR" ]; then
-    reread_firstmate="yes"
-  fi
   # A fast-forward changes bin/'s bytes out from under any locally armed
   # fm-procevent-when watch's trust binding, with no tampering involved; left
   # alone, the very next fire is refused and the watch dies silently. Refresh
@@ -474,6 +528,7 @@ fi
 # two lines below are disjoint by construction: no mate is ever restarted and
 # then also steered about the instructions it just relaunched on.
 
+if [ -n "$expected_origin" ]; then echo "primary-restart: $primary_restart"; fi
 echo "reread-firstmate: $reread_firstmate"
 echo "restart-secondmates:${FF_RESTART_WINDOWS:- none}"
 echo "nudge-secondmates:${FF_STEER_WINDOWS:- none}"
