@@ -188,7 +188,8 @@ It alerts after two consecutive failures and reports recovery after two consecut
 Sampling continues if the durable queue cannot accept a notice, with one pending slot per role.
 If no send was attempted, an outage and its recovery cancel out, and a recovery followed by renewed failure leaves the original outage open without a second notice.
 An attempted notice does not cancel out with the next edge, but if the queue is still unavailable when two healthy or two failed reads confirm that edge, it can supersede the earlier unqueued notice.
-When the queue recovers, the pending notice reflects the current state rather than replaying every transition.
+Repeated queue-lock contention can leave no notice queued even while a role is still down: if an outage never reached the queue and renewed failures cancel its unattempted recovery, the watcher has no pending notice to send when the lock clears.
+Do not treat silence as a healthy verdict; check the role manually or wait for the next confirmed health transition.
 An interruption around append can duplicate a notice or produce a recovery without a preceding outage notice. Use the stable episode and transition key to recognize replays.
 A watcher stop during a state write may drop that minute's reading.
 A read failure is not evidence that the bot crashed, and a healthy answer is not proof of message delivery.
