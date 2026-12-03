@@ -177,20 +177,26 @@ The installed release's [contextual acknowledgement contract](https://github.com
 
 Activation is a separate owner decision, not part of installing or testing the parent commands.
 Before enabling it, confirm the selected domain, installed parent health executable and manifest, and the existing allowed read-only operations route for transport with the deployment owner.
-The transport route must fix the remote role and manifest and forward the single JSON answer and exit status without interactive authentication.
+Check the fixed transport adapter against the [health helper's `--help` contract](../bin/fm-discord-health.py), including noninteractive authentication.
 If that contract cannot be confirmed, leave the watch off; do not substitute a general shell route, add privileges or change credentials.
 
-On the owning Firstmate home only, install the reviewed binding atomically in its resolved config directory after reading `python3 -I /absolute/installed/firstmate-source/bin/fm-discord-health.py --help` for the exact schema and command contract.
+On the owning Firstmate home only, install the reviewed binding atomically in its resolved config directory, following the helper's binding schema.
 Do not copy the binding to other homes or reuse the dispatch or acknowledgement switches.
+An invalid or wrong-home binding produces a configuration check instead of running either probe.
 Health reads happen only while that home's Firstmate watcher is running; an idle fleet whose watcher is parked or stopped is not monitored.
-The running watch samples both sides independently, best-effort once a minute, with startup safety wakes taking precedence over the first tick.
-It alerts after two consecutive failures and reports recovery after two consecutive good answers for the same side.
-Sampling continues if the durable queue cannot accept a notice, with one pending slot per role.
-If no send was attempted, an outage and its recovery cancel out, and a recovery followed by renewed failure leaves the original outage open without a second notice.
-An attempted notice does not cancel out with the next edge, but if the queue is still unavailable when two healthy or two failed reads confirm that edge, it can supersede the earlier unqueued notice.
+The running watch samples parent and transport on a best-effort one-minute cadence, with a separate time limit for each read and startup safety wakes taking precedence over the first tick.
+Rearming preserves the next due time without replaying missed samples.
+A healthy read requires both a successful exit and a structured verdict matching the role.
+Notices distinguish an explicit refusal from an unreadable answer without including raw probe output.
+For each role in the active binding, two consecutive failed reads open an outage and two consecutive healthy reads close it.
+
+Sampling continues if the durable check queue cannot accept a notice, with one pending slot per role.
+If no queue append was attempted, an outage and its recovery cancel out, and a recovery followed by renewed failure leaves the original outage open without a second notice.
+A new transition can supersede a notice whose append was attempted but did not reach the queue, so a recovery can appear without a preceding outage notice.
 Repeated queue-lock contention can leave no notice queued even while a role is still down: if an outage never reached the queue and renewed failures cancel its unattempted recovery, the watcher has no pending notice to send when the lock clears.
 Do not treat silence as a healthy verdict; check the role manually or wait for the next confirmed health transition.
-An interruption around append can duplicate a notice or produce a recovery without a preceding outage notice. Use the stable episode and transition key to recognize replays.
+Notices for the two roles are queued separately, so a wake can surface just one of them if only one append succeeds.
+An interruption around append can duplicate a notice; use the stable episode and transition key to recognize replays.
 A watcher stop during a state write may drop that minute's reading.
 A read failure is not evidence that the bot crashed, and a healthy answer is not proof of message delivery.
 Relay actionable outages and recoveries through the existing non-Discord supervision channel, not through the bot under watch.
@@ -198,6 +204,8 @@ Relay actionable outages and recoveries through the existing non-Discord supervi
 To roll back, remove the binding or atomically replace it with the disabled form while leaving both Discord services unchanged.
 Once the watch sees the disable, it resets the incident baseline without a recovery notice; previously queued notices still go through normal handling.
 For a clean reset, leave the binding disabled until the running watcher has had a cycle to observe it before separately re-enabling it.
+
+The [offline health-watch fixture](../tests/fm-discord-health.test.sh) exercises the helper and watcher without contacting either Discord service.
 
 ## Local qualification and the excluded test
 
