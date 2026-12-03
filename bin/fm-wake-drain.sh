@@ -113,7 +113,7 @@ reclaim_stale_branch_grant_locked() {
 # reported and never fatal: the usable rows are still presentable and
 # acknowledgeable, and failing the whole drain would strand them too.
 retire_unconsumable_rows_locked() {
-  local retired unusable queued kept
+  local retired unusable queued kept status=0
   [ -f "$FM_WAKE_QUEUE" ] || return 0
   if DRAIN_TMP=$(mktemp "$STATE/.wake-queue.retire.XXXXXX") \
     && chmod 0600 "$DRAIN_TMP" \
@@ -130,7 +130,11 @@ retire_unconsumable_rows_locked() {
       DRAIN_TMP=
       return 0
     fi
-    if _fm_wake_queue_replace_locked "$FM_WAKE_QUEUE_LOCK" "$DRAIN_TMP" "$FM_WAKE_QUEUE"; then
+    _fm_wake_queue_replace_locked "$FM_WAKE_QUEUE_LOCK" "$DRAIN_TMP" "$FM_WAKE_QUEUE" || status=$?
+    if [ "$status" -eq 0 ] || [ "$status" -eq 2 ]; then
+      if [ "$status" -eq 2 ]; then
+        echo 'wake drain: retirement is visible but could not be synced' >&2
+      fi
       DRAIN_TMP=
       printf 'wake drain: retired %s unusable queue row(s) that carried no sequence to present or acknowledge:\n%s\n' \
         "$retired" "$unusable" >&2

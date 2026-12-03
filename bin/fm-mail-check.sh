@@ -174,16 +174,16 @@ record_write() {
 # trusts. Fail-closed statuses 2 and 4 queue a wake without printing
 # "woke for".
 poll_has_publication_evidence() {
-  local rc=${1:-0} out=$2 woken_before=$3
+  local rc=${1:-0} out=$2 woken_before=$3 row
   [ "$rc" -eq 124 ] && return 0
   if [ -n "$out" ] && printf '%s\n' "$out" | grep -E \
     '^fm-mail: woke for |the wake stays queued|could not clear retry for recovered' >/dev/null
   then
     return 0
   fi
-  if [ -s "$STATE/.wake-queue" ] && grep -q $'\tcheck\tmail:' "$STATE/.wake-queue"; then
-    return 0
-  fi
+  while IFS= read -r row; do
+    case "$row" in *$'\tcheck\tmail:'*$'\t'*) return 0 ;; esac
+  done 2>/dev/null < "$STATE/.wake-queue"
   if [ -f "$STATE/.mail-woken" ]; then
     if [ -z "$woken_before" ] || [ ! -f "$woken_before" ] \
       || ! cmp -s "$woken_before" "$STATE/.mail-woken"; then

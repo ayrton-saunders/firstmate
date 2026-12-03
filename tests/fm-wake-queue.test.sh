@@ -430,7 +430,7 @@ SH
 
   # An already-old row starts an observation interval; its creation time alone
   # cannot produce an alert.
-  printf '100\t7\tcheck\trouted\tcheck: routed row\n' > "$sub/state/.wake-queue"
+  printf '100\t7\tcheck\trouted\tcheck: routed row\n100\t1\tcheck\ttorn\tcheck: incomplete row' > "$sub/state/.wake-queue"
   foreign_stall_watch_leg "$dir" first 1000 "$(printf '1000\t100-7')"
   [ ! -s "$state/.wake-queue" ] \
     || fail "the first observation of an old foreign row produced an age-only alert"
@@ -3309,11 +3309,22 @@ test_ack_finishes_bookkeeping_after_directory_sync_failure() {
 #!/usr/bin/env bash
 if [ "${4:-}" = "${FM_SYNC_FAULT_OPERATION:-replace}" ]; then
   exec "$FM_REAL_PYTHON" -I -c '
-import errno, os, stat, sys
+import errno, fcntl, os, stat, sys
 code = sys.argv.pop(1)
+if os.getenv("FM_FAIL_ROLLBACK_SYNC"):
+    if hasattr(fcntl, "F_FULLFSYNC"):
+        del fcntl.F_FULLFSYNC
+    truncate = os.ftruncate
+    def rollback(fd, length):
+        truncate(fd, length)
+        def fail_sync(fd):
+            raise OSError(errno.EIO, "injected rollback sync failure")
+        os.fsync = fail_sync
+    os.ftruncate = rollback
 real_sync = os.fsync
+initial_size = os.stat(sys.argv[2]).st_size if sys.argv[1] == "append" else 0
 def sync(fd):
-    if stat.S_ISDIR(os.fstat(fd).st_mode) and (sys.argv[1] != "append" or os.stat(sys.argv[2]).st_size):
+    if stat.S_ISDIR(os.fstat(fd).st_mode) and (sys.argv[1] != "append" or os.stat(sys.argv[2]).st_size > initial_size):
         raise OSError(errno.EIO, "injected directory sync failure")
     return real_sync(fd)
 os.fsync = sync
@@ -3341,6 +3352,30 @@ SH
   append_wake "$state" check retry 'check: retry'
   assert_equals $'check\tretry\tcheck: retry' "$(cut -f3- "$state/.wake-queue")" 'retry leaves just one complete wake'
   pass 'wake queue: failed append rolls back before retry'
+
+  rc=0
+  FM_REAL_PYTHON="$real_python" FM_SYNC_FAULT_OPERATION=append FM_FAIL_ROLLBACK_SYNC=1 PATH="$dir/fakebin:$PATH" \
+    append_wake "$state" check uncertain 'check: uncertain append' 2> "$dir/uncertain.err" || rc=$?
+  expect_code 4 "$rc" 'failed rollback sync is not a clean append failure'
+  assert_contains "$(< "$dir/uncertain.err")" 'injected rollback sync failure' 'the truncation sync error reaches the caller'
+  assert_equals $'check\tretry\tcheck: retry' "$(cut -f3- "$state/.wake-queue")" 'rollback preserves the earlier row'
+
+  rc=0
+  FM_REAL_PYTHON="$real_python" FM_SYNC_FAULT_OPERATION=sync PATH="$dir/fakebin:$PATH" FM_STATE_OVERRIDE="$state" \
+    bash -c '. "$1"; fm_wake_ensure_queued check retry "check: retry"' _ "$ROOT/bin/fm-wake-lib.sh" \
+    2> "$dir/adopt.err" || rc=$?
+  expect_code 2 "$rc" 'a complete row cannot be adopted when sync fails'
+  assert_equals $'check\tretry\tcheck: retry' "$(cut -f3- "$state/.wake-queue")" 'failed adoption does not append another row'
+  rc=0
+  FM_STATE_OVERRIDE="$state" bash -c '. "$1"; fm_wake_ensure_queued check retry "check: retry"' _ "$ROOT/bin/fm-wake-lib.sh" || rc=$?
+  expect_code 1 "$rc" 'a synced existing row is adopted'
+
+  printf 'bad row fixture\n' >> "$state/.wake-queue"
+  FM_REAL_PYTHON="$real_python" PATH="$dir/fakebin:$PATH" FM_STATE_OVERRIDE="$state" \
+    "$DRAIN" > "$dir/retire.out" 2> "$dir/retire.err" || fail 'retirement sync failure should not block valid presentation'
+  assert_contains "$(< "$dir/retire.err")" 'retirement is visible but could not be synced' 'retirement reports its uncertain durability'
+  assert_contains "$(< "$dir/retire.err")" 'wake drain:   bad row fixture' 'retirement reports the removed row'
+  assert_contains "$(< "$dir/retire.out")" 'check: retry' 'retirement retains the valid wake'
 }
 
 test_wake_queue_prune_task() {

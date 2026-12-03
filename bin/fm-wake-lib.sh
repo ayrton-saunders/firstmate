@@ -1073,9 +1073,9 @@ def append(queue, counter, seq):
         except OSError:
             try:
                 os.ftruncate(fd, end)
+                sync_file(fd)
             except OSError as exc:
-                raise AppendUncertain(f"wake row may remain queued; truncation failed: {exc}") from exc
-            sync_file(fd)
+                raise AppendUncertain(f"wake row rollback is uncertain: {exc}") from exc
             raise
 
 
@@ -1151,6 +1151,11 @@ _fm_wake_complete_rows() {
   while IFS= read -r row; do
     printf '%s\n' "$row" || return 1
   done 2>/dev/null < "$queue"
+}
+
+fm_wake_has_complete_rows() {
+  local row
+  { IFS= read -r row; } 2>/dev/null < "${1:-$FM_WAKE_QUEUE}"
 }
 
 _fm_wake_scan_complete_rows() (
@@ -1352,7 +1357,7 @@ _fm_recovery_marker_handling_settled() {
     fm_lock_release "$FM_WAKE_QUEUE_LOCK"
     return 1
   fi
-  if [ -s "$FM_WAKE_QUEUE" ]; then
+  if fm_wake_has_complete_rows; then
     if ! fm_recovery_marker_read "$marker"; then
       fm_lock_release "$lock"
       fm_lock_release "$FM_WAKE_QUEUE_LOCK"
@@ -1434,9 +1439,9 @@ _fm_recovery_marker_arm_check() {
     return 1
   fi
   # shellcheck disable=SC2034 # Output read by callers after this function returns.
-  [ ! -s "$FM_WAKE_QUEUE" ] || FM_RECOVERY_MARKER_QUEUED=1
+  if fm_wake_has_complete_rows; then FM_RECOVERY_MARKER_QUEUED=1; fi
   if [ ! -e "$marker" ] && [ ! -L "$marker" ]; then
-    if [ -s "$FM_WAKE_QUEUE" ]; then
+    if fm_wake_has_complete_rows; then
       if ! _fm_recovery_marker_write_locked "$marker" downtime "" announced; then
         fm_lock_release "$lock"
         fm_lock_release "$FM_WAKE_QUEUE_LOCK"
@@ -1485,7 +1490,7 @@ _fm_recovery_marker_arm_check() {
       FM_RECOVERY_MARKER_ACTION='recover'
       ;;
     acked:*)
-      if [ -s "$FM_WAKE_QUEUE" ]; then
+      if fm_wake_has_complete_rows; then
         if ! _fm_recovery_marker_write_locked "$marker" downtime "" announced; then
           fm_lock_release "$lock"
           fm_lock_release "$FM_WAKE_QUEUE_LOCK"
@@ -1518,7 +1523,7 @@ _fm_recovery_marker_reopen_announced() {
   fi
   case "$FM_RECOVERY_MARKER_TOKEN" in
     announced:*)
-      if [ -s "$FM_WAKE_QUEUE" ] \
+      if fm_wake_has_complete_rows \
         && ! _fm_recovery_marker_write_locked "$marker" downtime ""; then
         fm_lock_release "$lock"
         fm_lock_release "$FM_WAKE_QUEUE_LOCK"
@@ -3117,21 +3122,22 @@ EOF
   return "$status"
 }
 
-# fm_wake_queued_keys <kind>
-# Print the distinct keys currently queued for <kind>, oldest first. Read under
-# the append lock so a concurrent append is never observed half-written. The
-# durable queue stays the authority: a key appears here exactly while a record
-# for it is queued and unacknowledged, and disappears only after post-handling
-# acknowledgement consumes it.
-fm_wake_queued_keys() {
-  local kind=$1
-  case "$kind" in
-    signal|stale|check|heartbeat) ;;
-    *) printf 'fm_wake_queued_keys: invalid wake kind: %s\n' "$kind" >&2; return 2 ;;
-  esac
-  fm_lock_acquire_wait "$FM_WAKE_QUEUE_LOCK" || return 1
-  fm_wake_queued_keys_locked "$kind" || true
-  fm_lock_release "$FM_WAKE_QUEUE_LOCK"
+fm_wake_ensure_queued() {
+  local status=0
+  fm_lock_acquire_wait "$FM_WAKE_QUEUE_LOCK" || return 2
+  fm_wake_ensure_queued_locked "$@" || status=$?
+  fm_lock_release "$FM_WAKE_QUEUE_LOCK" || return 2
+  return "$status"
+}
+
+fm_wake_ensure_queued_locked() {
+  local kind=$1 key=$2 payload=$3 keys
+  keys=$(fm_wake_queued_keys_locked "$kind") || return 2
+  if grep -Fx -- "$key" <<< "$keys" >/dev/null; then
+    _fm_wake_queue_io "$FM_WAKE_QUEUE_LOCK" sync "$FM_WAKE_QUEUE" || return 2
+    return 1
+  fi
+  fm_wake_append_locked "$kind" "$key" "$payload" || return 2
 }
 
 fm_wake_queued_keys_locked() {
@@ -3283,10 +3289,15 @@ fm_wake_queue_prune_task() {  # <state> <task-id> [target]
     }
     { print }
   ' > "$tmp" || { rm -f "$tmp"; fm_lock_release "$lock"; return 1; }
-  if ! _fm_wake_queue_replace_locked "$lock" "$tmp" "$queue"; then
+  local status=0
+  _fm_wake_queue_replace_locked "$lock" "$tmp" "$queue" || status=$?
+  if [ "$status" -ne 0 ]; then
+    if [ "$status" -eq 2 ]; then
+      printf 'wake queue: prune is visible but could not be synced: %s\n' "$queue" >&2
+    fi
     rm -f "$tmp"
     fm_lock_release "$lock"
-    return 1
+    return "$status"
   fi
   fm_lock_release "$lock"
 }
