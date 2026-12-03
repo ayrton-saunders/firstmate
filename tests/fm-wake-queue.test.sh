@@ -430,7 +430,7 @@ SH
 
   # An already-old row starts an observation interval; its creation time alone
   # cannot produce an alert.
-  printf '100\t7\tcheck\trouted\tcheck: routed row\n' > "$sub/state/.wake-queue"
+  printf '100\t7\tcheck\trouted\tcheck: routed row\n100\t1\tcheck\ttorn\tcheck: incomplete row' > "$sub/state/.wake-queue"
   foreign_stall_watch_leg "$dir" first 1000 "$(printf '1000\t100-7')"
   [ ! -s "$state/.wake-queue" ] \
     || fail "the first observation of an old foreign row produced an age-only alert"
@@ -708,7 +708,7 @@ secondmate_stall_watch_leg() { # <dir> <leg> <mode> [arg...]
 }
 
 test_secondmate_declared_pause_rows_do_not_feed_stall_escalation() {
-  local dir state sub fakebin real_date
+  local dir state sub fakebin real_date real_cat
   dir=$(make_case secondmate-declared-pause-queue)
   state="$dir/state"
   sub="$dir/secondmate"
@@ -730,7 +730,29 @@ SH
 100	7	stale	fleet:w2:p4	stale: fleet:w2:p4 (paused 3613s, awaiting external - declared paused)
 100	8	stale	fleet:w2:p3	stale: fleet:w2:p3 (paused 3615s, awaiting external - declared pause, rechecked on a long cadence not a wedge)
 EOF
+  real_cat=$(command -v cat) || fail 'cat required for partial-read fixture'
+  cat > "$fakebin/cat" <<'SH'
+#!/usr/bin/env bash
+if [ "${2:-}" = "$FM_FAULT_QUEUE" ]; then
+  head -n 1 "$2"
+  exit 1
+fi
+exec "$FM_REAL_CAT" "$@"
+SH
+  chmod +x "$fakebin/cat"
+  cp "$sub/state/.wake-queue" "$dir/paused"
+  printf '100\t9\tcheck\tactionable\tcheck: actionable\n' >> "$sub/state/.wake-queue"
+  printf '999\t100-9\n' > "$state/.secondmate-wake-progress-mate"
+  printf '100-9\n' > "$state/.secondmate-wake-ring-mate"
   printf '1000\n' > "$dir/now"
+  PATH="$fakebin:$PATH" FM_REAL_CAT="$real_cat" FM_FAULT_QUEUE="$sub/state/.wake-queue" \
+    FM_FAKE_NOW_FILE="$dir/now" FM_HOME="$dir" FM_ROOT_OVERRIDE="$ROOT" FM_STATE_OVERRIDE="$state" \
+    FM_FAKE_TMUX_WINDOW='firstmate:fm-mate' FM_SECONDMATE_WAKE_STALL_SECS=1 FM_POLL=1 FM_SIGNAL_GRACE=0 \
+    FM_CHECK_INTERVAL=999999 FM_HEARTBEAT=999999 secondmate_stall_watch_leg "$dir" partial tick
+  assert_equals $'999\t100-9' "$(< "$state/.secondmate-wake-progress-mate")" 'partial read retains the observation'
+  assert_equals '100-9' "$(< "$state/.secondmate-wake-ring-mate")" 'partial read retains the ring marker'
+  rm -f -- "$fakebin/cat"
+  mv "$dir/paused" "$sub/state/.wake-queue"
   PATH="$fakebin:$PATH" FM_FAKE_NOW_FILE="$dir/now" FM_HOME="$dir" FM_ROOT_OVERRIDE="$ROOT" \
     FM_STATE_OVERRIDE="$state" FM_FAKE_TMUX_WINDOW='firstmate:fm-mate' \
     FM_SECONDMATE_WAKE_STALL_SECS=1 FM_POLL=1 FM_SIGNAL_GRACE=0 \
@@ -3266,6 +3288,198 @@ test_historical_annotation_skips_announced_status() {
   pass "historical annotations replay nothing already announced and keep everything new"
 }
 
+test_torn_wake_tail_does_not_merge_or_survive_ack() {
+  local dir state queue generation
+  dir=$(make_case torn-tail)
+  state="$dir/state"
+  queue="$state/.wake-queue"
+  append_wake "$state" check original 'check: original'
+  printf '1\t999\tcheck\ttorn\tcheck: incomplete payload' >> "$queue"
+  append_wake "$state" check retry 'check: retry'
+  printf '1\tcheck\toriginal\tcheck: original\n2\tcheck\tretry\tcheck: retry\n' > "$dir/expected"
+  cut -f 2- "$queue" > "$dir/rows"
+  cmp -s "$dir/expected" "$dir/rows" || fail 'retry did not leave two clean, consecutive rows'
+
+  FM_STATE_OVERRIDE="$state" "$DRAIN" > "$dir/drain.out" 2> "$dir/drain.err" || fail 'presentation failed'
+  generation=$(awk '/^WAKE_ACK_REQUIRED:/ {print $NF}' "$dir/drain.err")
+  [ -n "$generation" ] || fail 'presentation omitted acknowledgement'
+  tail -n 1 "$queue" > "$dir/retained"
+  printf '1\t3\tcheck\ttorn\tcheck: incomplete payload' >> "$queue"
+  chmod 0400 "$queue" || fail 'could not make the queue read-only'
+  FM_STATE_OVERRIDE="$state" "$DRAIN" > "$dir/readonly.out" 2> "$dir/readonly.err" || fail 'read-only queue presentation failed'
+  assert_contains "$(< "$dir/readonly.out")" 'check: original' 'read-only queue presents the complete prefix'
+  assert_not_contains "$(< "$dir/readonly.out")" 'incomplete payload' 'read-only queue does not present the torn suffix'
+  FM_STATE_OVERRIDE="$state" "$DRAIN" --ack-through 1 --recovery-generation "$generation" \
+    > "$dir/ack.out" 2> "$dir/ack.err" || fail 'partial acknowledgement failed'
+  cmp -s "$dir/retained" "$queue" || fail 'ack must keep the later complete row and discard the torn suffix'
+
+  pass 'wake queue: append and acknowledgement preserve complete rows across torn tails'
+}
+
+test_ack_finishes_bookkeeping_after_directory_sync_failure() {
+  local dir state generation real_python rc=0
+  case "$(uname -s)" in MINGW*|MSYS*) return 0 ;; esac
+  dir=$(make_case ack-sync-failure)
+  state="$dir/state"
+  append_wake "$state" check supervision-handoff:fixture 'check: handoff fixture'
+  printf 'fixture\n' > "$state/.supervision-handoff-pending"
+  FM_STATE_OVERRIDE="$state" "$DRAIN" > "$dir/drain.out" 2> "$dir/drain.err" || fail 'presentation failed'
+  generation=$(awk '/^WAKE_ACK_REQUIRED:/ {print $NF}' "$dir/drain.err")
+  [ -n "$generation" ] && [ -s "$state/.main-eligible-rows" ] || fail 'presentation omitted its claim or acknowledgement'
+  real_python=$(command -v python3) || fail 'Python required to inject a sync failure'
+  cat > "$dir/fakebin/python3" <<'SH'
+#!/usr/bin/env bash
+if [ "${3:-}" = pass ] && [ "${FM_INTERRUPT_PROBE:-0}" = 1 ]; then kill -KILL "$$"; fi
+if [ "${4:-}" = "${FM_SYNC_FAULT_OPERATION:-replace}" ]; then
+  exec "$FM_REAL_PYTHON" -I -c '
+import errno, fcntl, os, stat, sys
+code = sys.argv.pop(1)
+if os.getenv("FM_FAIL_ROLLBACK_SYNC"):
+    if hasattr(fcntl, "F_FULLFSYNC"):
+        del fcntl.F_FULLFSYNC
+    truncate = os.ftruncate
+    def rollback(fd, length):
+        truncate(fd, length)
+        def fail_sync(fd):
+            raise OSError(errno.EIO, "injected rollback sync failure")
+        os.fsync = fail_sync
+    os.ftruncate = rollback
+real_sync = os.fsync
+queue = os.stat(sys.argv[2]) if sys.argv[1] == "append" else None
+initial_size = queue.st_size if queue else 0
+if os.getenv("FM_FAIL_REPAIR_SYNC") and hasattr(fcntl, "F_FULLFSYNC"):
+    del fcntl.F_FULLFSYNC
+directory_synced = False
+def sync(fd):
+    global directory_synced
+    info = os.fstat(fd)
+    if os.getenv("FM_FAIL_REPAIR_SYNC") and os.path.samestat(info, queue) and info.st_size <= initial_size:
+        raise OSError(errno.EIO, "injected repair sync failure")
+    if stat.S_ISDIR(info.st_mode) and (sys.argv[1] != "append" or os.stat(sys.argv[2]).st_size > initial_size):
+        if not os.getenv("FM_FAIL_DEVICE_FLUSH"):
+            raise OSError(errno.EIO, "injected directory sync failure")
+        directory_synced = True
+        return
+    return real_sync(fd)
+os.fsync = sync
+if os.getenv("FM_FAIL_DEVICE_FLUSH"):
+    fcntl.F_FULLFSYNC = 51
+    def full_sync(fd, operation):
+        if directory_synced and os.fstat(fd).st_ino == os.stat(sys.argv[3]).st_ino:
+            raise OSError(errno.EIO, "injected final device flush failure")
+        return 0
+    fcntl.fcntl = full_sync
+exec(code)
+' "$3" "${@:4}"
+fi
+exec "$FM_REAL_PYTHON" "$@"
+SH
+  chmod +x "$dir/fakebin/python3"
+  FM_REAL_PYTHON="$real_python" PATH="$dir/fakebin:$PATH" FM_STATE_OVERRIDE="$state" \
+    "$DRAIN" --ack-through 1 --recovery-generation "$generation" > "$dir/ack.out" 2> "$dir/ack.err" || rc=$?
+  expect_code 1 "$rc" 'ack reports uncertain durability'
+  assert_contains "$(< "$dir/ack.err")" 'injected directory sync failure' 'ack reached the fault after rename'
+  [ -f "$state/.wake-queue" ] && [ ! -s "$state/.wake-queue" ] || fail 'ack should remove the handled row'
+  assert_absent "$state/.main-eligible-rows" 'ack consumes the detached claim'
+  assert_absent "$state/.supervision-handoff-pending" 'ack clears the detached handoff'
+  pass 'wake queue: a visible ack finishes bookkeeping despite a sync failure'
+
+  rc=0
+  cp "$state/.wake-queue.seq" "$dir/counter-before-probe"
+  FM_REAL_PYTHON="$real_python" FM_INTERRUPT_PROBE=1 PATH="$dir/fakebin:$PATH" \
+    append_wake "$state" check failed 'check: interrupted probe' > "$dir/probe.out" 2> "$dir/probe.err" || rc=$?
+  expect_code 137 "$rc" 'an interrupted probe fails instead of selecting the shell writer'
+  [ ! -s "$state/.wake-queue" ] || fail 'an interrupted probe published a wake'
+  cmp -s "$dir/counter-before-probe" "$state/.wake-queue.seq" || fail 'an interrupted probe advanced the counter'
+
+  rc=0
+  FM_REAL_PYTHON="$real_python" FM_SYNC_FAULT_OPERATION=append PATH="$dir/fakebin:$PATH" \
+    append_wake "$state" check failed 'check: failed append' > "$dir/append.out" 2> "$dir/append.err" || rc=$?
+  expect_code 1 "$rc" 'append reports the sync failure'
+  assert_contains "$(< "$dir/append.err")" 'injected directory sync failure' 'append reached the fault after writing the row'
+  [ ! -s "$state/.wake-queue" ] || fail 'failed append must roll back its visible row'
+  append_wake "$state" check retry 'check: retry'
+  assert_equals $'check\tretry\tcheck: retry' "$(cut -f3- "$state/.wake-queue")" 'retry leaves just one complete wake'
+  pass 'wake queue: failed append rolls back before retry'
+
+  rc=0
+  FM_REAL_PYTHON="$real_python" FM_SYNC_FAULT_OPERATION=append FM_FAIL_ROLLBACK_SYNC=1 PATH="$dir/fakebin:$PATH" \
+    append_wake "$state" check uncertain 'check: uncertain append' 2> "$dir/uncertain.err" || rc=$?
+  expect_code 4 "$rc" 'failed rollback sync is not a clean append failure'
+  assert_contains "$(< "$dir/uncertain.err")" 'injected rollback sync failure' 'the truncation sync error reaches the caller'
+  assert_equals $'check\tretry\tcheck: retry' "$(cut -f3- "$state/.wake-queue")" 'rollback preserves the earlier row'
+
+  rc=0
+  FM_REAL_PYTHON="$real_python" FM_SYNC_FAULT_OPERATION=sync PATH="$dir/fakebin:$PATH" FM_STATE_OVERRIDE="$state" \
+    bash -c '. "$1"; fm_wake_ensure_queued check retry "check: retry"' _ "$ROOT/bin/fm-wake-lib.sh" \
+    2> "$dir/adopt.err" || rc=$?
+  expect_code 2 "$rc" 'a complete row cannot be adopted when sync fails'
+  assert_equals $'check\tretry\tcheck: retry' "$(cut -f3- "$state/.wake-queue")" 'failed adoption does not append another row'
+  rc=0
+  FM_STATE_OVERRIDE="$state" bash -c '. "$1"; fm_wake_ensure_queued check retry "check: retry"' _ "$ROOT/bin/fm-wake-lib.sh" || rc=$?
+  expect_code 1 "$rc" 'a synced existing row is adopted'
+
+  printf 'bad row fixture\n' >> "$state/.wake-queue"
+  FM_REAL_PYTHON="$real_python" FM_FAIL_DEVICE_FLUSH=1 PATH="$dir/fakebin:$PATH" FM_STATE_OVERRIDE="$state" \
+    "$DRAIN" > "$dir/retire.out" 2> "$dir/retire.err" || fail 'retirement sync failure should not block valid presentation'
+  assert_contains "$(< "$dir/retire.err")" 'injected final device flush failure' 'retirement flushes the published inode after directory sync'
+  assert_contains "$(< "$dir/retire.err")" 'retirement is visible but could not be synced' 'retirement reports its uncertain durability'
+  assert_contains "$(< "$dir/retire.err")" 'wake drain:   bad row fixture' 'retirement reports the removed row'
+  assert_contains "$(< "$dir/retire.out")" 'check: retry' 'retirement retains the valid wake'
+
+  cp "$state/.wake-queue" "$dir/complete-prefix"
+  cp "$state/.wake-queue.seq" "$dir/counter-before-repair"
+  printf '1\t999\tcheck\ttorn\ttorn wake' >> "$state/.wake-queue"
+  rc=0
+  FM_REAL_PYTHON="$real_python" FM_SYNC_FAULT_OPERATION=append FM_FAIL_REPAIR_SYNC=1 PATH="$dir/fakebin:$PATH" \
+    append_wake "$state" check after-repair 'check: after repair' 2> "$dir/repair.err" || rc=$?
+  expect_code 1 "$rc" 'failed repair sync prevents publishing a retry'
+  assert_contains "$(< "$dir/repair.err")" 'injected repair sync failure' 'truncation sync failure reaches the caller'
+  cmp -s "$dir/complete-prefix" "$state/.wake-queue" || fail 'retry reused the torn offset before the repair synced'
+  cmp -s "$dir/counter-before-repair" "$state/.wake-queue.seq" || fail 'retry published a counter before the repair synced'
+
+  rc=0
+  FM_REAL_PYTHON="$real_python" FM_SYNC_FAULT_OPERATION=append FM_FAIL_REPAIR_SYNC=1 PATH="$dir/fakebin:$PATH" \
+    append_wake "$state" check after-repair 'check: after repair' 2> "$dir/second-repair.err" || rc=$?
+  expect_code 1 "$rc" 'a shortened queue still needs a successful pre-write sync'
+  assert_contains "$(< "$dir/second-repair.err")" 'injected repair sync failure' 'retry syncs EOF even without a visible torn tail'
+  cmp -s "$dir/complete-prefix" "$state/.wake-queue" || fail 'second retry changed the queue before EOF synced'
+  cmp -s "$dir/counter-before-repair" "$state/.wake-queue.seq" || fail 'second retry advanced the counter before EOF synced'
+  append_wake "$state" check after-repair 'check: after repair' || fail 'append did not recover after the sync fault cleared'
+  assert_equals $'check\tretry\tcheck: retry\ncheck\tafter-repair\tcheck: after repair' \
+    "$(cut -f3- "$state/.wake-queue")" 'successful retry preserves the prefix and adds one row'
+}
+
+test_queue_read_error_blocks_prune_and_append() {
+  local dir state queue real_cat
+  dir=$(make_case queue-read-error)
+  state="$dir/state"
+  queue="$state/.wake-queue"
+  append_wake "$state" check original 'check: original'
+  append_wake "$state" check unrelated 'check: unrelated'
+  cp "$queue" "$dir/expected"
+  real_cat=$(command -v cat) || fail 'cat required for read fault fixture'
+  cat > "$dir/fakebin/cat" <<'SH'
+#!/usr/bin/env bash
+if [ "${2:-}" = "$FM_FAULT_QUEUE" ]; then
+  head -n 1 "$2"
+  exit 1
+fi
+exec "$FM_REAL_CAT" "$@"
+SH
+  chmod +x "$dir/fakebin/cat"
+  if FM_REAL_CAT="$real_cat" FM_FAULT_QUEUE="$queue" PATH="$dir/fakebin:$PATH" FM_STATE_OVERRIDE="$state" \
+    bash -c '. "$1"; fm_wake_queue_prune_task "$STATE" missing-task' _ "$ROOT/bin/fm-wake-lib.sh"; then
+    fail 'prune accepted a partial queue read'
+  fi
+  if FM_REAL_CAT="$real_cat" FM_FAULT_QUEUE="$queue" PATH="$dir/fakebin:$PATH" \
+    append_wake "$state" check retry 'check: retry'; then
+    fail 'append numbered a wake using a partial queue read'
+  fi
+  cmp -s "$dir/expected" "$queue" || fail 'failed reads changed the queue'
+  pass 'wake queue: read errors cannot publish a truncated prefix'
+}
+
 test_wake_queue_prune_task() {
   local dir state queue
   dir=$(make_case prune)
@@ -3279,6 +3493,9 @@ test_wake_queue_prune_task() {
   append_wake "$state" stale "test:window-b" "stale: test:window-b"
   append_wake "$state" signal "task-b.status" "signal: $state/task-b.status"
   append_wake "$state" check "$state/task-b.check.sh" "check: $state/task-b.check.sh: merged: https://example.test/pr/2"
+  tail -n 3 "$queue" > "$dir/expected"
+  printf '1\t8\tcheck\ttorn\tcheck: incomplete payload' >> "$queue"
+  chmod 0400 "$queue" || fail 'could not make the queue read-only'
 
   FM_STATE_OVERRIDE="$state" bash -c '. "$0/bin/fm-wake-lib.sh"; fm_wake_queue_prune_task "$1" "$2" "$3"' "$ROOT" "$state" "task-a" "test:window-a" \
     || fail "fm_wake_queue_prune_task returned non-zero"
@@ -3291,6 +3508,7 @@ test_wake_queue_prune_task() {
   grep -F 'task-b.status' "$queue" >/dev/null || fail "prune removed status wake for task-b"
   grep -F 'task-b.check.sh' "$queue" >/dev/null || fail "prune removed check wake for task-b"
 
+  cmp -s "$dir/expected" "$queue" || fail 'prune must leave only the complete surviving rows'
   pass "fm_wake_queue_prune_task: prunes wakes for target task without touching other tasks"
 }
 
@@ -3894,6 +4112,9 @@ test_stale_ack_that_consumes_nothing_names_the_current_wake
 test_branch_stale_ack_that_consumes_nothing_names_its_granted_wake
 test_recovery_ack_failure_is_reported
 test_interruption_before_and_after_raw_commit
+test_torn_wake_tail_does_not_merge_or_survive_ack
+test_ack_finishes_bookkeeping_after_directory_sync_failure
+test_queue_read_error_blocks_prune_and_append
 test_wake_queue_prune_task
 test_drain_rotates_orphaned_scratch
 test_secondmate_liveness_tick_relaunches_dead_endpoint_once

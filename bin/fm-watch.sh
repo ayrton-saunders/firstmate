@@ -980,8 +980,9 @@ recorded_windows() {
 # changes the row or the foreign queue.
 secondmate_oldest_queue_row() {  # <queue-path>
   local queue=$1
-  [ -f "$queue" ] && [ ! -L "$queue" ] || return 0
-  awk -F '\t' '
+  [ ! -L "$queue" ] || return 1
+  # shellcheck disable=SC2016 # awk expands its own fields.
+  FM_WAKE_QUEUE="$queue" _fm_wake_scan_complete_rows -F '\t' '
     function declared_external_pause(kind, payload) {
       return kind == "stale" \
         && payload ~ /^stale: .*\(paused [0-9]+s, awaiting external - declared (pause,|paused\))/
@@ -995,7 +996,7 @@ secondmate_oldest_queue_row() {  # <queue-path>
       }
     }
     END { if (found) print row }
-  ' "$queue" 2>/dev/null || true
+  ' 2>/dev/null
 }
 
 # 0 iff <task> is demonstrably inside an active turn, through the watcher's own
@@ -1097,7 +1098,7 @@ secondmate_ring_to_drain() {  # <task> <window>
 secondmate_wake_stall_tick() {
   local now=$(( $(date +%s) )) threshold=$SECONDMATE_WAKE_STALL_SECS
   local meta task kind remote_host home queue row epoch seq row_key marker progress_marker ring_marker progress observed_at observed_key
-  local receipt receipt_dir notify_key queued idle reason episode_alerted already_rung w
+  local receipt receipt_dir notify_key publish_rc idle reason episode_alerted already_rung w
   # Endpoint metadata admits this queue-loop check; secondmate-liveness owns registered mates whose endpoint is missing or dead.
   for meta in "$STATE"/*.meta; do
     [ -e "$meta" ] || continue
@@ -1114,7 +1115,7 @@ secondmate_wake_stall_tick() {
     [ -f "$home/.fm-secondmate-home" ] && [ ! -L "$home/.fm-secondmate-home" ] || continue
     [ "$(cat "$home/.fm-secondmate-home" 2>/dev/null || true)" = "$task" ] || continue
     queue="$home/state/.wake-queue"
-    row=$(secondmate_oldest_queue_row "$queue")
+    row=$(secondmate_oldest_queue_row "$queue") || continue
     marker="$STATE/.secondmate-wake-stall-$task"
     progress_marker="$STATE/.secondmate-wake-progress-$task"
     ring_marker="$STATE/.secondmate-wake-ring-$task"
@@ -1179,10 +1180,9 @@ EOF
     fi
     notify_key="secondmate-wake-loop-$task-$row_key"
     reason="check: secondmate wake-loop stalled: mate=$task row=$seq idle=${idle}s"
-    queued=$(fm_wake_queued_keys check)
-    if ! printf '%s\n' "$queued" | grep -Fx "$notify_key" >/dev/null 2>&1; then
-      fm_wake_append check "$notify_key" "$reason" || return 1
-    fi
+    publish_rc=0
+    fm_wake_ensure_queued check "$notify_key" "$reason" || publish_rc=$?
+    [ "$publish_rc" -le 1 ] || return 1
     fm_wake_secondmate_stall_receipt_write "$task" "$row_key" || return 1
     fm_wake_secondmate_stall_marker_write "$task" "$row_key" || return 1
     wake "$reason"
@@ -1212,7 +1212,7 @@ secondmate_liveness_tick() {
   [ "$(age_of "$tick_marker")" -ge "$SECONDMATE_LIVENESS_SECS" ] || return 0
   touch "$tick_marker" || return 1
   local now=$(( $(date +%s) )) meta id kind
-  local bound_marker attempts notify_key reason queued err first_reason='' failed=0
+  local bound_marker attempts notify_key reason publish_rc err first_reason='' failed=0
   for meta in "$STATE"/*.meta; do
     [ -e "$meta" ] || continue
     kind=$(fm_meta_get "$meta" kind 2>/dev/null || true)
@@ -1264,9 +1264,9 @@ secondmate_liveness_tick() {
         ;;
     esac
     if [ -n "$reason" ]; then
-      queued=$(fm_wake_queued_keys check)
-      if printf '%s\n' "$queued" | grep -Fx "$notify_key" >/dev/null 2>&1 \
-        || fm_wake_append check "$notify_key" "$reason"; then
+      publish_rc=0
+      fm_wake_ensure_queued check "$notify_key" "$reason" || publish_rc=$?
+      if [ "$publish_rc" -le 1 ]; then
         [ -n "$first_reason" ] || first_reason=$reason
       else
         err="check wake row could not be queued: $reason"
@@ -1508,8 +1508,16 @@ _wedge_cap_terminal_append() {  # <win> <wkey> <reason> [guard [guard args...]]
     return 5
   fi
   if [ "$_had" -eq 1 ] || [ "$_degraded" -eq 1 ]; then
-    if fm_wake_queued_carries_locked stale "$_win" PERMANENTLY-WEDGED; then
+    local match_status=0
+    fm_wake_queued_carries_locked stale "$_win" PERMANENTLY-WEDGED || match_status=$?
+    if [ "$match_status" -eq 2 ]; then
+      fm_lock_release "$FM_WAKE_QUEUE_LOCK"
+      return 4
+    fi
+    if [ "$match_status" -eq 0 ]; then
+      _fm_wake_queue_io "$FM_WAKE_QUEUE_LOCK" sync "$FM_WAKE_QUEUE" || _status=4
       fm_lock_release "$FM_WAKE_QUEUE_LOCK" || return 4
+      [ "$_status" -eq 0 ] || return "$_status"
       return 3
     fi
   fi
@@ -3440,10 +3448,11 @@ procevent_surface_after_output() {
 }
 
 procevent_surface_queued() {
-  local key reason captured="" stranded="" unstarted=""
+  local key keys reason captured="" stranded="" unstarted=""
   PROCEVENT_SURFACED=
   [ -s "$FM_WAKE_QUEUE" ] || return 0
-  fm_lock_acquire_wait "$FM_WAKE_QUEUE_LOCK"
+  fm_lock_acquire_wait "$FM_WAKE_QUEUE_LOCK" || return 1
+  keys=$(fm_wake_queued_keys_locked check) || { fm_lock_release "$FM_WAKE_QUEUE_LOCK"; return 1; }
   while IFS= read -r key; do
     case "$key" in procevent:*) ;; *) continue ;; esac
     [ -e "$(procevent_surfaced_marker "$key")" ] && continue
@@ -3457,10 +3466,15 @@ procevent_surface_queued() {
       procevent:*:launch-failed:*) unstarted="$unstarted $key" ;;
       *) captured="$captured $key" ;;
     esac
-  done < <(fm_wake_queued_keys_locked check)
+  done <<< "$keys"
   if [ -z "$PROCEVENT_SURFACED" ]; then
     fm_lock_release "$FM_WAKE_QUEUE_LOCK"
     return 0
+  fi
+  if ! _fm_wake_queue_io "$FM_WAKE_QUEUE_LOCK" sync "$FM_WAKE_QUEUE"; then
+    PROCEVENT_SURFACED=
+    fm_lock_release "$FM_WAKE_QUEUE_LOCK"
+    return 1
   fi
   reason="check:"
   [ -z "$captured" ] || reason="$reason process-event result captured:$captured"

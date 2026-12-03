@@ -65,7 +65,8 @@ case "${1:-}" in
       rows_valid "$BRANCH_ROWS" && cmp -s "$TMP" "$BRANCH_ROWS" || exit 1
       replace=0
     fi
-    awk -F '\t' -v requested="$TMP" -v main="$MAIN_ROWS" '
+    # shellcheck disable=SC2016 # awk expands its own fields.
+    _fm_wake_scan_complete_rows -F '\t' -v requested="$TMP" -v main="$MAIN_ROWS" '
       BEGIN {
         while ((getline line < requested) > 0) wanted[line]=1
         while ((getline line < main) > 0) owned[line]=1
@@ -75,7 +76,7 @@ case "${1:-}" in
         for (seq in wanted) if (seq in owned) exit 3
         for (seq in wanted) if (!(seq in present)) exit 1
       }
-    ' "$FM_WAKE_QUEUE"
+    '
     rc=$?
     [ "$rc" -eq 0 ] || exit "$rc"
     if [ "$replace" -eq 1 ]; then

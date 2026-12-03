@@ -113,24 +113,30 @@ reclaim_stale_branch_grant_locked() {
 # reported and never fatal: the usable rows are still presentable and
 # acknowledgeable, and failing the whole drain would strand them too.
 retire_unconsumable_rows_locked() {
-  local retired unusable queued kept
+  local retired unusable queued kept status=0
   [ -f "$FM_WAKE_QUEUE" ] || return 0
   if DRAIN_TMP=$(mktemp "$STATE/.wake-queue.retire.XXXXXX") \
     && chmod 0600 "$DRAIN_TMP" \
-    && unusable=$(awk -F '\t' -v keep="$DRAIN_TMP" '
+    && unusable=$(
+      # shellcheck disable=SC2016 # awk expands its own fields.
+      _fm_wake_scan_complete_rows -F '\t' -v keep="$DRAIN_TMP" '
       NF >= 5 && $2 ~ /^[0-9]+$/ { print > keep; next }
       { shown++; if (shown <= 20) printf "wake drain:   %s\n", $0 }
       END { if (shown > 20) printf "wake drain:   ... %d further unusable row(s) not shown\n", shown - 20 }
-    ' "$FM_WAKE_QUEUE"); then
-    queued=$(awk 'END { print NR }' "$FM_WAKE_QUEUE")
-    kept=$(awk 'END { print NR }' "$DRAIN_TMP")
+    '); then
+    queued=$(_fm_wake_scan_complete_rows 'END { print NR }') || return 1
+    kept=$(awk 'END { print NR }' "$DRAIN_TMP") || return 1
     retired=$(( queued - kept ))
     if [ "$retired" -eq 0 ]; then
       rm -f -- "$DRAIN_TMP"
       DRAIN_TMP=
       return 0
     fi
-    if _fm_atomic_replace "$DRAIN_TMP" "$FM_WAKE_QUEUE"; then
+    _fm_wake_queue_replace_locked "$FM_WAKE_QUEUE_LOCK" "$DRAIN_TMP" "$FM_WAKE_QUEUE" || status=$?
+    if [ "$status" -eq 0 ] || [ "$status" -eq 2 ]; then
+      if [ "$status" -eq 2 ]; then
+        echo 'wake drain: retirement is visible but could not be synced' >&2
+      fi
       DRAIN_TMP=
       printf 'wake drain: retired %s unusable queue row(s) that carried no sequence to present or acknowledge:\n%s\n' \
         "$retired" "$unusable" >&2
@@ -169,7 +175,8 @@ write_rows_file_locked() { # <target> <source>
 # owns stay owned either way.
 claim_main_rows_locked() {
   DRAIN_TMP=$(mktemp "$STATE/.main-eligible-rows.tmp.XXXXXX") || return 1
-  awk -F '\t' -v branch="$ELIGIBLE_ROWS_FILE" -v main="$MAIN_ROWS_FILE" -v cutoff="${1:-}" '
+  # shellcheck disable=SC2016 # awk expands its own fields.
+  _fm_wake_scan_complete_rows -F '\t' -v branch="$ELIGIBLE_ROWS_FILE" -v main="$MAIN_ROWS_FILE" -v cutoff="${1:-}" '
     BEGIN {
       while ((getline line < branch) > 0) reserved[line]=1
       while ((getline line < main) > 0) owned[line]=1
@@ -179,7 +186,8 @@ claim_main_rows_locked() {
       if (!($2 in reserved) && (cutoff == "" || $2 + 0 <= cutoff + 0)) owned[$2]=1
     }
     END { for (seq in owned) if (seq in present) print seq }
-  ' "$FM_WAKE_QUEUE" | LC_ALL=C sort -n > "$DRAIN_TMP" || return 1
+  ' > "$DRAIN_TMP" || return 1
+  LC_ALL=C sort -n -o "$DRAIN_TMP" "$DRAIN_TMP" || return 1
   write_rows_file_locked "$MAIN_ROWS_FILE" "$DRAIN_TMP" || return 1
   DRAIN_TMP=
 }
@@ -261,9 +269,10 @@ assert_watcher_liveness() {
 # turn has completed and before this acknowledgement consumes its queue rows.
 # The helper ignores non-presentation and legacy keys, so this is a narrow
 # receipt path rather than a second interpretation of general check wakes.
-inactive_outcome_fingerprints() { # <sequence> <key-prefix> [<rows-file>]
+inactive_outcome_fingerprints() ( # <sequence> <key-prefix> [<rows-file>]
+  set -o pipefail
   local cutoff=$1 prefix=$2 rows=${3:-} epoch seq kind key payload
-  while IFS=$(printf '\t') read -r epoch seq kind key payload; do
+  _fm_wake_complete_rows | while IFS=$'\t' read -r epoch seq kind key payload; do
     [ "$kind" = check ] || continue
     case "$seq" in ''|*[!0-9]*) continue ;; esac
     [ "$seq" -le "$cutoff" ] || continue
@@ -271,8 +280,8 @@ inactive_outcome_fingerprints() { # <sequence> <key-prefix> [<rows-file>]
     case "$key" in
       "$prefix"*) printf '%s\n' "${key#"$prefix"}" ;;
     esac
-  done < "$FM_WAKE_QUEUE"
-}
+  done
+)
 
 acknowledge_inactive_outcomes() { # <mode> <newline-separated-fingerprints>
   local mode=$1 fingerprints=$2 fingerprint
@@ -911,31 +920,34 @@ if [ -n "$ACK_THROUGH" ]; then
     # Delete a row only when its sequence is <= cutoff AND it is named in the
     # extension's eligible snapshot; every other row - including one whose
     # sequence is below cutoff but not in the snapshot - is kept untouched.
-    awk -F '\t' -v cutoff="$ACK_THROUGH" -v seqs="$ELIGIBLE_ROWS_FILE" '
+    # shellcheck disable=SC2016 # awk expands its own fields.
+    _fm_wake_scan_complete_rows -F '\t' -v cutoff="$ACK_THROUGH" -v seqs="$ELIGIBLE_ROWS_FILE" '
       BEGIN { while ((getline line < seqs) > 0) if (line ~ /^[0-9]+$/) keep[line] = 1 }
       NF < 5 || $2 !~ /^[0-9]+$/ || $2 > cutoff || !($2 in keep) { print }
-    ' "$FM_WAKE_QUEUE" > "$DRAIN_TMP" || exit 1
+    ' > "$DRAIN_TMP" || exit 1
     fm_wake_commit_secondmate_stall_receipts_through "$ACK_THROUGH" "$ELIGIBLE_ROWS_FILE" || {
       echo "wake drain: secondmate stall receipt could not be recorded safely" >&2
       exit 1
     }
   else
-    awk -F '\t' -v cutoff="$ACK_THROUGH" -v seqs="$MAIN_ROWS_FILE" '
+    # shellcheck disable=SC2016 # awk expands its own fields.
+    _fm_wake_scan_complete_rows -F '\t' -v cutoff="$ACK_THROUGH" -v seqs="$MAIN_ROWS_FILE" '
       BEGIN { while ((getline line < seqs) > 0) owned[line]=1 }
       NF < 5 || $2 !~ /^[0-9]+$/ || $2 > cutoff || !($2 in owned) { print }
-    ' "$FM_WAKE_QUEUE" > "$DRAIN_TMP" || exit 1
+    ' > "$DRAIN_TMP" || exit 1
     fm_wake_commit_secondmate_stall_receipts_through "$ACK_THROUGH" "$MAIN_ROWS_FILE" || {
       echo "wake drain: secondmate stall receipt could not be recorded safely" >&2
       exit 1
     }
   fi
-  JARVIS_ACKS=$(awk -F '\t' '
+  # shellcheck disable=SC2016 # awk expands its own fields.
+  JARVIS_ACKS=$(_fm_wake_scan_complete_rows -F '\t' '
     FILENAME == ARGV[1] { retained[$2] = 1; next }
     NF >= 5 && $2 ~ /^[0-9]+$/ && !($2 in retained) && $3 == "check" &&
       length($4) == 45 && $4 ~ /^inbox:jarvis-[0-9a-f]+$/ {
         print substr($4, 7)
       }
-  ' "$DRAIN_TMP" "$FM_WAKE_QUEUE") || exit 1
+  ' "$DRAIN_TMP" -) || exit 1
   if [ -n "$JARVIS_ACKS" ]; then
     jarvis_ids=()
     while IFS= read -r jarvis_id; do
@@ -948,12 +960,14 @@ if [ -n "$ACK_THROUGH" ]; then
   HANDOFF_ACK=
   if [ "$ACTOR" = main ] && [ -f "$STATE/.supervision-handoff-pending" ]; then
     HANDOFF_TOKEN=$(cat "$STATE/.supervision-handoff-pending") || exit 1
-    if awk -F '\t' -v key="supervision-handoff:$HANDOFF_TOKEN" '$3 == "check" && $4 == key { found=1 } END { exit !found }' "$FM_WAKE_QUEUE" \
-      && ! awk -F '\t' -v key="supervision-handoff:$HANDOFF_TOKEN" '$3 == "check" && $4 == key { found=1 } END { exit !found }' "$DRAIN_TMP"; then
+    # shellcheck disable=SC2016 # awk expands its own fields.
+    HANDOFF_MATCH=$(_fm_wake_scan_complete_rows -F '\t' -v key="supervision-handoff:$HANDOFF_TOKEN" '$3 == "check" && $4 == key { found=1 } END { if (found) print 1 }') || exit 1
+    if [ -n "$HANDOFF_MATCH" ] && ! awk -F '\t' -v key="supervision-handoff:$HANDOFF_TOKEN" '$3 == "check" && $4 == key { found=1 } END { exit !found }' "$DRAIN_TMP"; then
       HANDOFF_ACK=$HANDOFF_TOKEN
     fi
   fi
-  ACK_REMOVED=$(( $(awk 'END { print NR }' "$FM_WAKE_QUEUE") - $(awk 'END { print NR }' "$DRAIN_TMP") ))
+  QUEUE_ROWS=$(_fm_wake_scan_complete_rows 'END { print NR }') || exit 1
+  ACK_REMOVED=$(( QUEUE_ROWS - $(awk 'END { print NR }' "$DRAIN_TMP") ))
   if [ ! -s "$DRAIN_TMP" ]; then
     fm_recovery_marker_ack "$RECOVERY_MARKER" "$ACK_GENERATION"
     RECOVERY_ACK_STATUS=$?
@@ -972,10 +986,13 @@ if [ -n "$ACK_THROUGH" ]; then
       RECOVERY_ACK_MOVED=true
     fi
   fi
-  if ! _fm_atomic_replace "$DRAIN_TMP" "$FM_WAKE_QUEUE"; then
-    echo "wake drain: acknowledged wakes could not be consumed safely" >&2
-    exit 1
-  fi
+  ACK_REPLACE_STATUS=0
+  _fm_wake_queue_replace_locked "$FM_WAKE_QUEUE_LOCK" "$DRAIN_TMP" "$FM_WAKE_QUEUE" || ACK_REPLACE_STATUS=$?
+  case "$ACK_REPLACE_STATUS" in
+    0) ;;
+    2) echo "wake drain: acknowledged wakes were removed but their removal could not be synced" >&2 ;;
+    *) echo "wake drain: acknowledged wakes could not be consumed safely" >&2; exit 1 ;;
+  esac
   DRAIN_TMP=
   if [ -n "$HANDOFF_ACK" ] && [ "$(cat "$STATE/.supervision-handoff-pending" 2>/dev/null)" = "$HANDOFF_ACK" ]; then
     rm -f "$STATE/.supervision-handoff-pending" || exit 1
@@ -987,6 +1004,7 @@ if [ -n "$ACK_THROUGH" ]; then
   fi
   fm_lock_release "$FM_WAKE_QUEUE_LOCK"
   DRAIN_LOCK_HELD=false
+  [ "$ACK_REPLACE_STATUS" -eq 0 ] || exit 1
   if [ "$ACK_REMOVED" -eq 0 ] && [ "$PRESENTED_MAX" -gt "$ACK_THROUGH" ]; then
     # Nothing at or below the cutoff was this actor's to consume, while a
     # presented row above it is still waiting: the caller acknowledged an
@@ -1012,8 +1030,9 @@ if [ -n "$ACK_THROUGH" ]; then
   exit 0
 fi
 
-if [ ! -s "$FM_WAKE_QUEUE" ]; then
-  : > "$FM_WAKE_QUEUE"
+QUEUE_ROWS=$(_fm_wake_scan_complete_rows 'END { print NR }') || exit 1
+if [ "$QUEUE_ROWS" -eq 0 ]; then
+  [ -e "$FM_WAKE_QUEUE" ] || : > "$FM_WAKE_QUEUE"
   fm_recovery_marker_snapshot "$RECOVERY_MARKER" || true
   RECOVERY_MARKER_TOKEN=$FM_RECOVERY_MARKER_TOKEN
   case "$RECOVERY_MARKER_TOKEN" in
@@ -1087,10 +1106,11 @@ if [ "$ACTOR" = branch ]; then
 else
   ACTOR_ROWS_FILE=$MAIN_ROWS_FILE
 fi
-awk -F '\t' -v seqs="$ACTOR_ROWS_FILE" '
+# shellcheck disable=SC2016 # awk expands its own fields.
+_fm_wake_scan_complete_rows -F '\t' -v seqs="$ACTOR_ROWS_FILE" '
   BEGIN { while ((getline line < seqs) > 0) keep[line]=1 }
   NF >= 5 && ($2 in keep)
-' "$FM_WAKE_QUEUE" > "$DRAIN_VIEW_TMP" || exit 1
+' > "$DRAIN_VIEW_TMP" || exit 1
 RAW_ROWS=$(fm_wake_print_deduped "$DRAIN_VIEW_TMP") || exit "$?"
 rm -f -- "$DRAIN_VIEW_TMP" || exit 1
 DRAIN_VIEW_TMP=

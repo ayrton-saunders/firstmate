@@ -554,12 +554,13 @@ publish_pending() { # task canonical-url record-file
       unanswered:https://github.com/*) reason="$reason unanswered $source $age" ;;
     esac
     fm_lock_acquire_wait "$FM_WAKE_QUEUE_LOCK" || return 1
-    if ! fm_wake_queued_keys_locked check | grep -Fx "contribution-$key" >/dev/null; then
-      fm_wake_append_locked check "contribution-$key" "$reason" || status=1
-      [ "$status" -ne 0 ] || emitted=1
-    fi
-    fm_lock_release "$FM_WAKE_QUEUE_LOCK" || status=1
-    [ "$status" -eq 0 ] || return 1
+    fm_wake_ensure_queued_locked check "contribution-$key" "$reason" || status=$?
+    fm_lock_release "$FM_WAKE_QUEUE_LOCK" || return 1
+    case "$status" in
+      0) emitted=1 ;;
+      1) ;;
+      *) return 1 ;;
+    esac
     jq --arg token "$token" '.notified = ((.notified // []) + [$token] | unique)' "$record" > "$TMP/notified.json"
     mv "$TMP/notified.json" "$record"
     write_record "$task" "$record"

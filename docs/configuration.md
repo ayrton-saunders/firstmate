@@ -2804,10 +2804,13 @@ The mail plane (bin/fm-mail.sh) reads unseen IMAP messages and sends one SMTP me
 
 **Polling and delivery guarantees**
 
-Its `poll` command surfaces each new message as a durable `check: mail <uid>` wake, which is also what the standing received-mail check runs each watcher cycle.
-Poll emission is exactly-once-recovering: a published wake always carries a durable journal record, and a poll interrupted before recording its uid is healed from that journal, so inbound mail is never silently missed.
+The standing received-mail check runs `poll`, which requires Python 3 and surfaces new messages as `check: mail <uid>` wakes under the [shared queue durability rules](watcher-continuity.md#wake-queue-crash-durability).
+The poll records publication in the mail journal before updating the seen cursor.
+On retry, it can repair the cursor from a journal entry even after the wake was acknowledged, or from a matching complete queued wake after syncing the queue.
 
-A duplicate wake is possible if the process is killed between the queue append and the journal write and the drain acknowledges that row before the next poll heals it, or under a triple write fault that leaves a queued row with no durable record; neither case drops mail.
+If the journal write fails, rollback targets only the just-appended sequence, preserving earlier wakes for the same message.
+If publication or rollback durability is uncertain, the poll reports failure and leaves the message eligible for retry or repair on the next poll.
+This can repeat a wake, as can an interruption after append if the drain acknowledges the row before either the journal or the next poll records it.
 
 **Connection and activation**
 
@@ -2840,7 +2843,7 @@ A home that wants mail polled unattended arms the standing check in the live hom
 Arming writes `state/mail.check.sh` and registers it with the watcher's slow-check cadence (`FM_CHECK_INTERVAL`), so the plane's `poll` runs on its own: new mail still surfaces as `check: mail <uid>` wakes from the poll, and the standing check itself also prints a line (and the watcher turns that line into a wake) unless the poll is a proven no-op.
 
 Same-line silence is only for a proven no-op: a successful poll with no new mail, or a repeated identical pre-wake failure that cannot have queued mail.
-A fail-closed poll that already queued a wake, and a timeout, always print so the watcher wakes to drain it.
+A timeout or a poll diagnostic with evidence that a wake was or may have been published prints even when repeated, so the watcher can drain it.
 
 `FM_MAIL_CHECK_BUDGET` (default 15, valid 5..25) bounds one standing poll and is cut down to fit `FM_CHECK_TIMEOUT`.
 `bin/fm-mail-check.sh disarm` removes the standing check.

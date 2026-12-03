@@ -408,18 +408,20 @@ announce_note() {  # <id> <summary>
   fi
   local key="inbox:$id" row="check: captain inbox note $id - $summary" owner
   if [[ "$id" = jarvis-* ]]; then
-    if fm_current_pid owner && inbox_store sync "$INBOX" "$INBOX/$id.note" &&
-      fm_jarvis_locked_store "$FM_WAKE_QUEUE_LOCK" "$owner" separate-wake "$FM_WAKE_QUEUE" && {
-      inbox_store check-wake "$FM_WAKE_QUEUE" "$key" || {
-        [ "$?" -eq 2 ] && FM_JARVIS_WAKE_MARKER_BOUND=2 fm_wake_append_locked check "$key" "$row" &&
-          inbox_store check-wake "$FM_WAKE_QUEUE" "$key"
-      }
-    }; then
-      if [ -f "$STATE/.wake-queue.seq" ]; then
-        inbox_store sync "$STATE/.wake-queue.seq" || status=1
+    local _FM_WAKE_REQUIRE_PYTHON=1
+    if fm_current_pid owner && inbox_store sync "$INBOX" "$INBOX/$id.note"; then
+      if inbox_store check-wake "$FM_WAKE_QUEUE" "$key"; then
+        { [ ! -f "$STATE/.wake-queue.seq" ] || inbox_store sync "$STATE/.wake-queue.seq"; } &&
+          _fm_wake_queue_io "$FM_WAKE_QUEUE_LOCK" sync "$FM_WAKE_QUEUE" || status=1
+      elif [ "$?" -eq 2 ]; then
+        FM_JARVIS_WAKE_MARKER_BOUND=2 fm_wake_append_locked check "$key" "$row" &&
+          inbox_store check-wake "$FM_WAKE_QUEUE" "$key" || status=1
+      else
+        status=1
       fi
-      [ "$status" -eq 0 ] && inbox_store sync "$FM_WAKE_QUEUE" &&
+      if [ "$status" -eq 0 ]; then
         fm_jarvis_locked_store "$FM_WAKE_QUEUE_LOCK" "$owner" mark "$INBOX" "$id" || status=1
+      fi
     else
       status=1
     fi

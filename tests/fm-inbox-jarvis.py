@@ -211,15 +211,32 @@ finally:
 assert b'inbox:' not in (state/'.wake-queue').read_bytes()
 call('jarvis-expire', want='cleaned')
 assert not marker_scratch.exists()
-(state/'.wake-queue').write_bytes(b'123\t')
-with ThreadPoolExecutor(3) as pool:
-    jobs = [pool.submit(call, 'bridge-submit', a, data=packet, want='announced') for _ in range(2)]
-    pool.submit(call, 'jarvis-expire', want='cleaned').result()
-    assert all(j.result()['receipt'] == first for j in jobs)
-partial, repaired = (state/'.wake-queue').read_bytes().splitlines(keepends=True)
-assert partial == b'123\t\n' and repaired.endswith(b'\n')
+(state/'.wake-queue').write_bytes(f'123\t999\tcheck\tinbox:{first}\ttorn payload'.encode())
+sync_fault = home/'sync-fault'
+sync_fault.mkdir()
+launcher = sync_fault/'python3'
+launcher.write_text(f'''#!/bin/sh
+if [ "${{3:-}}" = pass ] && [ "${{FM_TEST_PROBE_FAIL:-}}" = 1 ]; then exit 1; fi
+case "${{2:-}}:${{3:-}}:${{4:-}}" in
+    */fm_jarvis_store.py:sync:*/.wake-queue.seq|-c:*:sync)
+        if [ "${{FM_TEST_PROBE_FAIL:-}}" != 1 ]; then exit 1; fi ;;
+esac
+exec {shlex.quote(sys.executable)} "$@"
+''')
+launcher.chmod(0o700)
+env['PATH'] = f'{sync_fault}:{original_path}'
+try:
+    with ThreadPoolExecutor(3) as pool:
+        jobs = [pool.submit(call, 'bridge-submit', a, data=packet, want='announced') for _ in range(2)]
+        pool.submit(call, 'jarvis-expire', want='cleaned').result()
+        assert all(j.result()['receipt'] == first for j in jobs)
+finally:
+    env['PATH'] = original_path
+repaired, = (state/'.wake-queue').read_bytes().splitlines(keepends=True)
+assert repaired.endswith(b'\n')
 epoch, seq, kind, key, payload = repaired.split(b'\t')
-assert epoch.isdigit() and seq.isdigit() and kind == b'check' and key == f'inbox:{first}'.encode()
+assert epoch.isdigit() and seq != b'999' and seq.isdigit() and kind == b'check' and key == f'inbox:{first}'.encode()
+assert payload.startswith(f'check: captain inbox note {first} - '.encode())
 assert b'fixture content' not in payload
 assert len(list(inbox.glob('*.note'))) == 1
 
@@ -233,7 +250,7 @@ with open(os.devnull, 'wb') as sink:
 assert p.returncode == 0 and not p.stderr
 lost_note = call('bridge-submit', lost, data=lost_packet, want='announced')['receipt']
 assert len(list(inbox.glob('*.note'))) == 2
-assert len((state/'.wake-queue').read_bytes().splitlines()) == 3
+assert len((state/'.wake-queue').read_bytes().splitlines()) == 2
 slots = json.loads((spool/lost_note/'request'/'manifest.json').read_bytes())['files']
 assert [f['name'] for f in slots] == ['review_only.pdf', 'review_only.pdf', 'compressed.zip', short_pdf_name]
 assert len({f['slot'] for f in slots}) == 4
@@ -241,9 +258,21 @@ assert (spool/lost_note/'request'/slots[-1]['slot']).read_bytes() == pdf[2]
 
 queue = state/'.wake-queue'
 old_row = repaired.replace(payload, b'older warning text\n', 1)
-queue.write_bytes(queue.read_bytes().replace(repaired, old_row, 1))
+queue.write_bytes(queue.read_bytes().replace(repaired, old_row, 1) + b'123\t999\t')
 (inbox/'.announced'/first).unlink()
 queued = queue.read_bytes()
+env['PATH'] = f'{sync_fault}:{original_path}'
+try:
+    env['FM_TEST_PROBE_FAIL'] = '1'
+    call('bridge-submit', a, data=packet, want='saved-not-announced')
+    assert not (inbox/'.announced'/first).exists()
+    assert queue.read_bytes() == queued
+    env.pop('FM_TEST_PROBE_FAIL')
+    call('bridge-submit', a, data=packet, want='saved-not-announced')
+    assert queue.read_bytes() == queued
+finally:
+    env.pop('FM_TEST_PROBE_FAIL', None)
+    env['PATH'] = original_path
 call('bridge-submit', a, data=packet, want='announced')
 assert queue.read_bytes() == queued
 (inbox/'.announced'/first).unlink()
@@ -794,8 +823,8 @@ cursor = json.loads(run('receipts', '--all-replies').stdout)['reply_cursor']
 commit_started = home/'commit-started'
 commit_continue = home/'commit-continue'
 python.write_text(f'''#!/bin/sh
-if [ "${{3:-}}" = guarded ] && [ "${{6:-}}" = commit ] && [ "${{8:-}}" = {shlex.quote(str(inbox/'.replies'/interrupted_note))} ]; then
-    kill -KILL "$(cat "${{5%.steal}}/pid")" || exit 1
+if [ "${{3:-}}" = guarded ] && [ "${{4:-}}" = commit ] && [ "${{6:-}}" = {shlex.quote(str(inbox/'.replies'/interrupted_note))} ]; then
+    kill -KILL "$(cat "${{8%.steal}}/pid")" || exit 1
     touch {shlex.quote(str(commit_started))}
     while [ ! -f {shlex.quote(str(commit_continue))} ]; do sleep 0.05; done
 fi

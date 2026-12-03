@@ -210,13 +210,27 @@ The recovery-episode contract below owns once-per-generation announcement.
 A handling successor does not re-announce the predecessor-delivered wake while its handling handoff remains open.
 It enters its poll loop immediately and keeps scanning signals, stale panes, and checks.
 An external durable append still republishes that episode as pending downtime, so the successor surfaces it whether the prior handling turn is still running or has acknowledged its rows.
-The append numbers past every queued row, so a lost or malformed sequence counter cannot let an outstanding acknowledgement consume it.
-Once those rows are acknowledged, a later append that repeats one byte for byte still opens a new recovery generation, which the successor recovers.
+Once the inherited rows are acknowledged, a later append that repeats one byte for byte still opens a new recovery generation, which the successor recovers.
 Notification never consumes rows; sequence-bound, per-actor acknowledgement remains the owner of consumption.
 After the supervision host finishes a handled turn, it settles the successor handoff under the durable-queue and recovery-marker locks.
 Any row left for main then becomes a recoverable downtime episode, including one appended after the predecessor closed but before the successor initialized or the host confirmed its handoff.
 The successor closes once with the recovery wake only while that row is still queued; this is how a captain inbox note reaches main during handling-successor startup or while the host is parked on the handled wake's successor.
 When the host instead hands the accepted close back to main and leaves that successor running, it republishes the episode as announced downtime, because the close it hands back is that episode's delivery; the successor therefore does not announce it again, while a later durable append still opens a pending episode it recovers.
+
+### Wake queue crash durability
+
+Only newline-terminated rows are eligible for presentation, routing, or acknowledgement.
+An append repairs an unterminated tail before writing, and a queue rewrite does not carry that tail forward.
+The append numbers past every complete queued row, so a lost or malformed sequence counter cannot let an outstanding acknowledgement consume the new row.
+On the Python path, the writer syncs the queue's end before reusing it and persists the sequence counter before publishing the new row.
+Appends and replacements (acknowledgement, retirement, pruning, and mail rollback) sync file contents and sync the parent directory where supported; macOS also attempts a device flush after the directory sync.
+Directory-entry durability is best effort on native Windows and on filesystems that reject directory fsync.
+Shell-only installs still repair torn tails and publish and consume wakes, but without the crash-durability guarantee.
+An interrupted Python startup probe fails the operation instead of selecting the shell fallback.
+On paths where a shell holds the writer guard while a child mutates the queue, killing that shell mid-mutation can let its child finish after the lock is released.
+Crash durability does not cover that child racing the next writer.
+
+The [queue regressions](../tests/fm-wake-queue.test.sh) cover torn tails, failed reads, and injected sync failures before and after publication.
 
 ### Manual recovery and other harnesses
 
@@ -251,7 +265,7 @@ Its ordinary arm check still announces a never-announced generation, including o
 
 ### Generation reuse
 
-An ordinary watcher close attempts to publish downtime, and every durable queue append publishes it.
+An ordinary watcher close attempts to publish downtime, and a queue append publishes generation-bound downtime before writing the row so an interrupted handling turn remains recoverable.
 A watcher closing to resurface the recovery it found at its start preserves the existing marker instead, while a handling successor resurfacing a later row publishes downtime like any close.
 If EXIT cleanup cannot acquire the downtime-marker lock within its bound, it retains the stale singleton for the next arm to publish the missing downtime before clearing that lock (see [Grace, beacon, and stop signals](#grace-beacon-and-stop-signals)).
 A downtime republication of a pending episode reuses its generation.
@@ -322,14 +336,14 @@ A main drain with nothing of its own left, and a live grant still holding the qu
 
 ### Structurally unusable rows
 
-A row that lost the five appended fields or its numeric sequence can never be claimed, presented, or named by an `--ack-through` cutoff.
+A newline-terminated row missing the five required fields or a numeric sequence can never be claimed, presented, or named by an `--ack-through` cutoff.
 A main drain retires such a row under the queue lock.
 It reports how many it removed, together with those rows verbatim, bounded to the first 20 and a count of the rest, because the queue was their only durable record.
 A branch drain never retires them, because a grant can only name sequences that were structurally valid when it was published.
 
-A retirement that cannot be read or written is reported and never fails the drain.
-The rows that remain usable are still presented with their acknowledgement command, and the unusable ones stay queued for a later drain to retire.
-Failing the whole drain would strand the usable rows too.
+A failed retirement rewrite leaves the unusable rows queued for a later retry without blocking presentation of the usable rows.
+If the replacement is visible but could not be synced, the drain reports that uncertainty and continues with the usable rows.
+A queue read failure is not an empty queue: the drain cannot claim or present rows from a failed scan.
 
 ### Acknowledgement cutoffs
 
@@ -342,8 +356,8 @@ A main acknowledgement first claims every unreserved row at or below its cutoff,
 It leaves a row above the cutoff that arrived after presentation unowned, so an away-session grant can still take it rather than handing every later wake back to main.
 
 Every settled branch prompt releases any residual grant.
-So an omitted or failed acknowledgement leaves the durable row available to a later main drain.
-A successful acknowledgement has already removed it.
+An omitted acknowledgement or one that fails before queue replacement leaves the row available to a later main drain.
+If the replacement is visible but could not be synced, acknowledgement finishes claim and handoff cleanup, then reports the uncertain removal and exits nonzero.
 
 An acknowledgement can remove none of the actor's rows while a presented row above the cutoff still waits.
 Such an acknowledgement is reported as having acknowledged nothing, together with the exact `--ack-through` and `--recovery-generation` command for that presented row.

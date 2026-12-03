@@ -283,15 +283,15 @@ mail_record_evidence() {
 }
 
 mail_rollback_wake_locked() {
-  # Remove a just-appended wake row plus any partial journal/cursor evidence.
+  # Remove a just-appended wake row plus any partial journal evidence.
   # Runs under the held FM_WAKE_QUEUE_LOCK, so the rewrite cannot race an
   # acknowledgement. The journal entry is removed FIRST and required: deleting
   # the wake row while a journal entry survives would let the next heal mark
   # the uid surfaced without a wake. If the journal cannot be verified and
   # cleaned, fail the rollback so the row stays queued and is delivered -
   # never suppressed.
-  local wake_key=$1 generation=$2 id=$3 clean_key tmp jtmp
-  clean_key=$(printf '%s' "$wake_key" | fm_wake_clean_field)
+  local sequence=$1 generation=$2 id=$3 tmp jtmp replace_rc=0
+  case "$sequence" in ''|*[!0-9]*) return 2 ;; esac
   # Journal evidence: only when this uid has an entry must it be removed now.
   # When the journal is unwritable (the usual reason both records failed) no
   # entry exists and there is nothing to clean.
@@ -312,26 +312,20 @@ mail_rollback_wake_locked() {
   # Queue row: remove it (required) so nothing ackable survives without a
   # durable record.
   tmp=$(mktemp "$FM_WAKE_QUEUE.rollback.XXXXXX") || return 1
-  if ! awk -F '\t' -v key="$clean_key" '
-    NF >= 5 && $3 == "check" && $4 == key { next }
+  # shellcheck disable=SC2016 # awk expands its own fields.
+  if ! _fm_wake_scan_complete_rows -F '\t' -v sequence="$sequence" '
+    NF >= 5 && "s" $2 == "s" sequence { next }
     { print }
-  ' "$FM_WAKE_QUEUE" > "$tmp"; then
+  ' > "$tmp"; then
     rm -f -- "$tmp"
     return 1
   fi
   chmod 0600 "$tmp" 2>/dev/null || true
-  if ! mv -f -- "$tmp" "$FM_WAKE_QUEUE"; then
+  _fm_wake_queue_replace_locked "$FM_WAKE_QUEUE_LOCK" "$tmp" "$FM_WAKE_QUEUE" || replace_rc=$?
+  if [ "$replace_rc" -ne 0 ]; then
     rm -f -- "$tmp"
-    return 1
+    return "$replace_rc"
   fi
-  # Cursor record: best-effort; a surviving cursor line only means already
-  # surfaced, which the heal tolerates.
-  if grep -vx -e "$id" "$CURSOR" > "$CURSOR.tmp.$$" 2>/dev/null; then
-    if mv -f -- "$CURSOR.tmp.$$" "$CURSOR" 2>/dev/null; then
-      :
-    fi
-  fi
-  rm -f -- "$CURSOR.tmp.$$"
   return 0
 }
 
@@ -342,28 +336,16 @@ wake_for() {
   # stale wake key. The wake row is appended first, then the evidence records;
   # the drain acknowledges and deletes consumed rows only under the same lock,
   # so it can never remove our wake between the surface and the uid record.
-  # A journal entry therefore always means the wake was published - a mail is
-  # never silently suppressed. If no durable record can be written the row is
-  # rolled back for a clean retry, and only when the journal, the cursor, and
-  # the queue rewrite all fail does the poll fail closed, accepting a possible
-  # duplicate over a lost mail.
-  #
-  # The one irreducible residual is a kill in the microseconds between the
-  # queue append and the journal write, followed by the drain acknowledging the
-  # row before the next poll heals it: neither the journal nor the cursor then
-  # holds the uid, and the next poll wakes the mail again. A possible duplicate
-  # (never a missed mail) is the deliberate, bounded tradeoff for keeping the
-  # durable record write on the same held lock as the publish.
+  # For operator-facing retry guarantees, see docs/configuration.md (Mail plane).
   #
   # Returns:
-  #   0 - the wake row was appended and a durable uid record landed.
-  #   1 - the wake row was appended and rolled back; nothing was delivered.
-  #   2 - the wake row survived with no durable record (fail-closed); the drain
-  #       delivers it and the next poll's heal records the uid.
-  #   3 - the wake row was never appended; nothing was delivered.
-  #   4 - the wake was delivered but the optional retry-id cleanup failed.
+  #   0 - the wake was published and journaled.
+  #   1 - the wake row was removed or rollback durability is uncertain; retry.
+  #   2 - a wake may be queued without journal evidence; retry or heal.
+  #   3 - lock acquisition or append failed without a recognized uncertainty status.
+  #   4 - the wake was published but the optional retry-id cleanup failed.
   local generation=$1 id=$2 summary=$3 retry_id=${4:-} lib="$SCRIPT_DIR/fm-wake-lib.sh" status=0 tag=""
-  local wake_key="mail:$id"
+  local wake_key="mail:$id" rollback_rc=0
   [ -n "$retry_id" ] && tag=retry
   if [ -n "$generation" ]; then
     wake_key="mail:$generation/$id"
@@ -375,30 +357,42 @@ wake_for() {
   # shellcheck source=bin/fm-wake-lib.sh
   # shellcheck disable=SC1091
   . "$lib"
-  fm_lock_acquire_wait "$FM_WAKE_QUEUE_LOCK"
-  if fm_wake_append_locked check "$wake_key" "check: mail $id - $summary"; then
-    if mail_record_evidence "$generation" "$id" "$tag"; then
-      :
-    elif mail_rollback_wake_locked "$wake_key" "$generation" "$id"; then
-      echo "fm-mail: wake for $id rolled back (journal and cursor writes failed); retried on next poll" >&2
-      status=1
-    elif mail_record_evidence "$generation" "$id" "$tag"; then
-      echo "fm-mail: wake for $id durably recorded after the queue rewrite failed" >&2
-    else
-      echo "fm-mail: wake for $id could not be rolled back or durably recorded; the wake stays queued and the next poll heals it - a possible duplicate, never a lost mail" >&2
-      status=2
+  local append_rc=0
+  fm_lock_acquire_wait "$FM_WAKE_QUEUE_LOCK" || return 3
+  fm_wake_append_locked check "$wake_key" "check: mail $id - $summary" || append_rc=$?
+  if [ "$append_rc" -eq 0 ]; then
+    if ! mail_record_evidence "$generation" "$id" "$tag"; then
+      mail_rollback_wake_locked "$FM_WAKE_APPEND_SEQUENCE" "$generation" "$id" || rollback_rc=$?
+      case "$rollback_rc" in
+        0)
+          echo "fm-mail: wake for $id rolled back (journal and cursor writes failed); retried on next poll" >&2
+          status=1 ;;
+        2)
+          echo "fm-mail: wake rollback durability is uncertain for $id; retried on next poll" >&2
+          status=1 ;;
+        *)
+          if mail_record_evidence "$generation" "$id" "$tag"; then
+            echo "fm-mail: wake for $id durably recorded after the queue rewrite failed" >&2
+          else
+            echo "fm-mail: wake for $id could not be rolled back or durably recorded; the next poll will heal or retry it - a possible duplicate, never a lost mail" >&2
+            status=2
+          fi ;;
+      esac
     fi
+  elif [ "$append_rc" -eq 4 ]; then
+    echo "fm-mail: wake append durability is uncertain for $id; the next poll will heal or retry it" >&2
+    status=2
   else
     echo "fm-mail: wake append failed for $id; retried on next poll" >&2
     status=3
   fi
   # A recovered uid must stay retry-eligible until the wake is durably
-  # published, so the retry record is cleared only after a successful append.
+  # published, so the retry record is cleared only after publication is recorded.
   # This removes the kill-window between "retry removed" and "wake published"
   # that could strand recovered metadata: the uid would be cursor-recorded from
   # the earlier degraded wake but no longer in the retry set, so later polls
   # would never re-fetch it.
-  if { [ "$status" -eq 0 ] || [ "$status" -eq 2 ]; } && [ -n "$retry_id" ]; then
+  if [ "$status" -eq 0 ] && [ -n "$retry_id" ]; then
     if ! mail_retry_remove "$retry_id"; then
       echo "fm-mail: could not clear retry for recovered $retry_id after publish; retried on next poll" >&2
       status=4
@@ -420,20 +414,13 @@ mail_heal() {
   # write then proves THIS home emitted it, and the cursor record finally
   # declares the uid surfaced. Each phase is healed from durable evidence:
   #
-  # 1. Journal heal - a journal entry is proof a wake was published, written
-  #    immediately after a successful wake append under the same lock. It
-  #    survives the fleet drain's ack (which physically removes consumed wake
-  #    rows from the queue), so a poll killed after appending its wake but
-  #    before recording the uid is recovered even when the drain already
-  #    acknowledged that wake: the uid is recorded without re-waking, never
-  #    duplicate.
-  # 2. Queue heal - a queued wake whose uid is absent from the cursor (kill in
-  #    the tiny gap between wake append and journal write) is likewise recorded
-  #    without re-waking.
+  # Journal evidence survives acknowledgement, but only if the journal write
+  # landed. Otherwise queue evidence must still exist and be synced before the
+  # cursor can use it.
   # Both are generation-scoped: only evidence matching the CURRENT mailbox
   # generation is healed, so a legacy key or a stale prior-generation wake can
   # never mark a reused numeric uid as surfaced in the new mailbox.
-  local generation=$1 jgen juid jtag keyrest keygen keyuid heal_ok=0
+  local generation=$1 jgen juid jtag heal_ok=0 uids uid
   if [ -s "$WOKEN" ]; then
     while IFS=$'\t' read -r jgen juid jtag; do
       [ -n "$juid" ] || continue
@@ -454,6 +441,19 @@ mail_heal() {
       mail_prune_journal || true
     fi
   fi
+  uids=$(mail_queued_evidence "$generation") || return 1
+  while IFS= read -r uid; do
+    [ -n "$uid" ] || continue
+    printf '%s\n' "$uid" >> "$CURSOR" || heal_ok=1
+  done <<< "$uids"
+  return "$heal_ok"
+}
+
+mail_queued_evidence() (
+  local generation=$1 keys k keyrest keygen keyuid uids=
+  fm_lock_acquire_wait "$FM_WAKE_QUEUE_LOCK" || return 1
+  trap 'fm_lock_release "$FM_WAKE_QUEUE_LOCK"' EXIT
+  keys=$(fm_wake_queued_keys_locked check) || return 1
   while IFS= read -r k; do
     keyrest="${k#mail:}"
     [ "$keyrest" = "$k" ] && continue
@@ -466,15 +466,13 @@ mail_heal() {
     [ -z "$keyuid" ] && continue
     [ "$keygen" != "$generation" ] && continue
     if ! mail_seen "$keyuid"; then
-      if printf '%s\n' "$keyuid" >> "$CURSOR"; then
-        :
-      else
-        heal_ok=1
-      fi
+      uids+="$keyuid"$'\n'
     fi
-  done < <(fm_wake_queued_keys check 2>/dev/null || true)
-  return "$heal_ok"
-}
+  done <<< "$keys"
+  [ -n "$uids" ] || return 0
+  _fm_wake_queue_io "$FM_WAKE_QUEUE_LOCK" sync "$FM_WAKE_QUEUE" || return 1
+  printf '%s' "$uids"
+)
 
 mail_poll() {
   # List unseen mail (uid,date,from,subj,status) plus the mailbox generation
@@ -486,6 +484,7 @@ mail_poll() {
   # interrupted run can never lose a mail. wake_for owns the remaining
   # kill-window duplicate residual.
   local list generation first_line uid fr subj status woke=0 need_wake line wake_rc=0
+  local _FM_WAKE_REQUIRE_PYTHON=1
   if [ ! -f "$SCRIPT_DIR/fm-wake-lib.sh" ]; then
     echo "fm-mail: $SCRIPT_DIR/fm-wake-lib.sh missing; cannot poll" >&2
     return 1
@@ -566,9 +565,7 @@ mail_poll() {
       # Wake first, then record, then clear retry eligibility: the wake append,
       # journal, cursor commit, and retry-record removal all happen together
       # under the wake-queue lock inside wake_for (so no drain ack can split
-      # them), and a failure stops the poll so the next run retries. A kill
-      # before the append leaves nothing and the next poll retries; a kill
-      # after the append is healed above without re-waking.
+      # them), and a failure stops the poll so the next run heals or retries.
       # Reaching the per-poll wake cap stops the loop: the remaining unseen
       # mail stays out of the cursor and surfaces on the next poll, so a flood
       # bounds the durable wake queue instead of flooding firstmate.

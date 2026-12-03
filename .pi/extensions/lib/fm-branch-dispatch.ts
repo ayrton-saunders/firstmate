@@ -378,7 +378,7 @@ export function scopeForUnreadWake(state: string, heartbeat: boolean, afk = fals
     return UNSAFE_SCOPE;
   }
 
-  const rows = queue.split(/\r?\n/).filter((line) => line.length > 0);
+  const rows = queue.split(/\r?\n/).slice(0, -1).filter((line) => line.length > 0);
   if (rows.length === 0) return EMPTY_SCOPE;
 
   const projects = new Set<string>();

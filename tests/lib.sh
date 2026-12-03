@@ -234,6 +234,26 @@ fm_test_pid_identity() {
     '. "$1"; fm_pid_identity "$2"' _ "$ROOT/bin/fm-wake-lib.sh" "$pid"
 }
 
+# Mail fixtures stub the transport script on PATH, not the interpreter used
+# by the actual queue I/O. Forward other Python invocations to the real tool.
+fm_test_isolate_mail_python_stub() {
+  FM_TEST_REAL_PYTHON=$(command -v python3) || fail 'python3 required for mail fixtures'
+  export FM_TEST_REAL_PYTHON
+  # shellcheck disable=SC2329 # Invoked by child Bash processes after export.
+  python3() {
+    case "$1" in
+      */fm-mail.py)
+        if command -v fm-test-mail-python3 >/dev/null; then
+          fm-test-mail-python3 "$@"
+        else
+          "$FM_TEST_REAL_PYTHON" "$@"
+        fi ;;
+      *) "$FM_TEST_REAL_PYTHON" "$@" ;;
+    esac
+  }
+  export -f python3
+}
+
 FM_TEST_OWNER_IDENTITY=$(fm_test_pid_identity "$$") || {
   printf 'could not identify fixture owner process %s\n' "$$" >&2
   return 1

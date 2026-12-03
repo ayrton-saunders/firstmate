@@ -100,6 +100,7 @@ So `clear` or `compact` cannot skip startup sweeps after a truncated run.
 
 So a proven `clear` or `compact` re-emit re-verifies ownership and proceeds.
 A lock another live session took meanwhile still produces the ordinary read-only digest.
+The read-only digest leaves the wake queue untouched and reports its count as unavailable if the queue could not be read.
 
 The [`bin/fm-lock.sh` header](../bin/fm-lock.sh) owns claim-lock recovery and refusal behavior.
 If startup names an unreclaimable lock directory, inspect the reported path's contents and permissions before retrying.

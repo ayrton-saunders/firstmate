@@ -19,6 +19,7 @@ set -u
 # shellcheck source=tests/lib.sh
 . "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
 
+fm_test_isolate_mail_python_stub
 CHECK="$ROOT/bin/fm-mail-check.sh"
 TMP_ROOT=$(fm_test_tmproot fm-mail-check)
 
@@ -63,8 +64,8 @@ enter_mailbox() {
   mkdir -p "$home/bin" "$FAKEBIN"
   [ -e "$home/bin/fm-wake-lib.sh" ] || ln -s "$ROOT/bin/fm-wake-lib.sh" "$home/bin/fm-wake-lib.sh"
   [ -e "$home/bin/fm-path-lib.sh" ] || ln -s "$ROOT/bin/fm-path-lib.sh" "$home/bin/fm-path-lib.sh"
-  printf '%s\n' "$generator" > "$FAKEBIN/python3"
-  chmod +x "$FAKEBIN/python3"
+  printf '%s\n' "$generator" > "$FAKEBIN/fm-test-mail-python3"
+  chmod +x "$FAKEBIN/fm-test-mail-python3"
 }
 
 FAKEBIN="$TMP_ROOT/fakebin"
@@ -385,35 +386,77 @@ printf "77\\t2026-09-05T00:00:00Z\\tfrom@x\\tHello\\tretry\\n"'
   pass "fm-mail-check: a repeated status-4 fail-closed poll still wakes"
 }
 
-test_repeated_status2_stays_queued_still_wakes() {
-  # Status 2: the wake stays queued with no durable record and no woke-for line.
-  # A second identical diagnostic must still print.
-  local tmpbin home out check_bin
-  tmpbin="$TMP_ROOT/repeat-status2/bin"
-  home="$TMP_ROOT/repeat-status2/home"
-  mkdir -p "$tmpbin" "$home/state"
-  check_bin="$tmpbin/fm-mail-check.sh"
-  cp "$ROOT/bin/fm-mail-check.sh" "$tmpbin/"
-  for lib in fm-timeout-lib.sh fm-pr-lib.sh fm-role-lib.sh fm-line-cap-lib.sh fm-check-lib.sh; do
-    [ -e "$tmpbin/$lib" ] || ln -s "$ROOT/bin/$lib" "$tmpbin/$lib"
-  done
-  cat > "$tmpbin/fm-mail.sh" <<EOF
+test_repeated_possible_publication_still_wakes() {
+  local home queue fault diagnostic real_cat attempt
+  real_cat=$(command -v cat) || fail 'cat required for rollback fault fixture'
+  for fault in rollback append; do
+    home=$(make_home "repeat-$fault-failure")
+    queue="$home/state/.wake-queue"
+    write_env "$home"
+    enter_mailbox "$home" \
+      'printf "uidvalidity\\t90009\\n9\\t2026-09-05T00:00:00Z\\tfrom@x\\tHello\\n"'
+    printf 'uidvalidity=90009\n' > "$home/state/.mail-seen"
+    : > "$home/state/.mail-woken"
+    chmod 0400 "$home/state/.mail-woken"
+    case "$fault" in
+      rollback) diagnostic='wake for 9 could not be rolled back or durably recorded' ;;
+      append) diagnostic='wake append durability is uncertain for 9' ;;
+    esac
+    cat > "$FAKEBIN/cat" <<'SH'
 #!/usr/bin/env bash
-printf '1\t1\tcheck\tmail:9\tcheck: mail 9 - stays queued\\n' >> "\$FM_HOME/state/.wake-queue"
-echo "fm-mail: wake for 9 could not be rolled back or durably recorded; the wake stays queued and the next poll heals it - a possible duplicate, never a lost mail" >&2
-exit 1
-EOF
-  chmod +x "$tmpbin/fm-mail.sh"
+if [ "$FM_MAIL_FAULT" = rollback ] && [ "${2:-}" = "$FM_HOME/state/.wake-queue" ] && [ -s "$2" ]; then
+  chmod 0200 "$2"
+  exit 1
+fi
+exec "$FM_REAL_CAT" "$@"
+SH
+    cat > "$FAKEBIN/python3" <<'SH'
+#!/usr/bin/env bash
+if [ "$FM_MAIL_FAULT" != append ] || [ "${4:-}" != append ]; then
+  exec "$FM_REAL_PYTHON" "$@"
+fi
+exec "$FM_REAL_PYTHON" -I -c '
+import errno, os, sys
+code = sys.argv.pop(1)
+queue = sys.argv[2]
+real_sync = os.fsync
+initial_size = os.stat(queue).st_size
+if os.name != "nt":
+    import fcntl
+    if hasattr(fcntl, "F_FULLFSYNC"):
+        del fcntl.F_FULLFSYNC
 
-  out="$home/out1.txt"
-  run_check "$home" "$out" "$check_bin"
-  assert_contains "$(cat "$out")" "the wake stays queued" "the first status-2 poll reports that the wake stays queued"
+def sync(fd):
+    info = os.fstat(fd)
+    if info.st_size > initial_size and os.path.samestat(info, os.stat(queue)):
+        raise OSError(errno.EIO, "injected append sync failure")
+    return real_sync(fd)
 
-  out="$home/out2.txt"
-  run_check "$home" "$out" "$check_bin"
-  assert_contains "$(cat "$out")" "the wake stays queued" "a repeated status-2 poll still prints so the queued mail is not stranded"
-  [ "$(wc -l < "$out" | tr -d '[:space:]')" = 1 ] || fail "the repeat report is exactly one line: $(cat "$out")"
-  pass "fm-mail-check: a repeated status-2 stays-queued poll still wakes"
+def truncate(fd, size):
+    os.chmod(queue, 0o200)
+    raise OSError(errno.EIO, "injected rollback truncation failure")
+
+os.fsync = sync
+os.ftruncate = truncate
+exec(code)
+' "$3" "${@:4}"
+SH
+    chmod +x "$FAKEBIN/cat" "$FAKEBIN/python3"
+    for attempt in 1 2; do
+      : > "$queue"
+      run_check "$home" "$home/out$attempt" "$CHECK" FM_MAIL_FAULT="$fault" \
+        FM_REAL_CAT="$real_cat" FM_REAL_PYTHON="$FM_TEST_REAL_PYTHON" FM_TEST_REAL_PYTHON="$FAKEBIN/python3"
+      [ ! -r "$queue" ] || fail "$fault fixture did not hide the queue: $(< "$home/out$attempt")"
+      [ ! -s "$home/state/.mail-woken" ] || fail 'fixture must leave no new journal evidence'
+      chmod 0600 "$queue"
+      assert_contains "$(< "$queue")" 'check: mail 9 - mail from from@x - Hello' 'the failed poll leaves a complete mail wake'
+      assert_contains "$(< "$home/out$attempt")" "mail: $diagnostic" 'each potentially publishing failure rings the watcher'
+      [ "$(wc -l < "$home/out$attempt" | tr -d '[:space:]')" = 1 ] || fail 'each report must be exactly one line'
+    done
+    cmp -s "$home/out1" "$home/out2" || fail 'repeat fixture must generate the identical diagnostic'
+    rm -f -- "$FAKEBIN/cat" "$FAKEBIN/python3"
+  done
+  pass 'fm-mail-check: repeated publication uncertainty still rings without readable evidence'
 }
 
 test_repeated_heal_failure_stays_silent() {
@@ -467,7 +510,7 @@ test_unconfigured_home_is_reported_once
 test_slow_poll_times_out_and_is_reported
 test_fail_closed_poll_after_wake_reports_the_failure
 test_repeated_status4_fail_closed_still_wakes
-test_repeated_status2_stays_queued_still_wakes
+test_repeated_possible_publication_still_wakes
 test_repeated_failure_that_queued_new_mail_still_wakes
 test_large_poll_output_is_drained
 test_repeated_timeout_still_wakes
