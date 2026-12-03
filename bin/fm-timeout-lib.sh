@@ -31,12 +31,14 @@
 #       command on every mechanism. The timeout and bash mechanisms background
 #       the command and restore that redirected stdin afterwards; they do not
 #       attach a terminal, and a closed stdin does not fail the call.
-#       On caller INT/HUP/TERM, the Perl fallback reaps its command group with
-#       up to 0.2s TERM-to-KILL grace, then restores traps active in the current
-#       process and redelivers the signal. In a command substitution, inherited
-#       but inactive parent handlers stay disabled. If the caller continues,
-#       it returns 128+n.
-#       Its deadline and cleanup grace use a monotonic clock.
+#       Outside fm-test-run's owned-worker mode, on caller INT/HUP/TERM the
+#       Perl fallback reaps its command group with up to 0.2s TERM-to-KILL
+#       grace, then restores traps active in the current process and redelivers
+#       the signal. In a command substitution, inherited but inactive parent
+#       handlers stay disabled. If the caller continues, it returns 128+n.
+#       The Perl fallback uses a monotonic clock for its deadline and grace.
+#       For owned workers, see the fm-test-run.sh header for interruption
+#       cleanup and its limits.
 #
 #   fm_exec_timed <seconds> <grace-seconds> <command> [args...]
 #       Replaces the calling shell with the bounded command, so it must be the
@@ -154,6 +156,14 @@ fm_run_bash_timeout() {
   child_pid=$!
   (
     set +m
+    if [ -n "${fm_timeout_owned_work:-}" ]; then
+      cd "$fm_timeout_owned_work" || exit 1
+      while [ -f admit ]; do
+        if [ -f timeout-owner ] && IFS= read -r <timeout-owner; then break; fi
+        sleep 0.01
+      done
+      [ -f admit ] || exit 1
+    fi
     sleep "$seconds"
     printf 'expired\n' > "$deadline_status"
     kill -TERM -- "-$child_pid" 2>/dev/null || true
@@ -163,6 +173,12 @@ fm_run_bash_timeout() {
   ) &
   watchdog_pid=$!
   [ "$monitor_was_on" -eq 1 ] || set +m
+  if [ -n "${fm_timeout_owned_work:-}" ] &&
+      ! register_timeout_group "$fm_timeout_owned_work" "$watchdog_pid" timeout-owner; then
+    kill -TERM -- "-$watchdog_pid" 2>/dev/null || kill "$watchdog_pid" 2>/dev/null || true
+    wait "$watchdog_pid" 2>/dev/null || true
+    return 1
+  fi
 
   if wait "$child_pid" 2>/dev/null; then
     command_rc=0
@@ -240,31 +256,34 @@ fm_run_timed() {  # <seconds> <command...>
       fm_run_external_timeout "$timeout_path" "$seconds" "$@"
       ;;
     perl)
-      local saved_traps='' caller_trap signal runner_pid='' interrupted='' runner_rc monitor_was_on=0
-      # Bash 4.3+ drops inherited inactive trap strings on any trap change.
-      # Older Bash retains them across a reset, so save only strings it clears.
-      trap - KILL
-      for signal in INT HUP TERM; do
-        caller_trap=$(trap -p "$signal")
-        trap - "$signal"
-        if [ "$caller_trap" != "$(trap -p "$signal")" ]; then
-          saved_traps="$saved_traps
+      local saved_traps='' caller_trap signal runner_pid='' interrupted='' runner_rc monitor_was_on=0 pid
+      if [ -z "${fm_timeout_owned_work:-}" ]; then
+        # Bash 4.3+ drops inherited inactive trap strings on any trap change.
+        # Older Bash retains them across a reset, so save only strings it clears.
+        trap - KILL
+        for signal in INT HUP TERM; do
+          caller_trap=$(trap -p "$signal")
+          trap - "$signal"
+          if [ "$caller_trap" != "$(trap -p "$signal")" ]; then
+            saved_traps="$saved_traps
 $caller_trap"
-        fi
-      done
-      # wait on an asynchronous runner so Bash handles a process-directed signal
-      # immediately instead of deferring the trap until a foreground Perl exits.
-      trap 'interrupted=INT; [ -z "$runner_pid" ] || kill -INT "$runner_pid" 2>/dev/null || true' INT
-      trap 'interrupted=HUP; [ -z "$runner_pid" ] || kill -HUP "$runner_pid" 2>/dev/null || true' HUP
-      trap 'interrupted=TERM; [ -z "$runner_pid" ] || kill -TERM "$runner_pid" 2>/dev/null || true' TERM
+          fi
+        done
+        # wait on an asynchronous runner so Bash handles a process-directed signal
+        # immediately instead of deferring the trap until a foreground Perl exits.
+        trap 'interrupted=INT; [ -z "$runner_pid" ] || kill -INT "$runner_pid" 2>/dev/null || true' INT
+        trap 'interrupted=HUP; [ -z "$runner_pid" ] || kill -HUP "$runner_pid" 2>/dev/null || true' HUP
+        trap 'interrupted=TERM; [ -z "$runner_pid" ] || kill -TERM "$runner_pid" 2>/dev/null || true' TERM
+      fi
       case $- in *m*) monitor_was_on=1 ;; esac
       set -m
-      perl -MPOSIX=WNOHANG,setpgid -MTime::HiRes=clock_gettime,CLOCK_MONOTONIC -e '
-        my $bound = shift;
+      # shellcheck disable=SC2016 # Perl, not Bash, expands these variables.
+      local perl_program='
+        my ($bound, $owned) = (shift, shift);
         my ($signal, $kill_at, $result) = (0, 0, 0);
         for my $entry ([HUP => 1], [INT => 2], [TERM => 15]) {
           my ($name, $number) = @$entry;
-          $SIG{$name} = sub { $signal ||= $number };
+          $SIG{$name} = $owned ? "DEFAULT" : sub { $signal ||= $number };
         }
         my $pid = fork;
         exit 127 unless defined $pid;
@@ -297,9 +316,24 @@ $caller_trap"
           }
           select undef, undef, undef, 0.02;
         }
-      ' -- "$seconds" "$@" <&0 &
+      '
+      if [ -n "${fm_timeout_owned_work:-}" ]; then
+        (
+          set +m
+          pid=${BASHPID:-$(exec bash -c 'printf "%s\n" "$PPID"')}
+          register_timeout_group "$fm_timeout_owned_work" "$pid" timeout-owner || exit 1
+          exec perl -MPOSIX=WNOHANG,setpgid -MTime::HiRes=clock_gettime,CLOCK_MONOTONIC \
+            -e "$perl_program" -- "$seconds" 1 "$@"
+        ) <&0 &
+      else
+        perl -MPOSIX=WNOHANG,setpgid -MTime::HiRes=clock_gettime,CLOCK_MONOTONIC \
+          -e "$perl_program" -- "$seconds" 0 "$@" <&0 &
+      fi
       runner_pid=$!
       [ "$monitor_was_on" -eq 1 ] || set +m
+      if [ -n "${fm_timeout_owned_work:-}" ]; then
+        if wait "$runner_pid"; then return 0; else return "$?"; fi
+      fi
       [ -z "$interrupted" ] || kill -"$interrupted" "$runner_pid" 2>/dev/null || true
       while :; do
         if wait "$runner_pid"; then runner_rc=0; else runner_rc=$?; fi

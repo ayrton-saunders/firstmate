@@ -11,7 +11,7 @@ set -u
 
 # shellcheck source=tests/wake-helpers.sh
 . "$(dirname "${BASH_SOURCE[0]}")/wake-helpers.sh"
-# shellcheck source=/dev/null
+# shellcheck source=bin/fm-backend.sh
 . "$ROOT/bin/fm-backend.sh"
 # shellcheck source=/dev/null
 . "$ROOT/bin/fm-classify-lib.sh"
@@ -139,6 +139,8 @@ test_index_hit_reads_no_other_meta() {
   fm_write_meta "$state/november.meta" window=sess:w8:p8 terminal=term-november
   fm_write_meta "$state/oscar.meta" window=sess:w9:p9 t3_thread_id=thread-oscar
   fm_write_meta "$state/papa.meta" window=sess:w10:p10 terminal=term-papa t3_thread_id=thread-papa
+  # Ensure preexisting records are strictly older than the upcoming stamp.
+  touch -t 200001010000 "$state"/*.meta || fail "could not backdate the indexed metas"
   fm_backend_meta_index_build "$state"
   # A FIFO meta that sorts first blocks any scan that opens it, so a lookup
   # that finishes proves it never walked the other records.
@@ -176,18 +178,19 @@ test_index_hit_reads_no_other_meta() {
 }
 
 test_index_yields_to_earlier_changed_meta() {
-  local state="$TMP_ROOT/earlier/state" want
+  local state="$TMP_ROOT/earlier/state"
   mkdir -p "$state"
   fm_write_meta "$state/bravo.meta" window=sess:w1:p1
-  fm_backend_meta_index_build "$state"
+  TMPDIR="$TMP_ROOT/earlier" fm_backend_meta_index_build "$state"
   fm_write_meta "$state/alpha.meta" window=sess:w1:p1
-  want=$(scan_meta sess:w1:p1 "$state")
-  [ "$(fm_backend_meta_for_window sess:w1:p1 "$state")" = "$want" ] \
+  # Reproduce a same-tick write regardless of filesystem or scheduling.
+  touch -r "$FM_BACKEND_META_INDEX_STAMP" "$state/alpha.meta" || fail "could not set the meta mtime"
+  [ "$(fm_backend_meta_for_window sess:w1:p1 "$state")" = "$state/alpha.meta" ] \
     || fail "a new earlier meta did not win over the cached hit"
   [ "$(window_to_task sess:w1:p1 "$state")" = alpha ] \
     || fail "window_to_task kept the cached later meta"
   fm_backend_meta_index_clear
-  pass "an earlier meta created after the build wins over the cached hit"
+  pass "an earlier meta wins over the cached hit even when its mtime ties the stamp"
 }
 
 # A wake-and-rearm cycle builds the index, so the watcher's exit must drop the

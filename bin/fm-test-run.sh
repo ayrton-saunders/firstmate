@@ -94,19 +94,29 @@
 #   backed up; the runner does not configure Time Machine exclusions.
 #   The private per-UID directory holds marked runs with per-worker temp dirs.
 #   Keep requested reports and redirected logs outside runner scratch.
-#   EXIT, HUP, INT, QUIT and TERM trigger cleanup. The runner drains recorded
-#   worker and timed-command groups; detached groups and private services are
-#   the test's responsibility. See bin/fm-test-scratch-lib.sh for private tmux
-#   teardown limits.
+#   EXIT, HUP, INT, QUIT and TERM trigger cleanup. The runner closes worker
+#   admission before scanning ownership records, then drains recorded worker,
+#   timed-command, and timeout-helper groups (Bash watchdog or Perl supervisor).
+#   Detached groups and private services are the test's responsibility. See
+#   bin/fm-test-scratch-lib.sh for private tmux teardown limits.
 #   PID-directed TERM/HUP waits for a foreground TTY test to finish or time
 #   out, or for blocked output replay to return. Background worker waits are
 #   interruptible, but PID reuse can select an older ownership record, causing
 #   cleanup to wait for the worker rather than signal an unverified group.
-#   Cleanup retains scratch if it cannot confirm that a recorded group exited.
+#   A fallback helper interrupted before registration may still be unwinding
+#   when cleanup finishes, without having armed a deadline. If a Bash worker
+#   is stopped after launching the payload but before publishing watchdog
+#   ownership, the deadline does not start until the worker resumes.
+#   If unlinking the admission marker fails, cleanup retains scratch and still
+#   tries to drain known groups, but groups registered after the scan can escape
+#   that drain. Cleanup does not signal a group whose identity it cannot verify,
+#   to avoid signaling a reused group ID, and retains scratch if it cannot
+#   confirm that a recorded group exited.
 #   A subsequent run can recover aged, marked roots, including nested runs,
-#   once recorded owners are gone. Recovery requires a usable process-group
-#   inventory, which Git Bash/MSYS does not provide. Roots marked for
-#   unverified teardown require manual removal once nothing is using them.
+#   once recorded owners (including timeout helpers) are gone. Recovery requires
+#   a usable process-group inventory, which Git Bash/MSYS does not provide.
+#   Roots marked for unverified teardown require manual removal once nothing
+#   is using them.
 #   See tests/fm-test-run.test.sh for placement and lifecycle regressions.
 #
 # Per-script machine-parseable markers (stdout):
@@ -2139,8 +2149,9 @@ if [ "$LIST_LANES" -eq 1 ]; then
 fi
 
 record_run_owner() {
-  local pid=$1 group=${2:-0} marker=${3:-$RUN_TMP/.fm-test-run-owner} start
-  start=$(fm_test_owner_start "$pid" "$RUN_TMP") || start=unknown
+  local pid=$1 group=${2:-0} scratch=${4:-$RUN_TMP} marker start
+  marker=${3:-$scratch/.fm-test-run-owner}
+  start=$(fm_test_owner_start "$pid" "$scratch") || start=unknown
   printf '%s|%s|%s|%s\n' "$UID" "$pid" "$group" "$start" >>"$marker"
 }
 
@@ -2170,7 +2181,7 @@ run_owners_gone() {
 }
 
 reap_orphan_runs() {
-  local parent=$1 dir marker snapshot timed
+  local parent=$1 dir marker snapshot child_owner
   fm_test_owner_start "$$" "$RUN_TMP" >/dev/null || return 0
   for dir in "$parent"/r.??????; do
     marker="$dir/.fm-test-run-owner"
@@ -2184,10 +2195,10 @@ reap_orphan_runs() {
       END { exit (invalid || !found) }
     ' <<<"$snapshot" || return 0
     run_owners_gone "$marker" "$snapshot" || continue
-    for timed in "$dir"/w*/timed-owner; do
-      [ -e "$timed" ] || continue
-      [ -f "$timed" ] && [ ! -L "$timed" ] && [ -O "$timed" ] || continue 2
-      run_owners_gone "$timed" "$snapshot" || continue 2
+    for child_owner in "$dir"/w*/timeout-owner "$dir"/w*/timed-owner; do
+      [ -e "$child_owner" ] || continue
+      [ -f "$child_owner" ] && [ ! -L "$child_owner" ] && [ -O "$child_owner" ] || continue 2
+      run_owners_gone "$child_owner" "$snapshot" || continue 2
     done
     fm_test_scratch_retained "$dir" && continue
     fm_test_remove_tree "$dir" || true
@@ -2210,25 +2221,28 @@ interrupt_run() {
 }
 
 stop_owned_workers() {
-  local slot work pid record
+  local slot work pid record child_owner revocation_failed=0
   local -a owner_records=()
+  for slot in "$@"; do rm -f -- "$RUN_TMP/w$slot/admit" || revocation_failed=1; done
   for slot in "$@"; do
     work="$RUN_TMP/w$slot"
     pid=${WORKER_PIDS[$slot]:-}
-    : >"$work/stopping"
     if [ -n "$pid" ]; then
       record=$(awk -F '|' -v pid="$pid" '$2 == pid && $3 == pid { print; exit }' "$RUN_TMP/.fm-test-run-owner")
       if [ -n "$record" ]; then owner_records+=("$record"); fi
     fi
-    if [ -f "$work/timed-owner" ] && IFS= read -r record <"$work/timed-owner"; then
-      owner_records+=("$record")
-    fi
+    for child_owner in "$work/timeout-owner" "$work/timed-owner"; do
+      if [ -f "$child_owner" ] && IFS= read -r record <"$child_owner"; then
+        owner_records+=("$record")
+      fi
+    done
   done
   fm_test_drain_groups "$RUN_TMP" "${owner_records[@]+"${owner_records[@]}"}" || return 1
   for slot in "$@"; do
     pid=${WORKER_PIDS[$slot]:-}
     if [ -n "$pid" ]; then wait "$pid" 2>/dev/null || true; fi
   done
+  [ "$revocation_failed" -eq 0 ]
 }
 
 # shellcheck disable=SC2329
@@ -2636,6 +2650,7 @@ start_worker() {
   # Monitor mode gives each worker its own group before this shell proceeds.
   # Turn it off inside the worker so the test and tee share the same group.
   : >"$work/output"
+  : >"$work/admit" || die "could not open worker admission at $work"
   WORKER_SCRIPTS[worker_n]=$script
   active_workers=$((active_workers + 1))
   if [ "$foreground" -eq 1 ]; then
@@ -2665,16 +2680,21 @@ register_timed_owner() {
       col && $1 == pid { print $col; exit }
     ')
   fi
-  case "$group" in ''|0*|*[!0-9]*) return 1 ;; esac
-  record_run_owner "$group" "$group" "$work/timed-owner" || return 1
-  [ ! -e "$work/stopping" ] && kill -0 "$worker" 2>/dev/null
+  register_timeout_group "$work" "$group" timed-owner && kill -0 "$worker" 2>/dev/null
 }
 
+register_timeout_group() (
+  local work=$1 group=$2 owner_file=$3
+  case "$group" in ''|0*|*[!0-9]*) return 1 ;; esac
+  cd "$work" && [ -f admit ] &&
+    record_run_owner "$group" "$group" "$owner_file" . && [ -f admit ]
+)
+
 run_owned_timed() {
-  local work=$1 worker=$2
+  local work=$1 worker=$2 fm_timeout_owned_work=$1
   shift 2
   export ROOT RUN_TMP
-  export -f register_timed_owner record_run_owner fm_test_owner_start
+  export -f register_timed_owner register_timeout_group record_run_owner fm_test_owner_start
   # shellcheck disable=SC2016 # Expand arguments in the timed child shell.
   fm_run_timed "$PER_SCRIPT_TIMEOUT_SECS" bash -c '
     register_timed_owner "$1" "$2" || exit 1
@@ -2690,7 +2710,7 @@ execute_worker() {
   pid=${BASHPID:-$(exec bash -c 'printf "%s\n" "$PPID"')}
   [ "$foreground" -eq 1 ] || group=$pid
   record_run_owner "$pid" "$group" || exit 1
-  [ ! -e "$work/stopping" ] && kill -0 "$$" 2>/dev/null || exit 1
+  [ -f "$work/admit" ] && kill -0 "$$" 2>/dev/null || exit 1
   export TMPDIR="$work/t" TMP="$work/t" TEMP="$work/t"
   export FM_TEST_RETAIN_MARKER="$RUN_TMP/.retain-scratch.${work##*/}"
   if [ "$stream" -eq 0 ]; then
@@ -2748,7 +2768,7 @@ collect_worker() {
   out="$work/output"
   if [ -n "$pid" ]; then wait "$pid" || true; fi
   if stop_owned_workers "$slot"; then
-    rm -f "$work/timed-owner"
+    rm -f "$work/timeout-owner" "$work/timed-owner"
   else
     KEEP_RUN_TMP=1
     undrained=1
