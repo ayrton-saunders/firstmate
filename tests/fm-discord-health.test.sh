@@ -70,7 +70,7 @@ check_has() { [[ "$1" == *"$2"* ]] || fail "missing expected text: $2"; }
 check_no_edge() { [[ "$1" != *discord-health:* ]] || fail 'unexpected incident edge'; }
 
 helper_cases() {
-  local result previous current role sibling outage recovery reads queued_outage queue_state="$case_dir/cancel-queue"
+  local result previous current role sibling outage recovery reads attempted_outage
   [ -z "$(sample "$home" 1000)" ] || fail 'absent binding not silent'
   printf '{"enabled":false}\n' > "$binding"
   [ -z "$(sample "$home" 1000)" ] || fail 'disabled binding not silent'
@@ -149,17 +149,18 @@ helper_cases() {
   check_has "$result" 'parent health check refused'
   check_has "$result" 'transport health check refused'
   outage=$(edge "$result" parent)
-  queued_outage=$(edge "$result" transport)
-  mkdir "$queue_state"
-  FM_HOME="$home" append_wake "$queue_state" check "$queued_outage" 'check: transport health check refused' || fail 'could not append outage without receipt'
+  attempted_outage=$(edge "$result" transport)
+  "$python" -I "$helper" attempting "$state" "$attempted_outage" || fail 'could not mark attempted outage'
+  mkdir "$state/.wake-queue" || fail 'could not simulate unreadable wake queue'
   mode parent ok; mode transport ok
   [ "$(edge "$(sample "$home" 2040)" parent)" = "$outage" ] || fail 'first good read cleared pending outage'
-  result=$(FM_WAKE_QUEUE="$queue_state/.wake-queue" sample "$home" 2100) || fail 'recovery sample failed'
-  [ -z "$(edge "$result" parent)" ] || fail 'unqueued outage produced a notice after recovery'
+  result=$(sample "$home" 2100) || fail 'unreadable queue blocked recovery sample'
+  rmdir "$state/.wake-queue" || fail 'could not restore wake queue'
+  [ -z "$(edge "$result" parent)" ] || fail 'unattempted outage produced a notice after recovery'
   check_has "$result" 'transport health recovered'
   recovery=$(edge "$result" transport)
-  [ "$recovery" = "${queued_outage%:outage}:recovery" ] || fail 'queued outage without receipt lost its recovery'
-  receipt "$queued_outage"
+  [ "$recovery" = "${attempted_outage%:outage}:recovery" ] || fail 'attempted outage without a queue row lost its recovery'
+  receipt "$attempted_outage"
   mode parent refuse; mode transport refuse
   [ "$(edge "$(sample "$home" 2160)" transport)" = "$recovery" ] || fail 'first failure or stale receipt cleared pending recovery'
   result=$(sample "$home" 2220) || fail 'renewed outage sample failed'

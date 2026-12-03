@@ -185,7 +185,8 @@ Do not copy the binding to other homes or reuse the dispatch or acknowledgement 
 Health reads happen only while that home's Firstmate watcher is running; an idle fleet whose watcher is parked or stopped is not monitored.
 The running watch samples both sides independently, best-effort once a minute, with startup safety wakes taking precedence over the first tick.
 It alerts after two consecutive failures and reports recovery after two consecutive good answers for the same side.
-Sampling continues if the durable queue cannot accept a notice: an unqueued outage and its recovery cancel out, and an unqueued recovery followed by renewed failure leaves the original outage open without a second notice.
+Sampling continues if the durable queue cannot accept a notice. If no send was attempted, an outage and its recovery cancel out, and a recovery followed by renewed failure leaves the original outage open without a second notice.
+Once a send is attempted, the opposite transition is reported even if the earlier append did not complete. An interruption around append can produce a duplicate notice or an extra recovery notice.
 Delivery to the durable check lane is at least once, not exactly once: use the stable episode and transition key to recognize replays.
 A watcher stop during a state write may drop that minute's reading.
 A read failure is not evidence that the bot crashed, and a healthy answer is not proof of message delivery.

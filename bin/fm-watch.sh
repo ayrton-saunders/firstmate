@@ -3645,7 +3645,7 @@ discord_health_tick() {
     [ ! -e "$record" ] || rm -f -- "$record"
     return 0
   fi
-  FM_WAKE_QUEUE="$FM_WAKE_QUEUE" watcher_waited python3 -I "$SCRIPT_DIR/fm-discord-health.py" tick "$FM_HOME" "$CONFIG" "$STATE" "$(date +%s)" 2>/dev/null || return 0
+  watcher_waited python3 -I "$SCRIPT_DIR/fm-discord-health.py" tick "$FM_HOME" "$CONFIG" "$STATE" "$(date +%s)" 2>/dev/null || return 0
   while IFS=$'\t' read -r key reason; do
     case "$key" in
       due) DISCORD_HEALTH_DUE=$reason ;;
@@ -3658,8 +3658,10 @@ discord_health_tick() {
   queued=$(fm_wake_queued_keys_locked check)
   while IFS=$'\t' read -r key reason; do
     [[ "$key" == discord-health:* ]] || continue
-    if [[ $'\n'$queued$'\n' == *$'\n'"$key"$'\n'* ]] ||
-      FM_JARVIS_WAKE_MARKER_BOUND=$lock_bound fm_wake_append_locked check "$key" "$reason"; then
+    if [[ $'\n'$queued$'\n' == *$'\n'"$key"$'\n'* ]] || {
+      python3 -I "$SCRIPT_DIR/fm-discord-health.py" attempting "$STATE" "$key" >/dev/null 2>&1 &&
+        FM_JARVIS_WAKE_MARKER_BOUND=$lock_bound fm_wake_append_locked check "$key" "$reason"
+    }; then
       published+=("$key")
       summary="${summary:+$summary; }${reason#check: }"
     fi

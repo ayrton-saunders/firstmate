@@ -48,6 +48,7 @@ monitoring. Do not share a binding between homes.
 
 Internal protocol (owned by the singleton watch): tick HOME CONFIG STATE NOW
 reserves a due sample and prints only a deadline and pending key/reason rows.
+Before appending, attempting STATE KEY... marks pending notices as attempted.
 After durable queue append, published STATE KEY... removes those pending edges.
 STATE is the resolved state directory, not the JSON record itself.
 """
@@ -196,16 +197,7 @@ def store(path, state):
         Path(name).unlink(missing_ok=True)
 
 
-def is_queued(queue, key):
-    fields = [b"check", key.encode()]
-    try:
-        with queue.open("rb") as rows:
-            return any(row.endswith(b"\n") and row.split(b"\t", 4)[2:4] == fields for row in rows)
-    except FileNotFoundError:
-        return False
-
-
-def observe(side, role, failure, queue):
+def observe(side, failure):
     if bool(side.get("episode")) != (failure is None):
         side.pop("streak", None)
         return
@@ -213,7 +205,8 @@ def observe(side, role, failure, queue):
         side["streak"] = True
         return
     pending = side.get("pending")
-    if pending and not is_queued(queue, key_for(role, pending)):
+    attempted = side.pop("attempted", False)
+    if pending and not attempted:
         del side["pending"]
         if failure is None:
             del side["episode"]
@@ -248,7 +241,6 @@ def tick(home, config, path, now):
     elif cfg is not None and not STOP and now >= state["due"]:
         state["due"] = now + INTERVAL
         store(path, state)
-        queue = Path(os.environ.get("FM_WAKE_QUEUE") or path.with_name(".wake-queue"))
         for role, argv in (
             ("parent", [cfg["parent_health"], cfg["parent_manifest"], "--role", "parent"]),
             ("transport", [cfg["transport_adapter"]]),
@@ -256,7 +248,7 @@ def tick(home, config, path, now):
             failure = read_answer(argv, role)
             if failure is CANCELLED:
                 return
-            observe(state["sides"].setdefault(role, {}), role, failure, queue)
+            observe(state["sides"].setdefault(role, {}), failure)
             store(path, state)
             if STOP:
                 return
@@ -288,9 +280,10 @@ def main():
     sample.add_argument("config", type=Path)
     sample.add_argument("state", type=Path)
     sample.add_argument("now", type=int)
-    published = commands.add_parser("published")
-    published.add_argument("state", type=Path)
-    published.add_argument("keys", nargs="+")
+    for action in ("attempting", "published"):
+        notice = commands.add_parser(action)
+        notice.add_argument("state", type=Path)
+        notice.add_argument("keys", nargs="+")
     args = parser.parse_args()
     path = args.state / ".discord-health.json"
     try:
@@ -300,11 +293,24 @@ def main():
             tick(args.home, args.config, path, args.now)
         else:
             state = load(path)
+            remaining = set(args.keys)
             changed = False
             for role, side in state.get("sides", {}).items():
-                if "pending" in side and key_for(role, side["pending"]) in args.keys:
+                if "pending" not in side:
+                    continue
+                key = key_for(role, side["pending"])
+                if key not in remaining:
+                    continue
+                remaining.remove(key)
+                if args.command == "published":
                     del side["pending"]
+                    side.pop("attempted", None)
                     changed = True
+                elif not side.get("attempted"):
+                    side["attempted"] = True
+                    changed = True
+            if args.command == "attempting" and remaining:
+                return 1
             if changed:
                 store(path, state)
     except (OSError, TypeError, ValueError, AttributeError, KeyError):
