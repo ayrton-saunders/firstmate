@@ -1507,7 +1507,13 @@ _wedge_cap_terminal_append() {  # <win> <wkey> <reason> [guard [guard args...]]
     return 5
   fi
   if [ "$_had" -eq 1 ] || [ "$_degraded" -eq 1 ]; then
-    if fm_wake_queued_carries_locked stale "$_win" PERMANENTLY-WEDGED; then
+    local match_status=0
+    fm_wake_queued_carries_locked stale "$_win" PERMANENTLY-WEDGED || match_status=$?
+    if [ "$match_status" -eq 2 ]; then
+      fm_lock_release "$FM_WAKE_QUEUE_LOCK"
+      return 4
+    fi
+    if [ "$match_status" -eq 0 ]; then
       _fm_wake_queue_io "$FM_WAKE_QUEUE_LOCK" sync "$FM_WAKE_QUEUE" || _status=4
       fm_lock_release "$FM_WAKE_QUEUE_LOCK" || return 4
       [ "$_status" -eq 0 ] || return "$_status"
@@ -3441,10 +3447,11 @@ procevent_surface_after_output() {
 }
 
 procevent_surface_queued() {
-  local key reason captured="" stranded="" unstarted=""
+  local key keys reason captured="" stranded="" unstarted=""
   PROCEVENT_SURFACED=
   fm_wake_has_complete_rows || return 0
   fm_lock_acquire_wait "$FM_WAKE_QUEUE_LOCK" || return 1
+  keys=$(fm_wake_queued_keys_locked check) || { fm_lock_release "$FM_WAKE_QUEUE_LOCK"; return 1; }
   while IFS= read -r key; do
     case "$key" in procevent:*) ;; *) continue ;; esac
     [ -e "$(procevent_surfaced_marker "$key")" ] && continue
@@ -3458,7 +3465,7 @@ procevent_surface_queued() {
       procevent:*:launch-failed:*) unstarted="$unstarted $key" ;;
       *) captured="$captured $key" ;;
     esac
-  done < <(fm_wake_queued_keys_locked check)
+  done <<< "$keys"
   if [ -z "$PROCEVENT_SURFACED" ]; then
     fm_lock_release "$FM_WAKE_QUEUE_LOCK"
     return 0

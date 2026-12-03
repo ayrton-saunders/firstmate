@@ -3378,6 +3378,36 @@ SH
   assert_contains "$(< "$dir/retire.out")" 'check: retry' 'retirement retains the valid wake'
 }
 
+test_queue_read_error_blocks_prune_and_append() {
+  local dir state queue real_cat
+  dir=$(make_case queue-read-error)
+  state="$dir/state"
+  queue="$state/.wake-queue"
+  append_wake "$state" check original 'check: original'
+  append_wake "$state" check unrelated 'check: unrelated'
+  cp "$queue" "$dir/expected"
+  real_cat=$(command -v cat) || fail 'cat required for read fault fixture'
+  cat > "$dir/fakebin/cat" <<'SH'
+#!/usr/bin/env bash
+if [ "${2:-}" = "$FM_FAULT_QUEUE" ]; then
+  head -n 1 "$2"
+  exit 1
+fi
+exec "$FM_REAL_CAT" "$@"
+SH
+  chmod +x "$dir/fakebin/cat"
+  if FM_REAL_CAT="$real_cat" FM_FAULT_QUEUE="$queue" PATH="$dir/fakebin:$PATH" FM_STATE_OVERRIDE="$state" \
+    bash -c '. "$1"; fm_wake_queue_prune_task "$STATE" missing-task' _ "$ROOT/bin/fm-wake-lib.sh"; then
+    fail 'prune accepted a partial queue read'
+  fi
+  if FM_REAL_CAT="$real_cat" FM_FAULT_QUEUE="$queue" PATH="$dir/fakebin:$PATH" \
+    append_wake "$state" check retry 'check: retry'; then
+    fail 'append numbered a wake using a partial queue read'
+  fi
+  cmp -s "$dir/expected" "$queue" || fail 'failed reads changed the queue'
+  pass 'wake queue: read errors cannot publish a truncated prefix'
+}
+
 test_wake_queue_prune_task() {
   local dir state queue
   dir=$(make_case prune)
@@ -4012,6 +4042,7 @@ test_recovery_ack_failure_is_reported
 test_interruption_before_and_after_raw_commit
 test_torn_wake_tail_does_not_merge_or_survive_ack
 test_ack_finishes_bookkeeping_after_directory_sync_failure
+test_queue_read_error_blocks_prune_and_append
 test_wake_queue_prune_task
 test_drain_rotates_orphaned_scratch
 test_secondmate_liveness_tick_relaunches_dead_endpoint_once

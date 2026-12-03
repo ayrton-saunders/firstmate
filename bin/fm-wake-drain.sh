@@ -122,8 +122,8 @@ retire_unconsumable_rows_locked() {
       { shown++; if (shown <= 20) printf "wake drain:   %s\n", $0 }
       END { if (shown > 20) printf "wake drain:   ... %d further unusable row(s) not shown\n", shown - 20 }
     '); then
-    queued=$(_fm_wake_scan_complete_rows 'END { print NR }')
-    kept=$(awk 'END { print NR }' "$DRAIN_TMP")
+    queued=$(_fm_wake_scan_complete_rows 'END { print NR }') || return 1
+    kept=$(awk 'END { print NR }' "$DRAIN_TMP") || return 1
     retired=$(( queued - kept ))
     if [ "$retired" -eq 0 ]; then
       rm -f -- "$DRAIN_TMP"
@@ -267,7 +267,8 @@ assert_watcher_liveness() {
 # The helper ignores non-presentation and legacy keys, so this is a narrow
 # receipt path rather than a second interpretation of general check wakes.
 inactive_outcome_fingerprints() { # <sequence> <key-prefix> [<rows-file>]
-  local cutoff=$1 prefix=$2 rows=${3:-} epoch seq kind key payload
+  local cutoff=$1 prefix=$2 rows=${3:-} epoch seq kind key payload complete_rows
+  complete_rows=$(_fm_wake_complete_rows) || return 1
   while IFS=$(printf '\t') read -r epoch seq kind key payload; do
     [ "$kind" = check ] || continue
     case "$seq" in ''|*[!0-9]*) continue ;; esac
@@ -276,7 +277,7 @@ inactive_outcome_fingerprints() { # <sequence> <key-prefix> [<rows-file>]
     case "$key" in
       "$prefix"*) printf '%s\n' "${key#"$prefix"}" ;;
     esac
-  done < "$FM_WAKE_QUEUE"
+  done <<< "$complete_rows"
 }
 
 acknowledge_inactive_outcomes() { # <mode> <newline-separated-fingerprints>
@@ -953,8 +954,8 @@ if [ -n "$ACK_THROUGH" ]; then
   HANDOFF_ACK=
   if [ "$ACTOR" = main ] && [ -f "$STATE/.supervision-handoff-pending" ]; then
     HANDOFF_TOKEN=$(cat "$STATE/.supervision-handoff-pending") || exit 1
-    if _fm_wake_scan_complete_rows -F '\t' -v key="supervision-handoff:$HANDOFF_TOKEN" '$3 == "check" && $4 == key { found=1 } END { exit !found }' \
-      && ! awk -F '\t' -v key="supervision-handoff:$HANDOFF_TOKEN" '$3 == "check" && $4 == key { found=1 } END { exit !found }' "$DRAIN_TMP"; then
+    HANDOFF_MATCH=$(_fm_wake_scan_complete_rows -F '\t' -v key="supervision-handoff:$HANDOFF_TOKEN" '$3 == "check" && $4 == key { found=1 } END { if (found) print 1 }') || exit 1
+    if [ -n "$HANDOFF_MATCH" ] && ! awk -F '\t' -v key="supervision-handoff:$HANDOFF_TOKEN" '$3 == "check" && $4 == key { found=1 } END { exit !found }' "$DRAIN_TMP"; then
       HANDOFF_ACK=$HANDOFF_TOKEN
     fi
   fi

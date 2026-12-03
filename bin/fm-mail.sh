@@ -475,7 +475,7 @@ mail_heal() {
 }
 
 mail_queued_evidence() (
-  local generation=$1 keys k keyrest keygen keyuid uids=()
+  local generation=$1 keys k keyrest keygen keyuid uids=
   fm_lock_acquire_wait "$FM_WAKE_QUEUE_LOCK" || return 1
   trap 'fm_lock_release "$FM_WAKE_QUEUE_LOCK"' EXIT
   keys=$(fm_wake_queued_keys_locked check) || return 1
@@ -491,12 +491,12 @@ mail_queued_evidence() (
     [ -z "$keyuid" ] && continue
     [ "$keygen" != "$generation" ] && continue
     if ! mail_seen "$keyuid"; then
-      uids+=("$keyuid")
+      uids+="$keyuid"$'\n'
     fi
   done <<< "$keys"
-  [ "${#uids[@]}" -gt 0 ] || return 0
+  [ -n "$uids" ] || return 0
   _fm_wake_queue_io "$FM_WAKE_QUEUE_LOCK" sync "$FM_WAKE_QUEUE" || return 1
-  printf '%s\n' "${uids[@]}"
+  printf '%s' "$uids"
 )
 
 mail_poll() {

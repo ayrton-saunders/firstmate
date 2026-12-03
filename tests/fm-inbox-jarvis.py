@@ -242,7 +242,7 @@ assert (spool/lost_note/'request'/slots[-1]['slot']).read_bytes() == pdf[2]
 
 queue = state/'.wake-queue'
 old_row = repaired.replace(payload, b'older warning text\n', 1)
-queue.write_bytes(queue.read_bytes().replace(repaired, old_row, 1))
+queue.write_bytes(queue.read_bytes().replace(repaired, old_row, 1) + b'123\t999\t')
 (inbox/'.announced'/first).unlink()
 queued = queue.read_bytes()
 call('bridge-submit', a, data=packet, want='announced')

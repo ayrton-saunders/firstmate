@@ -572,22 +572,28 @@ SH
   chmod +x "$fakebin/fm-test-mail-python3"
 
   # Triple-fault fixture: the journal and cursor cannot be written (read-only),
-  # and the queue file is write-only so the wake append succeeds but the
-  # rollback's awk rewrite cannot read the queue and must fail. No durable
+  # and the queue read fails once the append has published a row. No durable
   # record and no queue rewrite can remove the wake row, so the poll must fail
   # closed with an honest report and leave the row for the next poll to heal.
   printf 'uidvalidity=90009\n' > "$roll_home/state/.mail-seen"
   : > "$roll_home/state/.mail-woken"
   : > "$roll_home/state/.wake-queue"
   chmod 0400 "$roll_home/state/.mail-seen" "$roll_home/state/.mail-woken"
-  chmod 0200 "$roll_home/state/.wake-queue"
+  local real_cat
+  real_cat=$(command -v cat) || return 1
+  cat > "$fakebin/cat" <<'SH'
+#!/usr/bin/env bash
+if [ "${2:-}" = "$FM_HOME/state/.wake-queue" ] && [ -s "$2" ]; then exit 1; fi
+exec "$FM_REAL_CAT" "$@"
+SH
+  chmod +x "$fakebin/cat"
   [ -w "$roll_home/state/.mail-seen" ] && { echo "fixture unexpected: cursor still writable"; return 1; }
-  [ -w "$roll_home/state/.wake-queue" ] || { echo "fixture unexpected: queue not appendable"; return 1; }
 
   local out rc=0
   out=$(FM_MAIL_USER=test FM_MAIL_PASS=pass FM_IMAP_HOST=imap.test FM_SMTP_HOST=smtp.test \
-    FM_HOME="$roll_home" PATH="$fakebin:$PATH" \
+    FM_HOME="$roll_home" PATH="$fakebin:$PATH" FM_REAL_CAT="$real_cat" \
     "$MAIL" poll 2>&1) || rc=$?
+  rm -f -- "$fakebin/cat"
   expect_code 1 "$rc" "poll must fail when the wake can be neither recorded nor rolled back"
   assert_not_contains "$out" "rolled back (journal and cursor writes failed)" "poll must not report a rollback it did not achieve"
   assert_contains "$out" "could not be rolled back or durably recorded" "poll reports the honest rollback-failure outcome"

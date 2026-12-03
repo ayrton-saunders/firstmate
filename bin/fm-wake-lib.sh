@@ -1090,15 +1090,6 @@ try:
         path, = args
         sync_path(path)
         sync_parent(path)
-    elif operation == "repair":
-        path, = args
-        with open(path, "rb") as stream:
-            end = stream.seek(0, os.SEEK_END)
-            complete = complete_end(stream)
-        if complete != end:
-            with open(path, "r+b") as stream:
-                stream.truncate(complete)
-                sync_file(stream.fileno())
     status = 0
 except Exception as exc:
     if isinstance(exc, AppendUncertain):
@@ -1112,7 +1103,7 @@ sys.exit(status)
 ' "$@"
     return $?
   fi
-  [ "$1" != sync ] || return 1
+  [ "$1" != sync ] || return 0
   _fm_lock_run_guarded "$lock" "$owner" _fm_wake_queue_io_shell "$@"
 }
 
@@ -1121,17 +1112,18 @@ _fm_wake_queue_io_shell() {
   case "$1" in
     append)
       IFS= read -r row || return 1
-      _fm_wake_queue_io_shell repair "$2" && printf '%s\n' "$4" > "$3" && printf '%s\n' "$row" >> "$2" ;;
+      if [ -s "$2" ]; then
+        last=$(tail -c 1 -- "$2" && printf '.') || return 1
+        if [ "$last" != $'\n.' ]; then
+          tmp=$(mktemp "$2.repair.XXXXXX") || return 1
+          if ! _fm_wake_complete_rows "$2" > "$tmp" || ! _fm_atomic_replace "$tmp" "$2"; then
+            rm -f -- "$tmp"
+            return 1
+          fi
+        fi
+      fi
+      printf '%s\n' "$4" > "$3" && printf '%s\n' "$row" >> "$2" ;;
     replace) _fm_atomic_replace "$2" "$3" ;;
-    repair)
-      [ -s "$2" ] || return 0
-      last=$(tail -c 1 -- "$2") || return 1
-      [ -n "$last" ] || return 0
-      tmp=$(mktemp "$2.repair.XXXXXX") || return 1
-      if ! _fm_wake_complete_rows "$2" > "$tmp" || ! _fm_atomic_replace "$tmp" "$2"; then
-        rm -f -- "$tmp"
-        return 1
-      fi ;;
   esac
 }
 
@@ -1141,21 +1133,24 @@ _fm_wake_queue_replace_locked() { # <lock> <staged-file> <queue>
   return 2
 }
 
-_fm_wake_queue_repair_tail_locked() { # <lock> <queue>
-  [ ! -s "$2" ] || _fm_wake_queue_io "$1" repair "$2"
-}
-
-_fm_wake_complete_rows() {
-  local row queue=${1:-$FM_WAKE_QUEUE}
-  if [ ! -e "$queue" ] && [ ! -L "$queue" ]; then return 0; fi
-  while IFS= read -r row; do
+_fm_wake_complete_rows() (
+  set -o pipefail
+  local row queue=${1:-$FM_WAKE_QUEUE} parent
+  if [ ! -e "$queue" ] && [ ! -L "$queue" ]; then
+    fm_dirname_to parent "$queue"
+    [ -x "$parent" ]
+    return
+  fi
+  [ -f "$queue" ] || return 1
+  cat -- "$queue" | while IFS= read -r row; do
     printf '%s\n' "$row" || return 1
-  done 2>/dev/null < "$queue"
-}
+  done
+)
 
 fm_wake_has_complete_rows() {
-  local row
-  { IFS= read -r row; } 2>/dev/null < "${1:-$FM_WAKE_QUEUE}"
+  local present
+  present=$(FM_WAKE_QUEUE="${1:-$FM_WAKE_QUEUE}" _fm_wake_scan_complete_rows 'END { if (NR) print 1 }' 2>/dev/null) || return 0
+  [ -n "$present" ]
 }
 
 _fm_wake_scan_complete_rows() (
@@ -3100,14 +3095,16 @@ fm_wake_append_locked() {
     # outstanding sequence-bound acknowledgement would consume the new row.
     # Compare and print the decimal text, never an awk number: awk floats lose
     # exactness and may format large values in scientific notation.
-    seq=$(awk -F '\t' -v n="$seq" '
+    seq=$(_fm_wake_scan_complete_rows -F '\t' -v n="$seq" '
       function digits(v) { sub(/^0+/, "", v); return v }
       NF >= 5 && $2 ~ /^[0-9]+$/ {
         a = digits($2); b = digits(n)
         if (length(a) > length(b) || (length(a) == length(b) && ("" a) > ("" b))) n = $2
       }
       END { print n }
-    ' < <(_fm_wake_complete_rows))
+    ') || status=1
+  fi
+  if [ "$status" -eq 0 ]; then
     seq=$((10#$seq + 1))
     _fm_wake_queue_io "$FM_WAKE_QUEUE_LOCK" append "$FM_WAKE_QUEUE" "$seq_file" "$seq" <<EOF || status=$?
 $epoch	$seq	$kind	$clean_key	$clean_payload
@@ -3142,7 +3139,6 @@ fm_wake_ensure_queued_locked() {
 
 fm_wake_queued_keys_locked() {
   local kind=$1
-  [ -s "$FM_WAKE_QUEUE" ] || return 0
   _fm_wake_scan_complete_rows -F '\t' -v kind="$kind" 'NF >= 5 && $3 == kind && !seen[$4]++ { print $4 }'
 }
 
@@ -3154,11 +3150,12 @@ fm_wake_queued_keys_locked() {
 # duplicate ledger can drift from what was actually published.
 # <kind> <key> <needle>
 fm_wake_queued_carries_locked() {
-  local kind=$1 key=$2 needle=$3
+  local kind=$1 key=$2 needle=$3 found
   [ -n "$needle" ] || return 1
-  awk -F '\t' -v kind="$kind" -v key="$key" -v needle="$needle" \
-    'NF >= 5 && $3 == kind && $4 == key && index($5, needle) { found = 1; exit }
-     END { exit !found }' < <(_fm_wake_complete_rows)
+  found=$(_fm_wake_scan_complete_rows -F '\t' -v kind="$kind" -v key="$key" -v needle="$needle" \
+    'NF >= 5 && $3 == kind && $4 == key && index($5, needle) { found = 1 }
+     END { if (found) print 1 }') || return 2
+  [ -n "$found" ]
 }
 
 fm_wake_secondmate_progress_marker_write() { # <task> <observed-at> <oldest-row-key>
@@ -3239,8 +3236,15 @@ fm_wake_secondmate_stall_receipt_write() { # <task> <row-key>
 }
 
 fm_wake_commit_secondmate_stall_receipts_through() { # <cutoff> [<rows-file>]
-  local cutoff=$1 rows=${2:-} key seq rest epoch task row_key
+  local cutoff=$1 rows=${2:-} key seq rest epoch task row_key keys
+  keys=$(_fm_wake_scan_complete_rows -F '\t' -v cutoff="$cutoff" -v rows="$rows" '
+    BEGIN { if (rows != "") while ((getline line < rows) > 0) owned[line]=1 }
+    NF >= 5 && $2 ~ /^[0-9]+$/ && $2 <= cutoff \
+      && (rows == "" || ($2 in owned)) && $3 == "check" \
+      && $4 ~ /^secondmate-wake-loop-[A-Za-z0-9._-]+-[0-9]+-[0-9]+$/ { print $4 }
+  ') || return 1
   while IFS= read -r key; do
+    [ -n "$key" ] || continue
     seq=${key##*-}
     rest=${key%-*}
     epoch=${rest##*-}
@@ -3251,12 +3255,7 @@ fm_wake_commit_secondmate_stall_receipts_through() { # <cutoff> [<rows-file>]
     case "$task" in ''|*[!A-Za-z0-9._-]*) return 1 ;; esac
     row_key="$epoch-$seq"
     fm_wake_secondmate_stall_receipt_write "$task" "$row_key" || return 1
-  done < <(_fm_wake_scan_complete_rows -F '\t' -v cutoff="$cutoff" -v rows="$rows" '
-    BEGIN { if (rows != "") while ((getline line < rows) > 0) owned[line]=1 }
-    NF >= 5 && $2 ~ /^[0-9]+$/ && $2 <= cutoff \
-      && (rows == "" || ($2 in owned)) && $3 == "check" \
-      && $4 ~ /^secondmate-wake-loop-[A-Za-z0-9._-]+-[0-9]+-[0-9]+$/ { print $4 }
-  ')
+  done <<< "$keys"
 }
 
 fm_wake_restore_queue() {

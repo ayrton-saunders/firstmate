@@ -816,7 +816,7 @@ stage wake-queue
 subsection "WAKE QUEUE"
 if [ "$READ_ONLY" -eq 1 ]; then
   QLEN=0
-  QLEN=$(FM_WAKE_QUEUE="$STATE/.wake-queue" _fm_wake_scan_complete_rows 'length { n++ } END { print n+0 }') || QLEN=0
+  QLEN=$(FM_WAKE_QUEUE="$STATE/.wake-queue" _fm_wake_scan_complete_rows 'length { n++ } END { print n+0 }') || QLEN=1
   printf 'skipped (read-only session) - %s record(s) remain queued because this session lacks verified fleet-lock ownership.\n' "$QLEN"
   GUARD_OUT=$(FM_GUARD_READ_ONLY=1 "$SCRIPT_DIR/fm-guard.sh" 2>&1)
   [ -n "$GUARD_OUT" ] && printf '%s\n' "$GUARD_OUT"
