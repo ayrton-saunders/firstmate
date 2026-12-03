@@ -479,7 +479,7 @@ drain_and_ack() {
 
 # These overrides are called by the sourced terminal-wait function.
 # shellcheck disable=SC2034,SC2329
-wait_budget_cases() (
+run_wait_budget_cases() (
   export FM_HOME="$home" FM_STATE_OVERRIDE="$state" FM_CONFIG_OVERRIDE="$config"
   # shellcheck source=/dev/null
   . "$WATCH"
@@ -506,5 +506,9 @@ wait_budget_cases() (
   [ "$actual_sleep" = 2 ] || fail 'event fallback did not recompute the remaining budget'
   pass 'terminal sleep, event wait and fallback respect the health deadline'
 )
+
+wait_budget_cases() {
+  run_wait_budget_cases || exit "$?"
+}
 
 fm_test_run helper_cases watch_cases wait_budget_cases
