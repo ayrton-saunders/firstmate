@@ -923,17 +923,22 @@ EOF
   make_fake_toolchain "$fakebin"
   make_fake_ps_claude "$fakebin"
   append_wake "$home/state" signal task-a "done: must remain queued" || fail "seed wake failed"
+  append_wake "$home/state" signal task-b "done: another queued wake" || fail "seed wake failed"
+  chmod 0200 "$home/state/.wake-queue"
   chmod 0500 "$home/state"
 
   status=0
   out=$(run_session_start "$home" "$root" "$fakebin:$BASE_PATH") || status=$?
   chmod 0700 "$home/state"
+  chmod 0600 "$home/state/.wake-queue"
 
   expect_code 0 "$status" "fm-session-start.sh must exit 0 when lock publication fails"
   assert_contains "$out" "cannot write session lock" "lock publication failure was not surfaced"
   assert_contains "$out" "READ-ONLY SESSION" "lock publication failure did not force a read-only session"
   assert_contains "$out" "FLEET LOCK OWNERSHIP WAS NOT VERIFIED" "lock publication failure was misreported as a live holder"
   assert_contains "$out" "lacks verified fleet-lock ownership" "lock publication failure did not explain why queued wakes remain untouched"
+  assert_contains "$out" "queued wake count unavailable" "read-only digest should disclose the failed count"
+  assert_not_contains "$out" "record(s) remain queued" "read-only digest must not guess a count"
   assert_not_contains "$out" "ANOTHER LIVE FIRSTMATE SESSION HOLDS THE FLEET LOCK" "lock publication failure falsely claimed a live lock holder"
   [ -s "$home/state/.wake-queue" ] || fail "lock publication failure allowed the wake queue to mutate"
 

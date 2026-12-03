@@ -45,7 +45,7 @@ fm_sup_stat_mtime() {
 # grace-seconds defaults to $FM_GUARD_GRACE, then 300, matching fm-guard.sh.
 # Always returns 0; callers read the vars, or use fm_supervision_unhealthy below.
 fm_supervision_status() {
-  local state=$1 grace=${2:-${FM_GUARD_GRACE:-300}} meta source check id beat m age queue_row queue_present
+  local state=$1 grace=${2:-${FM_GUARD_GRACE:-300}} meta source check id beat m age
   FM_SUP_IN_FLIGHT=0
   FM_SUP_NEEDED=false
   FM_SUP_WATCHER_FRESH=false
@@ -93,21 +93,7 @@ fm_supervision_status() {
   fi
 
   # shellcheck disable=SC2034 # Read by callers (fm-guard.sh) after sourcing.
-  if [ -e "$state/.wake-queue" ] || [ -L "$state/.wake-queue" ] || { [ -d "$state" ] && [ ! -x "$state" ]; }; then
-    if [ ! -f "$state/.wake-queue" ]; then
-      FM_SUP_QUEUE_PENDING=true
-    else
-      queue_present=$(
-        set -o pipefail
-        cat -- "$state/.wake-queue" 2>/dev/null | {
-          local found=false
-          while IFS= read -r queue_row; do found=true; done
-          printf '%s' "$found"
-        }
-      ) || queue_present=true
-      FM_SUP_QUEUE_PENDING=$queue_present
-    fi
-  fi
+  [ -s "$state/.wake-queue" ] && FM_SUP_QUEUE_PENDING=true
   return 0
 }
 

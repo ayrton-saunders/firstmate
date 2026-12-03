@@ -708,7 +708,7 @@ secondmate_stall_watch_leg() { # <dir> <leg> <mode> [arg...]
 }
 
 test_secondmate_declared_pause_rows_do_not_feed_stall_escalation() {
-  local dir state sub fakebin real_date
+  local dir state sub fakebin real_date real_cat
   dir=$(make_case secondmate-declared-pause-queue)
   state="$dir/state"
   sub="$dir/secondmate"
@@ -730,7 +730,29 @@ SH
 100	7	stale	fleet:w2:p4	stale: fleet:w2:p4 (paused 3613s, awaiting external - declared paused)
 100	8	stale	fleet:w2:p3	stale: fleet:w2:p3 (paused 3615s, awaiting external - declared pause, rechecked on a long cadence not a wedge)
 EOF
+  real_cat=$(command -v cat) || fail 'cat required for partial-read fixture'
+  cat > "$fakebin/cat" <<'SH'
+#!/usr/bin/env bash
+if [ "${2:-}" = "$FM_FAULT_QUEUE" ]; then
+  head -n 1 "$2"
+  exit 1
+fi
+exec "$FM_REAL_CAT" "$@"
+SH
+  chmod +x "$fakebin/cat"
+  cp "$sub/state/.wake-queue" "$dir/paused"
+  printf '100\t9\tcheck\tactionable\tcheck: actionable\n' >> "$sub/state/.wake-queue"
+  printf '999\t100-9\n' > "$state/.secondmate-wake-progress-mate"
+  printf '100-9\n' > "$state/.secondmate-wake-ring-mate"
   printf '1000\n' > "$dir/now"
+  PATH="$fakebin:$PATH" FM_REAL_CAT="$real_cat" FM_FAULT_QUEUE="$sub/state/.wake-queue" \
+    FM_FAKE_NOW_FILE="$dir/now" FM_HOME="$dir" FM_ROOT_OVERRIDE="$ROOT" FM_STATE_OVERRIDE="$state" \
+    FM_FAKE_TMUX_WINDOW='firstmate:fm-mate' FM_SECONDMATE_WAKE_STALL_SECS=1 FM_POLL=1 FM_SIGNAL_GRACE=0 \
+    FM_CHECK_INTERVAL=999999 FM_HEARTBEAT=999999 secondmate_stall_watch_leg "$dir" partial tick
+  assert_equals $'999\t100-9' "$(< "$state/.secondmate-wake-progress-mate")" 'partial read retains the observation'
+  assert_equals '100-9' "$(< "$state/.secondmate-wake-ring-mate")" 'partial read retains the ring marker'
+  rm -f -- "$fakebin/cat"
+  mv "$dir/paused" "$sub/state/.wake-queue"
   PATH="$fakebin:$PATH" FM_FAKE_NOW_FILE="$dir/now" FM_HOME="$dir" FM_ROOT_OVERRIDE="$ROOT" \
     FM_STATE_OVERRIDE="$state" FM_FAKE_TMUX_WINDOW='firstmate:fm-mate' \
     FM_SECONDMATE_WAKE_STALL_SECS=1 FM_POLL=1 FM_SIGNAL_GRACE=0 \
@@ -3323,11 +3345,23 @@ if os.getenv("FM_FAIL_ROLLBACK_SYNC"):
     os.ftruncate = rollback
 real_sync = os.fsync
 initial_size = os.stat(sys.argv[2]).st_size if sys.argv[1] == "append" else 0
+directory_synced = False
 def sync(fd):
+    global directory_synced
     if stat.S_ISDIR(os.fstat(fd).st_mode) and (sys.argv[1] != "append" or os.stat(sys.argv[2]).st_size > initial_size):
-        raise OSError(errno.EIO, "injected directory sync failure")
+        if not os.getenv("FM_FAIL_DEVICE_FLUSH"):
+            raise OSError(errno.EIO, "injected directory sync failure")
+        directory_synced = True
+        return
     return real_sync(fd)
 os.fsync = sync
+if os.getenv("FM_FAIL_DEVICE_FLUSH"):
+    fcntl.F_FULLFSYNC = 51
+    def full_sync(fd, operation):
+        if directory_synced and os.fstat(fd).st_ino == os.stat(sys.argv[3]).st_ino:
+            raise OSError(errno.EIO, "injected final device flush failure")
+        return 0
+    fcntl.fcntl = full_sync
 exec(code)
 ' "$3" "${@:4}"
 fi
@@ -3371,8 +3405,9 @@ SH
   expect_code 1 "$rc" 'a synced existing row is adopted'
 
   printf 'bad row fixture\n' >> "$state/.wake-queue"
-  FM_REAL_PYTHON="$real_python" PATH="$dir/fakebin:$PATH" FM_STATE_OVERRIDE="$state" \
+  FM_REAL_PYTHON="$real_python" FM_FAIL_DEVICE_FLUSH=1 PATH="$dir/fakebin:$PATH" FM_STATE_OVERRIDE="$state" \
     "$DRAIN" > "$dir/retire.out" 2> "$dir/retire.err" || fail 'retirement sync failure should not block valid presentation'
+  assert_contains "$(< "$dir/retire.err")" 'injected final device flush failure' 'retirement flushes the published inode after directory sync'
   assert_contains "$(< "$dir/retire.err")" 'retirement is visible but could not be synced' 'retirement reports its uncertain durability'
   assert_contains "$(< "$dir/retire.err")" 'wake drain:   bad row fixture' 'retirement reports the removed row'
   assert_contains "$(< "$dir/retire.out")" 'check: retry' 'retirement retains the valid wake'

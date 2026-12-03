@@ -1007,6 +1007,8 @@ def sync_parent(path):
         sync_dir(parent)
     finally:
         os.close(parent)
+    if hasattr(fcntl, "F_FULLFSYNC"):
+        sync_path(path)
 
 
 def sync_path(path):

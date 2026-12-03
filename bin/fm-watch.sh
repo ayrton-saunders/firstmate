@@ -980,7 +980,7 @@ recorded_windows() {
 # changes the row or the foreign queue.
 secondmate_oldest_queue_row() {  # <queue-path>
   local queue=$1
-  [ -f "$queue" ] && [ ! -L "$queue" ] || return 0
+  [ ! -L "$queue" ] || return 1
   FM_WAKE_QUEUE="$queue" _fm_wake_scan_complete_rows -F '\t' '
     function declared_external_pause(kind, payload) {
       return kind == "stale" \
@@ -995,7 +995,7 @@ secondmate_oldest_queue_row() {  # <queue-path>
       }
     }
     END { if (found) print row }
-  ' 2>/dev/null || true
+  ' 2>/dev/null
 }
 
 # 0 iff <task> is demonstrably inside an active turn, through the watcher's own
@@ -1114,7 +1114,7 @@ secondmate_wake_stall_tick() {
     [ -f "$home/.fm-secondmate-home" ] && [ ! -L "$home/.fm-secondmate-home" ] || continue
     [ "$(cat "$home/.fm-secondmate-home" 2>/dev/null || true)" = "$task" ] || continue
     queue="$home/state/.wake-queue"
-    row=$(secondmate_oldest_queue_row "$queue")
+    row=$(secondmate_oldest_queue_row "$queue") || continue
     marker="$STATE/.secondmate-wake-stall-$task"
     progress_marker="$STATE/.secondmate-wake-progress-$task"
     ring_marker="$STATE/.secondmate-wake-ring-$task"
