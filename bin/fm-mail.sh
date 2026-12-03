@@ -283,15 +283,15 @@ mail_record_evidence() {
 }
 
 mail_rollback_wake_locked() {
-  # Remove a just-appended wake row plus any partial journal/cursor evidence.
+  # Remove a just-appended wake row plus any partial journal evidence.
   # Runs under the held FM_WAKE_QUEUE_LOCK, so the rewrite cannot race an
   # acknowledgement. The journal entry is removed FIRST and required: deleting
   # the wake row while a journal entry survives would let the next heal mark
   # the uid surfaced without a wake. If the journal cannot be verified and
   # cleaned, fail the rollback so the row stays queued and is delivered -
   # never suppressed.
-  local wake_key=$1 generation=$2 id=$3 clean_key tmp jtmp replace_rc=0
-  clean_key=$(printf '%s' "$wake_key" | fm_wake_clean_field)
+  local sequence=$1 generation=$2 id=$3 tmp jtmp replace_rc=0
+  case "$sequence" in ''|*[!0-9]*) return 2 ;; esac
   # Journal evidence: only when this uid has an entry must it be removed now.
   # When the journal is unwritable (the usual reason both records failed) no
   # entry exists and there is nothing to clean.
@@ -312,8 +312,8 @@ mail_rollback_wake_locked() {
   # Queue row: remove it (required) so nothing ackable survives without a
   # durable record.
   tmp=$(mktemp "$FM_WAKE_QUEUE.rollback.XXXXXX") || return 1
-  if ! _fm_wake_scan_complete_rows -F '\t' -v key="$clean_key" '
-    NF >= 5 && $3 == "check" && $4 == key { next }
+  if ! _fm_wake_scan_complete_rows -F '\t' -v sequence="$sequence" '
+    NF >= 5 && "s" $2 == "s" sequence { next }
     { print }
   ' > "$tmp"; then
     rm -f -- "$tmp"
@@ -325,14 +325,6 @@ mail_rollback_wake_locked() {
     rm -f -- "$tmp"
     return "$replace_rc"
   fi
-  # Cursor record: best-effort; a surviving cursor line only means already
-  # surfaced, which the heal tolerates.
-  if grep -vx -e "$id" "$CURSOR" > "$CURSOR.tmp.$$" 2>/dev/null; then
-    if mv -f -- "$CURSOR.tmp.$$" "$CURSOR" 2>/dev/null; then
-      :
-    fi
-  fi
-  rm -f -- "$CURSOR.tmp.$$"
   return 0
 }
 
@@ -380,7 +372,7 @@ wake_for() {
   fm_wake_append_locked check "$wake_key" "check: mail $id - $summary" || append_rc=$?
   if [ "$append_rc" -eq 0 ]; then
     if ! mail_record_evidence "$generation" "$id" "$tag"; then
-      mail_rollback_wake_locked "$wake_key" "$generation" "$id" || rollback_rc=$?
+      mail_rollback_wake_locked "$FM_WAKE_APPEND_SEQUENCE" "$generation" "$id" || rollback_rc=$?
       case "$rollback_rc" in
         0)
           echo "fm-mail: wake for $id rolled back (journal and cursor writes failed); retried on next poll" >&2

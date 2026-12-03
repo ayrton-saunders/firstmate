@@ -510,7 +510,7 @@ test_poll_rolls_back_wake_without_durable_record() {
   cat > "$fakebin/fm-test-mail-python3" <<'SH'
 #!/usr/bin/env bash
 printf 'uidvalidity\t90009\n'
-printf '66\t2026-09-05T00:00:00Z\talice@example.com\tHello\n'
+printf '66\t2026-09-05T00:00:00Z\talice@example.com\tHello%s\n' "${FM_FIXTURE_RETRY:+$'\t'retry}"
 SH
   chmod +x "$fakebin/fm-test-mail-python3"
 
@@ -555,6 +555,22 @@ SH
   assert_contains "$(< "$roll_home/drain.out")" 'check: mail 66 - mail from alice@example.com - Hello' 'drain presents the retried wake'
   assert_not_contains "$(< "$roll_home/drain.out")" 'torn mail payload' 'drain does not present the torn wake'
   pass "fm-mail: a torn wake is not healed as published and can be retried"
+
+  printf '1\t3\tcheck\tmail:90009/66\tcheck: mail 66 - earlier degraded wake\n' > "$roll_home/expected-queue"
+  cp "$roll_home/expected-queue" "$roll_home/state/.wake-queue"
+  printf '66\n' > "$roll_home/state/.mail-retry"
+  : > "$roll_home/state/.mail-woken"
+  chmod 0400 "$roll_home/state/.mail-woken"
+  rc=0
+  out=$(FM_FIXTURE_RETRY=1 FM_MAIL_USER=test FM_MAIL_PASS=pass FM_IMAP_HOST=imap.test FM_SMTP_HOST=smtp.test \
+    FM_HOME="$roll_home" PATH="$fakebin:$PATH" "$MAIL" poll 2>&1) || rc=$?
+  expect_code 1 "$rc" 'failed recovered publication must remain retryable'
+  assert_contains "$out" 'rolled back' 'only the recovered wake is rolled back'
+  cmp -s "$roll_home/expected-queue" "$roll_home/state/.wake-queue" \
+    || fail 'rollback must retain the earlier wake for the same UID byte for byte'
+  assert_equals $'uidvalidity=90009\n66' "$(< "$roll_home/state/.mail-seen")" 'rollback preserves the earlier cursor entry'
+  assert_equals '66' "$(< "$roll_home/state/.mail-retry")" 'rollback preserves recovery eligibility'
+  pass 'fm-mail: rollback removes only the newly appended wake'
 }
 
 test_poll_rollback_failure_never_leaves_unrecorded_ackable_wake() {

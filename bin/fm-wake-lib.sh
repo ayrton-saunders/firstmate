@@ -3073,6 +3073,7 @@ fm_wake_append_guarded() {
 fm_wake_append_locked() {
   local kind=$1 key=$2 payload=$3 clean_key clean_payload epoch seq seq_file status
   local recovery_marker guard=${4:-} bound=${FM_JARVIS_WAKE_MARKER_BOUND:-}
+  FM_WAKE_APPEND_SEQUENCE=
   shift 3
   [ -z "$guard" ] || shift
   case "$kind" in
@@ -3111,6 +3112,10 @@ fm_wake_append_locked() {
     _fm_wake_queue_io "$FM_WAKE_QUEUE_LOCK" append "$FM_WAKE_QUEUE" "$seq_file" "$seq" <<EOF || status=$?
 $epoch	$seq	$kind	$clean_key	$clean_payload
 EOF
+    if [ "$status" -eq 0 ]; then
+      # shellcheck disable=SC2034
+      FM_WAKE_APPEND_SEQUENCE=$seq
+    fi
   fi
   if [ "$status" -ne 0 ] && [ "$status" -ne 4 ]; then
     _fm_wake_append_recovery_restore_locked "$bound" || true

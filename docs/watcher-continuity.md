@@ -213,6 +213,7 @@ An external durable append still republishes that episode as pending downtime, s
 The append numbers past every complete queued row, so a lost or malformed sequence counter cannot let an outstanding acknowledgement consume it.
 A newline terminates a wake row; an unterminated tail is discarded rather than joined to a retry.
 With Python available, queue appends, counter updates, and queue replacements sync file contents and attempt to sync the parent directory where supported. Directory-entry durability is best effort on native Windows and on filesystems that reject directory fsync. Shell-only installs still repair torn tails and publish and consume wakes, but without the crash-durability guarantee.
+On paths where a shell holds the writer guard while a child mutates the queue, killing that shell mid-mutation can let its child finish after the lock is released. Crash durability does not cover that child racing the next writer.
 Once those rows are acknowledged, a later append that repeats one byte for byte still opens a new recovery generation, which the successor recovers.
 Notification never consumes rows; sequence-bound, per-actor acknowledgement remains the owner of consumption.
 After the supervision host finishes a handled turn, it settles the successor handoff under the durable-queue and recovery-marker locks.
