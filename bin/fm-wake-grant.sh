@@ -65,6 +65,7 @@ case "${1:-}" in
       rows_valid "$BRANCH_ROWS" && cmp -s "$TMP" "$BRANCH_ROWS" || exit 1
       replace=0
     fi
+    # shellcheck disable=SC2016 # awk expands its own fields.
     _fm_wake_scan_complete_rows -F '\t' -v requested="$TMP" -v main="$MAIN_ROWS" '
       BEGIN {
         while ((getline line < requested) > 0) wanted[line]=1

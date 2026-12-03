@@ -312,6 +312,7 @@ mail_rollback_wake_locked() {
   # Queue row: remove it (required) so nothing ackable survives without a
   # durable record.
   tmp=$(mktemp "$FM_WAKE_QUEUE.rollback.XXXXXX") || return 1
+  # shellcheck disable=SC2016 # awk expands its own fields.
   if ! _fm_wake_scan_complete_rows -F '\t' -v sequence="$sequence" '
     NF >= 5 && "s" $2 == "s" sequence { next }
     { print }

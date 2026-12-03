@@ -2317,11 +2317,14 @@ SH
 }
 
 test_poll_syncs_only_matching_queue_evidence() {
-  local fakebin home out rc=0
+  local fakebin home out real_py=$FM_TEST_REAL_PYTHON rc=0
   fakebin=$(fm_fakebin "$TMP_ROOT")
   home="$TMP_ROOT/heal-unsynced-home"
   mkdir -p "$home/state"
-  printf '#!/usr/bin/env bash\ncat -- "$FM_TEST_MAILBOX"\n' > "$fakebin/fm-test-mail-python3"
+  cat > "$fakebin/fm-test-mail-python3" <<'SH'
+#!/usr/bin/env bash
+cat -- "$FM_TEST_MAILBOX"
+SH
   chmod +x "$fakebin/fm-test-mail-python3"
   printf 'uidvalidity=90009\n' > "$home/state/.mail-seen"
   printf '1\t1\tcheck\tmail:90009/55\tcheck: mail 55 - mail from alice@example.com - Hello\n' > "$home/expected"
@@ -2336,12 +2339,12 @@ SH
   chmod +x "$fakebin/python3"
   printf '1\t1\tcheck\tmail:90008/55\tcheck: stale generation\n' > "$home/state/.wake-queue"
   printf 'uidvalidity\t90009\n' > "$home/empty-mailbox"
-  FM_TEST_MAILBOX="$home/empty-mailbox" REAL_PYTHON="$FM_TEST_REAL_PYTHON" FM_TEST_REAL_PYTHON="$fakebin/python3" \
+  FM_TEST_MAILBOX="$home/empty-mailbox" REAL_PYTHON="$real_py" FM_TEST_REAL_PYTHON="$fakebin/python3" \
     FM_MAIL_USER=test FM_MAIL_PASS=pass FM_IMAP_HOST=imap.test FM_SMTP_HOST=smtp.test \
     FM_HOME="$home" PATH="$fakebin:$PATH" "$MAIL" poll >/dev/null || fail 'unrelated queue evidence must not need a sync'
   cp "$home/expected" "$home/state/.wake-queue"
   printf 'uidvalidity\t90009\n55\t2026-09-05T00:00:00Z\talice@example.com\tHello\n' > "$home/mailbox"
-  out=$(FM_TEST_MAILBOX="$home/mailbox" REAL_PYTHON="$FM_TEST_REAL_PYTHON" FM_TEST_REAL_PYTHON="$fakebin/python3" \
+  out=$(FM_TEST_MAILBOX="$home/mailbox" REAL_PYTHON="$real_py" FM_TEST_REAL_PYTHON="$fakebin/python3" \
     FM_MAIL_USER=test FM_MAIL_PASS=pass FM_IMAP_HOST=imap.test FM_SMTP_HOST=smtp.test \
     FM_HOME="$home" PATH="$fakebin:$PATH" "$MAIL" poll 2>&1) || rc=$?
   expect_code 1 "$rc" 'poll must fail if it cannot sync queue evidence'

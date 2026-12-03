@@ -981,6 +981,7 @@ recorded_windows() {
 secondmate_oldest_queue_row() {  # <queue-path>
   local queue=$1
   [ ! -L "$queue" ] || return 1
+  # shellcheck disable=SC2016 # awk expands its own fields.
   FM_WAKE_QUEUE="$queue" _fm_wake_scan_complete_rows -F '\t' '
     function declared_external_pause(kind, payload) {
       return kind == "stale" \

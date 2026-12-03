@@ -969,6 +969,7 @@ _fm_wake_queue_io() {
   shift
   fm_current_pid owner || return 1
   if python3 -I -c pass </dev/null >/dev/null 2>&1; then
+    # shellcheck disable=SC2016 # Positional parameters expand in the child Bash.
     _fm_lock_run_guarded "$lock" "$owner" python3 -I -c '
 import errno
 import os
@@ -3102,6 +3103,7 @@ fm_wake_append_locked() {
     # outstanding sequence-bound acknowledgement would consume the new row.
     # Compare and print the decimal text, never an awk number: awk floats lose
     # exactness and may format large values in scientific notation.
+    # shellcheck disable=SC2016 # awk expands its own fields.
     seq=$(_fm_wake_scan_complete_rows -F '\t' -v n="$seq" '
       function digits(v) { sub(/^0+/, "", v); return v }
       NF >= 5 && $2 ~ /^[0-9]+$/ {
@@ -3150,6 +3152,7 @@ fm_wake_ensure_queued_locked() {
 
 fm_wake_queued_keys_locked() {
   local kind=$1
+  # shellcheck disable=SC2016 # awk expands its own fields.
   _fm_wake_scan_complete_rows -F '\t' -v kind="$kind" 'NF >= 5 && $3 == kind && !seen[$4]++ { print $4 }'
 }
 
@@ -3163,6 +3166,7 @@ fm_wake_queued_keys_locked() {
 fm_wake_queued_carries_locked() {
   local kind=$1 key=$2 needle=$3 found
   [ -n "$needle" ] || return 1
+  # shellcheck disable=SC2016 # awk expands its own fields.
   found=$(_fm_wake_scan_complete_rows -F '\t' -v kind="$kind" -v key="$key" -v needle="$needle" \
     'NF >= 5 && $3 == kind && $4 == key && index($5, needle) { found = 1 }
      END { if (found) print 1 }') || return 2
@@ -3248,6 +3252,7 @@ fm_wake_secondmate_stall_receipt_write() { # <task> <row-key>
 
 fm_wake_commit_secondmate_stall_receipts_through() { # <cutoff> [<rows-file>]
   local cutoff=$1 rows=${2:-} key seq rest epoch task row_key keys
+  # shellcheck disable=SC2016 # awk expands its own fields.
   keys=$(_fm_wake_scan_complete_rows -F '\t' -v cutoff="$cutoff" -v rows="$rows" '
     BEGIN { if (rows != "") while ((getline line < rows) > 0) owned[line]=1 }
     NF >= 5 && $2 ~ /^[0-9]+$/ && $2 <= cutoff \
@@ -3291,6 +3296,7 @@ fm_wake_queue_prune_task() {  # <state> <task-id> [target]
   fm_lock_acquire_wait "$lock" || return 1
   tmp=$(mktemp "$state/.wake-queue.prune.XXXXXX") || { fm_lock_release "$lock"; return 1; }
   chmod 0600 "$tmp" 2>/dev/null || true
+  # shellcheck disable=SC2016 # awk expands its own fields.
   FM_WAKE_QUEUE="$queue" _fm_wake_scan_complete_rows -F '\t' -v task="$task" -v target="$target" -v state="$state" '
     NF >= 5 {
       if ($3 == "stale" && target != "" && $4 == target) next
@@ -3398,12 +3404,14 @@ fm_wake_actor_pending_count() {  # <actor> [<rows-file> <owner-file>]
   fi
   if [ "$actor" = branch ]; then
     [ -n "$grant" ] || { printf '0\n'; return 0; }
+    # shellcheck disable=SC2016 # awk expands its own fields.
     count=$(_fm_wake_scan_complete_rows -F '\t' -v seqs="$grant" '
       BEGIN { while ((getline line < seqs) > 0) keep[line] = 1 }
       NF >= 5 && $2 ~ /^[0-9]+$/ && ($2 in keep) { n++ }
       END { print n + 0 }
     ') || count=''
   else
+    # shellcheck disable=SC2016 # awk expands its own fields.
     count=$(_fm_wake_scan_complete_rows -F '\t' -v seqs="$grant" '
       BEGIN { if (seqs != "") while ((getline line < seqs) > 0) reserved[line] = 1 }
       NF < 5 || $2 !~ /^[0-9]+$/ { n++; next }
@@ -3426,6 +3434,7 @@ fm_wake_actor_pending_count() {  # <actor> [<rows-file> <owner-file>]
 # Fails when the queue exists but cannot be read.
 fm_wake_rows_queued() {  # <seq>...
   [ -f "$FM_WAKE_QUEUE" ] || return 0
+  # shellcheck disable=SC2016 # awk expands its own fields.
   _fm_wake_scan_complete_rows -F '\t' -v seqs="$*" '
     BEGIN { n = split(seqs, list, " "); for (i = 1; i <= n; i++) want[list[i]] = 1 }
     NF >= 5 && $2 ~ /^[0-9]+$/ && ($2 in want) { print $2 }

@@ -117,7 +117,9 @@ retire_unconsumable_rows_locked() {
   [ -f "$FM_WAKE_QUEUE" ] || return 0
   if DRAIN_TMP=$(mktemp "$STATE/.wake-queue.retire.XXXXXX") \
     && chmod 0600 "$DRAIN_TMP" \
-    && unusable=$(_fm_wake_scan_complete_rows -F '\t' -v keep="$DRAIN_TMP" '
+    && unusable=$(
+      # shellcheck disable=SC2016 # awk expands its own fields.
+      _fm_wake_scan_complete_rows -F '\t' -v keep="$DRAIN_TMP" '
       NF >= 5 && $2 ~ /^[0-9]+$/ { print > keep; next }
       { shown++; if (shown <= 20) printf "wake drain:   %s\n", $0 }
       END { if (shown > 20) printf "wake drain:   ... %d further unusable row(s) not shown\n", shown - 20 }
@@ -173,6 +175,7 @@ write_rows_file_locked() { # <target> <source>
 # owns stay owned either way.
 claim_main_rows_locked() {
   DRAIN_TMP=$(mktemp "$STATE/.main-eligible-rows.tmp.XXXXXX") || return 1
+  # shellcheck disable=SC2016 # awk expands its own fields.
   _fm_wake_scan_complete_rows -F '\t' -v branch="$ELIGIBLE_ROWS_FILE" -v main="$MAIN_ROWS_FILE" -v cutoff="${1:-}" '
     BEGIN {
       while ((getline line < branch) > 0) reserved[line]=1
@@ -917,6 +920,7 @@ if [ -n "$ACK_THROUGH" ]; then
     # Delete a row only when its sequence is <= cutoff AND it is named in the
     # extension's eligible snapshot; every other row - including one whose
     # sequence is below cutoff but not in the snapshot - is kept untouched.
+    # shellcheck disable=SC2016 # awk expands its own fields.
     _fm_wake_scan_complete_rows -F '\t' -v cutoff="$ACK_THROUGH" -v seqs="$ELIGIBLE_ROWS_FILE" '
       BEGIN { while ((getline line < seqs) > 0) if (line ~ /^[0-9]+$/) keep[line] = 1 }
       NF < 5 || $2 !~ /^[0-9]+$/ || $2 > cutoff || !($2 in keep) { print }
@@ -926,6 +930,7 @@ if [ -n "$ACK_THROUGH" ]; then
       exit 1
     }
   else
+    # shellcheck disable=SC2016 # awk expands its own fields.
     _fm_wake_scan_complete_rows -F '\t' -v cutoff="$ACK_THROUGH" -v seqs="$MAIN_ROWS_FILE" '
       BEGIN { while ((getline line < seqs) > 0) owned[line]=1 }
       NF < 5 || $2 !~ /^[0-9]+$/ || $2 > cutoff || !($2 in owned) { print }
@@ -935,6 +940,7 @@ if [ -n "$ACK_THROUGH" ]; then
       exit 1
     }
   fi
+  # shellcheck disable=SC2016 # awk expands its own fields.
   JARVIS_ACKS=$(_fm_wake_scan_complete_rows -F '\t' '
     FILENAME == ARGV[1] { retained[$2] = 1; next }
     NF >= 5 && $2 ~ /^[0-9]+$/ && !($2 in retained) && $3 == "check" &&
@@ -954,6 +960,7 @@ if [ -n "$ACK_THROUGH" ]; then
   HANDOFF_ACK=
   if [ "$ACTOR" = main ] && [ -f "$STATE/.supervision-handoff-pending" ]; then
     HANDOFF_TOKEN=$(cat "$STATE/.supervision-handoff-pending") || exit 1
+    # shellcheck disable=SC2016 # awk expands its own fields.
     HANDOFF_MATCH=$(_fm_wake_scan_complete_rows -F '\t' -v key="supervision-handoff:$HANDOFF_TOKEN" '$3 == "check" && $4 == key { found=1 } END { if (found) print 1 }') || exit 1
     if [ -n "$HANDOFF_MATCH" ] && ! awk -F '\t' -v key="supervision-handoff:$HANDOFF_TOKEN" '$3 == "check" && $4 == key { found=1 } END { exit !found }' "$DRAIN_TMP"; then
       HANDOFF_ACK=$HANDOFF_TOKEN
@@ -1099,6 +1106,7 @@ if [ "$ACTOR" = branch ]; then
 else
   ACTOR_ROWS_FILE=$MAIN_ROWS_FILE
 fi
+# shellcheck disable=SC2016 # awk expands its own fields.
 _fm_wake_scan_complete_rows -F '\t' -v seqs="$ACTOR_ROWS_FILE" '
   BEGIN { while ((getline line < seqs) > 0) keep[line]=1 }
   NF >= 5 && ($2 in keep)
