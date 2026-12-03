@@ -1,0 +1,32 @@
+fm-inbox.sh bridge-submit aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa exit 0 {"v":1,"result":"server-error"}
+ 
+fm-inbox.sh bridge-status aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa exit 0 {"v":1,"result":"saved-not-announced","observed":1796260935,"receipt":"jarvis-b06a4e6e797602ba0a5f345e25cdbcee"}
+ 
+fm-inbox.sh bridge-submit aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa exit 0 {"v":1,"result":"saved-not-announced","observed":1796260938,"receipt":"jarvis-b06a4e6e797602ba0a5f345e25cdbcee"}
+ 
+fm-inbox.sh bridge-submit aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa exit 0 {"v":1,"result":"saved-not-announced","observed":1796260942,"receipt":"jarvis-b06a4e6e797602ba0a5f345e25cdbcee"}
+ 
+fm-inbox.sh bridge-submit aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa exit 0 {"v":1,"result":"saved-not-announced","observed":1796260946,"receipt":"jarvis-b06a4e6e797602ba0a5f345e25cdbcee"}
+ 
+fm-inbox.sh bridge-submit aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa exit 0 {"v":1,"result":"saved-not-announced","observed":1796260951,"receipt":"jarvis-b06a4e6e797602ba0a5f345e25cdbcee"}
+ 
+fm-inbox.sh bridge-submit aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa exit 0 {"v":1,"result":"announced","observed":1796260960,"receipt":"jarvis-b06a4e6e797602ba0a5f345e25cdbcee"}
+ 
+fm-inbox.sh bridge-submit aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa exit 0 {"v":1,"result":"announced","observed":1796260960,"receipt":"jarvis-b06a4e6e797602ba0a5f345e25cdbcee"}
+ 
+fm-inbox.sh bridge-submit aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa exit 0 {"v":1,"result":"saved-not-announced","observed":1796260961,"receipt":"jarvis-b06a4e6e797602ba0a5f345e25cdbcee"}
+ 
+fm-inbox.sh bridge-submit aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa exit 0 {"v":1,"result":"saved-not-announced","observed":1796260962,"receipt":"jarvis-b06a4e6e797602ba0a5f345e25cdbcee"}
+ 
+fm-inbox.sh bridge-submit aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa exit 0 {"v":1,"result":"announced","observed":1796260963,"receipt":"jarvis-b06a4e6e797602ba0a5f345e25cdbcee"}
+ 
+fm-wake-drain.sh exit 0 1796260959	1	check	inbox:jarvis-b06a4e6e797602ba0a5f345e25cdbcee	older warning text
+1796260960	2	check	inbox:jarvis-8045772afaba0dabca26d5a9437df63b	check: captain inbox note jarvis-8045772afaba0dabca26d5a9437df63b - Untrusted Jarvis request; approval is not implied.
+ WAKE_ACK_REQUIRED: after handling completes run bin/fm-wake-drain.sh --ack-through 2 --recovery-generation 44479.1796260936.QkmSXK
+
+fm-wake-drain.sh --ack-through 2 --recovery-generation 44479.1796260936.QkmSXK exit 0  
+fm-inbox.sh bridge-status aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa exit 0 {"v":1,"result":"announced","observed":1796260964,"receipt":"jarvis-b06a4e6e797602ba0a5f345e25cdbcee"}
+ 
+fm-inbox.sh bridge-submit aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa exit 0 {"v":1,"result":"announced","observed":1796260964,"receipt":"jarvis-b06a4e6e797602ba0a5f345e25cdbcee"}
+ 
+Queue bytes after acknowledgement and replay: 0

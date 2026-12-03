@@ -1,0 +1,68 @@
+Real fm-mail.py IMAP4_SSL client against loopback TLS endpoint; synthetic UIDVALIDITY=90009, UID=66.
+
+--- Torn same-UID tail; journal and cursor read-only ---
+$ fm-mail.sh poll (exit 1)
+bin/fm-mail.sh: line 269: <scratch-home>/state/.mail-woken: Permission denied
+fm-mail: wake for 66 rolled back (journal and cursor writes failed); retried on next poll
+fm-mail: wake failed for 66; retried on next poll
+Persisted wake queue:
+1	1	check	other	check: keep this wake
+
+--- Retry with temporary IMAP header failure ---
+$ fm-mail.sh poll (exit 0)
+fm-mail: woke for 66
+
+--- Header recovers but recording the new wake fails ---
+$ fm-mail.sh poll (exit 1)
+bin/fm-mail.sh: line 269: <scratch-home>/state/.mail-woken: Permission denied
+fm-mail: wake for 66 rolled back (journal and cursor writes failed); retried on next poll
+fm-mail: wake failed for 66; retried on next poll
+Persisted wake queue:
+1	1	check	other	check: keep this wake
+1796261036	3	check	mail:90009/66	check: mail 66 - mail from (no header) - unfetchable header - see fm-mail read
+
+--- Restore journal access and retry ---
+$ fm-mail.sh poll (exit 0)
+fm-mail: woke for 66
+
+--- Poll again to check no duplicate ---
+$ fm-mail.sh poll (exit 0)
+fm-mail: no new mail
+Persisted wake queue:
+1	1	check	other	check: keep this wake
+1796261036	3	check	mail:90009/66	check: mail 66 - mail from (no header) - unfetchable header - see fm-mail read
+1796261037	5	check	mail:90009/66	check: mail 66 - mail from alice@example.test - Recovered synthetic subject
+
+--- Drain after retry ---
+$ fm-wake-drain.sh  (exit 0)
+1	1	check	other	check: keep this wake
+1796261036	3	check	mail:90009/66	check: mail 66 - mail from (no header) - unfetchable header - see fm-mail read
+1796261037	5	check	mail:90009/66	check: mail 66 - mail from alice@example.test - Recovered synthetic subject
+WAKE_ACK_REQUIRED: after handling completes run bin/fm-wake-drain.sh --ack-through 5 --recovery-generation 37035.1796261035.E6ovYf
+
+--- Standing check 1: rollback fault ---
+$ fm-mail-check.sh check (exit 0)
+mail: wake for 66 could not be rolled back or durably recorded; the next poll will heal or retry it - a possible duplicate, never a lost mail
+
+--- Standing check 2: rollback fault ---
+$ fm-mail-check.sh check (exit 0)
+mail: wake for 66 could not be rolled back or durably recorded; the next poll will heal or retry it - a possible duplicate, never a lost mail
+Persisted wake queue:
+1796261039	2	check	mail:90009/66	check: mail 66 - mail from alice@example.test - Recovered synthetic subject
+
+--- Standing check 1: append fault ---
+$ fm-mail-check.sh check (exit 0)
+mail: wake append durability is uncertain for 66; the next poll will heal or retry it
+
+--- Standing check 2: append fault ---
+$ fm-mail-check.sh check (exit 0)
+mail: wake append durability is uncertain for 66; the next poll will heal or retry it
+Persisted wake queue:
+1796261040	2	check	mail:90009/66	check: mail 66 - mail from alice@example.test - Recovered synthetic subject
+
+--- First pre-publication failure ---
+$ fm-mail-check.sh check (exit 0)
+mail: heal could not record a uid; journal kept; retried on next poll
+
+--- Repeated pre-publication failure stays silent ---
+$ fm-mail-check.sh check (exit 0)

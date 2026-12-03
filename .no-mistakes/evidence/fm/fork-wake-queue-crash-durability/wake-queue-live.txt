@@ -1,0 +1,63 @@
+ok - wake queue: append and acknowledgement preserve complete rows across torn tails
+ok - wake queue: a visible ack finishes bookkeeping despite a sync failure
+ok - wake queue: failed append rolls back before retry
+ok - structurally unusable rows are retired by main alone, leaving every remaining row presentable and acknowledgeable
+ok - wake queue: read errors cannot publish a truncated prefix
+ok - fm_wake_queue_prune_task: prunes wakes for target task without touching other tasks
+
+--- torn-tail/rows ---
+1	check	original	check: original
+2	check	retry	check: retry
+
+--- torn-tail/readonly.out ---
+1796260850	1	check	original	check: original
+1796260851	2	check	retry	check: retry
+
+--- torn-tail/state/.wake-queue ---
+1796260851	2	check	retry	check: retry
+
+--- ack-sync-failure/ack.err ---
+wake queue replace: [Errno 5] injected directory sync failure
+wake drain: acknowledged wakes were removed but their removal could not be synced
+
+--- ack-sync-failure/probe.err ---
+{run-worktree}/bin/fm-wake-lib.sh: line 967: 73900 Killed: 9                  python3 -I -c pass < /dev/null > /dev/null 2>&1
+wake queue append: Python startup failed (status 137)
+
+--- ack-sync-failure/append.err ---
+wake queue append: [Errno 5] injected directory sync failure
+
+--- ack-sync-failure/uncertain.err ---
+wake queue append: wake row rollback is uncertain: [Errno 5] injected rollback sync failure
+
+--- ack-sync-failure/adopt.err ---
+wake queue sync: [Errno 5] injected directory sync failure
+
+--- ack-sync-failure/retire.err ---
+wake queue replace: [Errno 5] injected final device flush failure
+wake drain: retirement is visible but could not be synced
+wake drain: retired 1 unusable queue row(s) that carried no sequence to present or acknowledge:
+wake drain:   bad row fixture
+WAKE_ACK_REQUIRED: after handling completes run bin/fm-wake-drain.sh --ack-through 3 --recovery-generation 74736.1796260854.214wBs
+
+--- ack-sync-failure/retire.out ---
+1796260854	3	check	retry	check: retry
+
+--- ack-sync-failure/repair.err ---
+wake queue append: [Errno 5] injected repair sync failure
+
+--- ack-sync-failure/second-repair.err ---
+wake queue append: [Errno 5] injected repair sync failure
+
+--- ack-sync-failure/state/.wake-queue ---
+1796260854	3	check	retry	check: retry
+1796260857	5	check	after-repair	check: after repair
+
+--- queue-read-error/state/.wake-queue ---
+1796260860	1	check	original	check: original
+1796260860	2	check	unrelated	check: unrelated
+
+--- prune/state/.wake-queue ---
+1796260862	5	stale	test:window-b	stale: test:window-b
+1796260862	6	signal	task-b.status	signal: <scratch>/fm-wake-tests.4rYD1o/prune/state/task-b.status
+1796260862	7	check	<scratch>/fm-wake-tests.4rYD1o/prune/state/task-b.check.sh	check: <scratch>/fm-wake-tests.4rYD1o/prune/state/task-b.check.sh: merged: https://example.test/pr/2
