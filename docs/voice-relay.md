@@ -119,6 +119,7 @@ Read one UTF-8 JSON line with `v:1` and `result` even for errors; only `attachme
 Verify the slot, length and SHA-256 before using bytes; a missing/truncated response is a transport failure, never a receipt or successful download.
 Use the original request ID, not the returned `receipt`, for subsequent bridge calls about that request.
 `announced` means the wake was recorded, not that the work was picked up.
+A retry that finds an existing wake syncs the queue and any existing sequence counter before recording the announcement, under the [shared queue durability rules](watcher-continuity.md#wake-queue-crash-durability).
 `saved-not-announced` means the note was committed but the announcement has not been confirmed.
 `not-saved` means the request ID is reserved but the note was not committed.
 Repair either incomplete state by retrying submit with the same ID and exact bytes; `conflict` rejects changed bytes under that ID.

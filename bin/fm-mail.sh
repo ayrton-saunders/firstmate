@@ -335,25 +335,14 @@ wake_for() {
   # stale wake key. The wake row is appended first, then the evidence records;
   # the drain acknowledges and deletes consumed rows only under the same lock,
   # so it can never remove our wake between the surface and the uid record.
-  # A journal entry therefore always means the wake was published - a mail is
-  # never silently suppressed. If no durable record can be written the row is
-  # rolled back for a clean retry, and only when the journal, the cursor, and
-  # the queue rewrite all fail does the poll fail closed, accepting a possible
-  # duplicate over a lost mail.
-  #
-  # The one irreducible residual is a kill in the microseconds between the
-  # queue append and the journal write, followed by the drain acknowledging the
-  # row before the next poll heals it: neither the journal nor the cursor then
-  # holds the uid, and the next poll wakes the mail again. A possible duplicate
-  # (never a missed mail) is the deliberate, bounded tradeoff for keeping the
-  # durable record write on the same held lock as the publish.
+  # For operator-facing retry guarantees, see docs/configuration.md (Mail plane).
   #
   # Returns:
-  #   0 - the wake row was appended and a durable uid record landed.
+  #   0 - the wake was published and journaled.
   #   1 - the wake row was removed or rollback durability is uncertain; retry.
-  #   2 - the wake row survived with no durable record; retry or heal.
-  #   3 - the wake row was never appended; nothing was delivered.
-  #   4 - the wake was delivered but the optional retry-id cleanup failed.
+  #   2 - a wake may be queued without journal evidence; retry or heal.
+  #   3 - lock acquisition or append failed without a recognized uncertainty status.
+  #   4 - the wake was published but the optional retry-id cleanup failed.
   local generation=$1 id=$2 summary=$3 retry_id=${4:-} lib="$SCRIPT_DIR/fm-wake-lib.sh" status=0 tag=""
   local wake_key="mail:$id" rollback_rc=0
   [ -n "$retry_id" ] && tag=retry
@@ -424,16 +413,9 @@ mail_heal() {
   # write then proves THIS home emitted it, and the cursor record finally
   # declares the uid surfaced. Each phase is healed from durable evidence:
   #
-  # 1. Journal heal - a journal entry is proof a wake was published, written
-  #    immediately after a successful wake append under the same lock. It
-  #    survives the fleet drain's ack (which physically removes consumed wake
-  #    rows from the queue), so a poll killed after appending its wake but
-  #    before recording the uid is recovered even when the drain already
-  #    acknowledged that wake: the uid is recorded without re-waking, never
-  #    duplicate.
-  # 2. Queue heal - a queued wake whose uid is absent from the cursor (kill in
-  #    the tiny gap between wake append and journal write) is likewise recorded
-  #    without re-waking.
+  # Journal evidence survives acknowledgement, but only if the journal write
+  # landed. Otherwise queue evidence must still exist and be synced before the
+  # cursor can use it.
   # Both are generation-scoped: only evidence matching the CURRENT mailbox
   # generation is healed, so a legacy key or a stale prior-generation wake can
   # never mark a reused numeric uid as surfaced in the new mailbox.
@@ -582,9 +564,7 @@ mail_poll() {
       # Wake first, then record, then clear retry eligibility: the wake append,
       # journal, cursor commit, and retry-record removal all happen together
       # under the wake-queue lock inside wake_for (so no drain ack can split
-      # them), and a failure stops the poll so the next run retries. A kill
-      # before the append leaves nothing and the next poll retries; a kill
-      # after the append is healed above without re-waking.
+      # them), and a failure stops the poll so the next run heals or retries.
       # Reaching the per-poll wake cap stops the loop: the remaining unseen
       # mail stays out of the cursor and surfaces on the next poll, so a flood
       # bounds the durable wake queue instead of flooding firstmate.
