@@ -35,6 +35,7 @@ printf -- '- ios - iOS delivery (host: remote-mac; root: /srv/fm; home: %s; scop
   "$IOS_ROUTE_HOME" > "$HOME_DIR/data/secondmates.md"
 
 reset_meta() {
+  local session=${1:-fm-remote}
   fm_write_meta "$HOME_DIR/state/ios.meta" \
     "window=remote:ios" \
     "endpoint_task_id=ios" \
@@ -51,8 +52,8 @@ reset_meta() {
     "remote_host=remote-mac" \
     "remote_root=/srv/fm" \
     "remote_backend=herdr" \
-    "remote_herdr_session=fm-remote" \
-    "remote_target=fm-remote:w1:p1"
+    "remote_herdr_session=$session" \
+    "remote_target=$session:w1:p1"
 }
 
 cat > "$FAKEBIN/fake-ssh" <<'SH'
@@ -71,36 +72,40 @@ case "$wire_home" in
   "$FM_FAKE_SIBLING_ROUTE_HOME") export FM_HOME="$FM_FAKE_SIBLING_HOME"; route_id=sibling ;;
   *) printf 'unexpected remote home: %s\n' "$wire_home" >&2; exit 92 ;;
 esac
-argv_b64=$4
-command_fields=$(perl -MMIME::Base64=decode_base64 -e '
-  my $data=decode_base64($ARGV[0]);
-  my @args=split(/\0/, $data);
-  splice @args, 1, 2 while (($args[1] // "") =~ /^(--herdr-session|--expected-backend|--expected-target|--route-id)$/);
-  print join("\t", map { defined $_ ? $_ : "" } @args[0..5]);
-' "$argv_b64")
-IFS=$'\t' read -r cmd action id harness model effort <<EOF
-$command_fields
-EOF
+argv=()
+while IFS= read -r -d '' arg; do argv+=("$arg"); done < <(
+  perl -MMIME::Base64=decode_base64 -e 'print decode_base64($ARGV[0])' "$4"
+)
+cmd=${argv[0]}
+set -- "${argv[@]:1}"
+session=fm-remote
+while [ "$#" -ge 2 ]; do
+  case "$1" in
+    --herdr-session) session=$2; shift 2 ;;
+    --expected-backend|--expected-target|--route-id) shift 2 ;;
+    *) break ;;
+  esac
+done
+action=${1:-}
+id=${2:-}
+export FM_REMOTE_JOB_ACTIVE=1
+if [ "$FM_FAKE_RELAUNCH_MODE" = fail-push ] && { [ "$action" = put ] || [ "${3:-}" = put ]; }; then
+  echo 'injected inheritance failure' >&2
+  exit 1
+fi
 if [ "$cmd" = fm-remote-inherit.sh ]; then
-  if [ "$FM_FAKE_RELAUNCH_MODE" = fail-push ] && [ "$action" = put ]; then
-    echo 'injected inheritance failure' >&2
-    exit 1
-  fi
-  if [ "$action" = generation ]; then
-    exec "$FM_FAKE_INHERIT" generation
-  fi
-  exec "$FM_FAKE_INHERIT" "$action" "$id" "$harness" "$model" "$effort"
+  exec "$FM_FAKE_INHERIT" "${argv[@]:1}"
 fi
 [ "$cmd" = fm-remote-secondmate-control.sh ] || exit 93
-if [ "$action" = route ] || [ "$(<"$FM_HOME/.fm-secondmate-home")" != "$id" ]; then
-  exec "$FM_FAKE_CONTROL" "$action" "$id"
+if { [ "$action" != relaunch ] && [ "$action" != send-stdin ]; } || [ "$(<"$FM_HOME/.fm-secondmate-home")" != "$id" ]; then
+  exec "$FM_FAKE_CONTROL" "${argv[@]:1}"
 fi
 [ "$id" = "$route_id" ] || exit 94
 if [ "$action" = send-stdin ]; then
   : > "$FM_HOME/reread-attempted"
   exit 1
 fi
-[ "$action" = relaunch ] || exit 94
+harness=$3 model=$4 effort=$5
 if [ -f "$FM_HOME/config/codex-approval-mode" ]; then
   cp "$FM_HOME/config/codex-approval-mode" "$FM_HOME/approval-at-relaunch"
 else
@@ -117,12 +122,12 @@ case "$FM_FAKE_RELAUNCH_MODE" in
     effort=medium
     ;;
 esac
-printf 'relaunched %s harness=%s from=pi model=%s effort=%s backend=herdr endpoint=fm-remote:w1:p1 worktree=%s\n' \
-  "$id" "$harness" "$model" "$effort" "$wire_home"
+printf 'relaunched %s harness=%s from=pi model=%s effort=%s backend=herdr endpoint=%s:w1:p1 worktree=%s\n' \
+  "$id" "$harness" "$model" "$effort" "$session" "$wire_home"
 printf 'schema=fm-remote-secondmate-control.v1\n'
 printf 'backend=herdr\n'
-printf 'target=fm-remote:w1:p1\n'
-printf 'herdr_session=fm-remote\n'
+printf 'target=%s:w1:p1\n' "$session"
+printf 'herdr_session=%s\n' "$session"
 printf 'harness=%s\n' "$harness"
 printf 'model=%s\n' "$model"
 printf 'effort=%s\n' "$effort"
@@ -238,6 +243,36 @@ grep -Fxq 'absent' "$REMOTE_HOME/approval-at-relaunch" \
   || fail "the removed approval mode was still in place at relaunch"
 assert_sibling_unchanged
 pass "a remote relaunch sees removal of the inherited approval mode"
+
+# A restored sender must advance beyond the receiver's committed floor before
+# relaunch, as specified in docs/remote-secondmates.md. A query treated as
+# floor zero would leave the receiver on bypass and prevent launch.
+cp "$HOME_DIR/data/secondmates.md" "$TMP/legacy-registry"
+printf -- '- ios - iOS delivery (host: remote-mac; root: /srv/fm; home: %s; session: Fleet.A; scope: iOS; projects: alpha; added 2026-08-01)\n' \
+  "$IOS_ROUTE_HOME" > "$HOME_DIR/data/secondmates.md"
+reset_meta Fleet.A
+cp "$REMOTE_HOME/state/parent-route/ios.meta" "$TMP/legacy-endpoint"
+fm_write_meta "$REMOTE_HOME/state/parent-route/ios.meta" \
+  'kind=secondmate' 'endpoint_task_id=ios' 'backend=herdr' \
+  'herdr_session=Fleet.A' 'window=Fleet.A:w1:p1' 'herdr_workspace_id=w1' 'herdr_tab_id=t1' 'herdr_pane_id=w1:p1' \
+  'project=/srv/fm' "home=$REMOTE_HOME" "worktree=$REMOTE_HOME" 'harness=codex'
+printf 'bypass\n' > "$TMP/bypass"
+HASH=$(shasum -a 256 "$TMP/bypass"); HASH=${HASH%% *}
+FM_HOME="$REMOTE_HOME" FM_REMOTE_COMMAND_SESSION=Fleet.A FM_REMOTE_ROUTE_ID=ios \
+  FM_INHERITABLE_CONFIG=codex-approval-mode "$ROOT/bin/fm-remote-inherit.sh" \
+  put config/codex-approval-mode 7 "$HASH" 40 < "$TMP/bypass" || fail 'could not seed receiver generation 40'
+printf '1\n' > "$HOME_DIR/state/.remote-inherit-ios.generation"
+printf 'approve-for-me\n' > "$HOME_DIR/config/codex-approval-mode"
+rm -f "$REMOTE_HOME/approval-at-relaunch"
+OUT=$(run_relaunch ios codex - -); RC=$?
+expect_code 0 "$RC" "named-session relaunch should recover the sender counter: $OUT"
+grep -Fxq approve-for-me "$REMOTE_HOME/approval-at-relaunch" || fail 'named-session relaunch saw stale approval'
+[ "$(<"$HOME_DIR/state/.remote-inherit-ios.generation")" = 41 ] || fail 'sender did not persist the recovered generation'
+mv "$TMP/legacy-registry" "$HOME_DIR/data/secondmates.md"
+mv "$TMP/legacy-endpoint" "$REMOTE_HOME/state/parent-route/ios.meta"
+reset_meta
+assert_sibling_unchanged
+pass 'named-session relaunch advances beyond the committed receiver generation'
 
 rm -f "$REMOTE_HOME/approval-at-relaunch"
 printf 'approve-for-me\n' > "$HOME_DIR/config/codex-approval-mode"

@@ -124,6 +124,8 @@ done <<EOF
 $ITEMS
 EOF
 
+# Query only after local validation, before any payload can change the receiver.
+GENERATION_COMMAND=(fm-remote-inherit.sh generation)
 # Legacy inheritance does not carry a requested ID. Check the selected home
 # through the ID-aware control verb before any inheritance RPC, without
 # requiring that the parent's recorded pane still exists on the host.
@@ -131,12 +133,15 @@ if [ "$RELAUNCH" = 1 ]; then
   secondmate_registry_line_for_id "$DATA/secondmates.md" "$ID" || die "remote route is unavailable"
   if [ "$SECONDMATE_REGISTRY_SESSION" = "$FM_REMOTE_HERDR_LEGACY_SESSION" ]; then
     "$SCRIPT_DIR/fm-on.sh" "$ID" fm-remote-secondmate-control.sh route "$ID" >/dev/null
+  else
+    # Named routes need the ID/session-aware dispatcher; its inherit verb
+    # accepts writes only. Keep the ordinary push's wire arguments unchanged.
+    GENERATION_COMMAND=(fm-remote-secondmate-control.sh inherit-generation "$ID")
   fi
 fi
 
-# Query only after local validation, before any payload can change the receiver.
 query_rc=0
-REMOTE_GENERATION=$("$SCRIPT_DIR/fm-on.sh" "$ID" fm-remote-inherit.sh generation) || query_rc=$?
+REMOTE_GENERATION=$("$SCRIPT_DIR/fm-on.sh" "$ID" "${GENERATION_COMMAND[@]}") || query_rc=$?
 case "$query_rc" in
   0) ;;
   2) REMOTE_GENERATION=0 ;;

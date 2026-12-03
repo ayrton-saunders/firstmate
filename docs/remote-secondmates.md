@@ -759,6 +759,7 @@ SSH exit 255 leaves completion unknown and the route preserved, exactly as every
 Move a live remote second mate onto a newly pinned harness, model, or effort with [`bin/fm-remote-secondmate-relaunch.sh`](../bin/fm-remote-secondmate-relaunch.sh) rather than calling `relaunch` through `fm-on.sh` directly: the host-local relaunch it drives can only rewrite the host's own endpoint record, so this wrapper reads the confirmed identity back from that record afterward and republishes the primary's own route metadata to match, the same way launch already records a fresh route.
 
 The wrapper validates the staged inherited launch settings under the mate's inheritance lock and requires a successful push before asking the host to relaunch.
+For a named session, recovering a restored sender counter on explicit relaunch requires a peer whose control dispatcher supports `inherit-generation`; older peers still enforce write generations but cannot report the floor for a named session.
 It keeps that lock through relaunch confirmation so a concurrent fleet push cannot replace the validated settings before startup. A confirmed replacement clears the pending reread for that transaction; an unconfirmed relaunch preserves it.
 
 ### Firstmate code convergence
