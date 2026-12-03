@@ -79,8 +79,9 @@
 # BEFORE any root starts; when either check fails the run refuses with a
 # named error, so a required-bounds run never lints uncapped. Without
 # FM_LINT_REQUIRE_BOUNDS (a local developer lint, where hosts like macOS
-# cannot apply the address-space limit at all) each root still runs in its
-# own ShellCheck process with identical diagnostics, just unbounded.
+# cannot apply the address-space limit at all) each root runs without a deadline
+# or memory limit. The same Perl watchdog supervises each local worker group
+# and reaps it if the lint owner dies.
 #
 # If a source-following root exits with a memory failure, it is retried once
 # without --external-sources under the same memory limit and only the time
@@ -134,9 +135,8 @@ SELF="$SELF_DIR/fm-lint.sh"
 ROOT="$(cd "$SELF_DIR/.." && pwd -P)"
 cd "$ROOT" || exit 1
 
-# The sibling timeout library supplies the shared group-kill watchdog that
-# bounds each root when FM_LINT_REQUIRE_BOUNDS=1 requires it; without the
-# library a required-bounds run refuses in preflight rather than lint uncapped.
+# The sibling timeout library supplies the shared group-kill watchdog for
+# bounded roots and for local workers whose lint owner can disappear.
 if [ -r "$SELF_DIR/fm-timeout-lib.sh" ]; then
   # shellcheck source=bin/fm-timeout-lib.sh
   . "$SELF_DIR/fm-timeout-lib.sh"
@@ -404,7 +404,7 @@ fm_lint_worker() {  # <manifest> <output-dir> <shard-index>
   return "$rc"
 }
 
-# Private subprocess mode used only by the bounded parent above.
+# Private subprocess mode used by the lint owner.
 if [ "${1:-}" = "--internal-worker" ]; then
   [ "${FM_LINT_INTERNAL:-}" = 1 ] || {
     printf 'fm-lint.sh: --internal-worker is private to the lint owner.\n' >&2
@@ -465,6 +465,12 @@ if [ "${1:-}" = "--internal-timed" ]; then
     exit 127
   }
   fm_exec_timed "$2" "$3" "${@:4}"
+fi
+
+# Private local worker supervisor: no root deadline or address-space limit.
+if [ "${1:-}" = "--internal-owned" ]; then
+  [ "${FM_LINT_INTERNAL:-}" = 1 ] || exit 2
+  fm_exec_owned "${@:2}"
 fi
 
 if [ "${1:-}" = "--required-version" ]; then
@@ -989,10 +995,12 @@ else
     base_ref=$(fm_lint_changed_base_ref) || base_ref=
     [ -z "$base_ref" ] || merge_base=$(git merge-base "$base_ref" HEAD 2>/dev/null) || merge_base=
     if [ -n "$merge_base" ]; then
-      if fm_lint_definition_changed "$merge_base"; then
+      # Only the explicit source-aware gate expands its selection for tooling
+      # and source-graph changes. The local no-source pass checks changed roots.
+      if [ "$FORCE_CHANGED" -eq 1 ] && fm_lint_definition_changed "$merge_base"; then
         printf 'fm-lint.sh: lint definition files changed; using full canonical lint\n' >&2
         full_lint=1
-      elif fm_lint_sourced_helper_changed "$merge_base"; then
+      elif [ "$FORCE_CHANGED" -eq 1 ] && fm_lint_sourced_helper_changed "$merge_base"; then
         printf 'fm-lint.sh: a sourced helper changed; using full canonical lint\n' >&2
         full_lint=1
       else
@@ -1187,6 +1195,9 @@ if [ "$ROOT_COUNT" -gt 0 ] && [ "${FM_LINT_REQUIRE_BOUNDS:-0}" = 1 ]; then
     printf 'fm-lint.sh: refusing to lint uncapped under FM_LINT_REQUIRE_BOUNDS=1.\n' >&2
     exit 2
   fi
+elif [ "$ROOT_COUNT" -gt 0 ] && ! declare -F fm_exec_owned >/dev/null 2>&1; then
+  printf 'fm-lint.sh: bin/fm-timeout-lib.sh is required for local worker cleanup.\n' >&2
+  exit 2
 fi
 
 PROGRESS=0
@@ -1201,14 +1212,19 @@ fm_lint_cleanup() {
   local pid
   for pid in "${ACTIVE_PIDS[@]:-}"; do
     [ -n "$pid" ] || continue
-    kill -TERM -- "-$pid" 2>/dev/null || true
+    if [ "$BOUND_MECH" != none ]; then
+      kill -TERM -- "-$pid" 2>/dev/null || true
+    fi
     kill -TERM "$pid" 2>/dev/null || true
   done
-  for pid in "${ACTIVE_PIDS[@]:-}"; do
-    [ -n "$pid" ] || continue
-    kill -KILL -- "-$pid" 2>/dev/null || true
-    kill -KILL "$pid" 2>/dev/null || true
-  done
+  # Local PIDs are watchdogs: let them forward TERM and reap their groups.
+  if [ "$BOUND_MECH" != none ]; then
+    for pid in "${ACTIVE_PIDS[@]:-}"; do
+      [ -n "$pid" ] || continue
+      kill -KILL -- "-$pid" 2>/dev/null || true
+      kill -KILL "$pid" 2>/dev/null || true
+    done
+  fi
   for pid in "${ACTIVE_PIDS[@]:-}"; do
     [ -n "$pid" ] && wait "$pid" 2>/dev/null || true
   done
@@ -1327,7 +1343,7 @@ fi
 
 fm_lint_run_worker() {  # <worker-index>
   local worker_index=$1 manifest timing
-  local -a worker_env
+  local -a worker_env worker_cmd
   manifest="$TMP_ROOT/manifest.$worker_index"
   timing="$TMP_ROOT/timing.$worker_index"
   worker_env=(
@@ -1345,24 +1361,20 @@ fm_lint_run_worker() {  # <worker-index>
     FM_LINT_SHELLCHECK="$SHELLCHECK_BIN"
     FM_LINT_PERL_BIN="$PERL_BIN"
   )
+  worker_cmd=(env "${worker_env[@]}" "${BASH:-bash}" "$SELF" --internal-worker "$manifest" "$OUTPUT_DIR" "$worker_index")
   if [ -n "$TELEMETRY" ] && [ -x /usr/bin/time ]; then
     if [ "$(uname)" = Darwin ]; then
-      exec "$PERL_BIN" -e 'setpgrp(0, 0) or die "setpgrp: $!"; exec @ARGV or die "exec: $!"' \
-        /usr/bin/time -lp -o "$timing" \
-        env "${worker_env[@]}" \
-        "${BASH:-bash}" "$SELF" --internal-worker "$manifest" "$OUTPUT_DIR" "$worker_index"
+      worker_cmd=(/usr/bin/time -lp -o "$timing" "${worker_cmd[@]}")
     else
-      exec "$PERL_BIN" -e 'setpgrp(0, 0) or die "setpgrp: $!"; exec @ARGV or die "exec: $!"' \
-        /usr/bin/time -f 'wall_seconds=%e\nuser_seconds=%U\nsystem_seconds=%S\nmax_rss_kib=%M' -o "$timing" \
-        env "${worker_env[@]}" \
-        "${BASH:-bash}" "$SELF" --internal-worker "$manifest" "$OUTPUT_DIR" "$worker_index"
+      worker_cmd=(/usr/bin/time -f 'wall_seconds=%e\nuser_seconds=%U\nsystem_seconds=%S\nmax_rss_kib=%M' -o "$timing" "${worker_cmd[@]}")
     fi
   else
     [ -z "$TELEMETRY" ] || printf 'timing_unavailable=1\n' > "$timing"
-    exec "$PERL_BIN" -e 'setpgrp(0, 0) or die "setpgrp: $!"; exec @ARGV or die "exec: $!"' \
-      env "${worker_env[@]}" \
-      "${BASH:-bash}" "$SELF" --internal-worker "$manifest" "$OUTPUT_DIR" "$worker_index"
   fi
+  if [ "$BOUND_MECH" = none ]; then
+    worker_cmd=(env FM_LINT_INTERNAL=1 "${BASH:-bash}" "$SELF" --internal-owned "$ROOT_GRACE" "$$" "${worker_cmd[@]}")
+  fi
+  exec "$PERL_BIN" -e 'setpgrp(0, 0) or die "setpgrp: $!"; exec @ARGV or die "exec: $!"' "${worker_cmd[@]}"
 }
 
 fm_lint_start_worker() {

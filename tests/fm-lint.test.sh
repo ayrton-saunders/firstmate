@@ -718,6 +718,44 @@ test_changed_mode_drops_external_sources_and_excludes_cross_file_codes() {
   pass "fm-lint.sh changed mode drops source following and excludes cross-file codes"
 }
 
+test_local_tooling_and_helper_edits_stay_changed_only() {
+  local tmp repo fakebin log flags listed path out
+  tmp=$(fm_test_tmproot fm-lint-local-fork)
+  repo="$tmp/repo"
+  fakebin=$(fm_fakebin "$tmp")
+  log="$tmp/shellcheck.log"
+  flags="$tmp/flags.log"
+  mkdir -p "$repo/bin/backends" "$repo/tests"
+  cp "$LINT" "$ROOT/bin/fm-timeout-lib.sh" "$repo/bin/"
+  printf '#!/usr/bin/env bash\nexit 0\n' > "$repo/bin/fm-lint-workflows.sh"
+  chmod +x "$repo/bin/fm-lint-workflows.sh"
+  printf '#!/usr/bin/env bash\ntrue\n' > "$repo/bin/helper.sh"
+  printf '#!/usr/bin/env bash\n# shellcheck source=bin/helper.sh\n. bin/helper.sh\n' > "$repo/bin/consumer.sh"
+  git -C "$repo" init -q -b main
+  git -C "$repo" add .
+  git -C "$repo" -c user.name=Fixture -c user.email=fixture@example.test commit -qm base
+  # The gate has the tracking ref but no local main branch.
+  git -C "$repo" update-ref refs/remotes/origin/main HEAD
+  git -C "$repo" switch -qc worker
+  git -C "$repo" branch -D main >/dev/null
+  for path in bin/helper.sh bin/fm-lint.sh; do
+    if [ "$path" = bin/fm-lint.sh ]; then
+      git -C "$repo" switch -q --detach refs/remotes/origin/main
+    fi
+    printf '\n# local edit\n' >> "$repo/$path"
+    listed=$(CI='' GITHUB_ACTIONS='' "$repo/bin/fm-lint.sh" --list-files)
+    [ "$listed" = "$path" ] || fail "local $path edit selected more than the changed root: $listed"
+    fm_lint_stub_shellcheck "$fakebin" "$log"
+    : > "$flags"
+    out=$(PATH="$fakebin:$PATH" CI='' GITHUB_ACTIONS='' FM_LINT_REQUIRE_BOUNDS=0 \
+      FM_TEST_FLAG_LOG="$flags" "$repo/bin/fm-lint.sh" 2>&1) || fail "$out"
+    [ "$(< "$log")" = "$path" ] || fail "local $path edit did not lint exactly the changed root"
+    fm_lint_assert_flag_log "$flags" no SC1091,SC2034,SC2153,SC2329
+    git -C "$repo" restore -- "$path"
+  done
+  pass "worker helper edits and detached gate lint-definition edits stay changed-only without source following"
+}
+
 test_changed_mode_invokes_shellcheck_once_per_root() {
   local tmp fakebin log flag_log diff_file out first second invocation_count
   tmp=$(fm_test_tmproot fm-lint-local-per-root)
@@ -866,7 +904,7 @@ test_changed_mode_hides_cross_file_codes_that_ci_still_sees() {
   mkdir -p "$test_root/bin/backends" "$test_root/tests" "$test_root/.github/workflows"
   lint="$test_root/bin/fm-lint.sh"
   cp "$LINT" "$lint"
-  cp "$ROOT/bin/fm-lint-workflows.sh" "$test_root/bin/"
+  cp "$ROOT/bin/fm-timeout-lib.sh" "$ROOT/bin/fm-lint-workflows.sh" "$test_root/bin/"
   cp "$ROOT"/.github/workflows/* "$test_root/.github/workflows/"
   printf '#!/usr/bin/env bash\nexit 0\n' > "$test_root/bin/backends/noop.sh"
   fixture="$test_root/tests/fm-lint-local-exclude-fixture.test.sh"
@@ -1405,6 +1443,7 @@ test_rejects_direct_beads_cli_invocations() {
   mkdir -p "$tmp/repo/bin/backends" "$tmp/repo/tests"
   lint_copy="$tmp/repo/bin/fm-lint.sh"
   cp "$LINT" "$lint_copy"
+  cp "$ROOT/bin/fm-timeout-lib.sh" "$tmp/repo/bin/"
   cat > "$tmp/repo/bin/fm-lint-workflows.sh" <<'SH'
 #!/usr/bin/env bash
 exit 0
@@ -1457,6 +1496,7 @@ test_rejects_direct_beads_cli_in_explicit_core_path() {
   lint_copy="$tmp/repo/bin/fm-lint.sh"
   target="$tmp/repo/bin/direct-beads.sh"
   cp "$LINT" "$lint_copy"
+  cp "$ROOT/bin/fm-timeout-lib.sh" "$tmp/repo/bin/"
   printf '#!/usr/bin/env bash\nbd close fm-example\n' > "$target"
   chmod +x "$lint_copy"
   fm_lint_stub_shellcheck "$fakebin" "$log"
@@ -1669,6 +1709,59 @@ SH
     done
   done
   pass "jobs=1 and jobs=2 stop complete worker trees with and without telemetry"
+}
+
+# A killed process may briefly remain as a zombie until the OS reaps it.
+fm_lint_process_running() {
+  local state
+  state=$(ps -o stat= -p "$1" 2>/dev/null) || return 1
+  case "$state" in ''|*[Zz]*) return 1 ;; esac
+  return 0
+}
+
+test_local_worker_stops_on_owner_death() {
+  local tmp fakebin root owner worker stub i
+  tmp=$(fm_test_tmproot fm-lint-owner-death)
+  fakebin=$(fm_fakebin "$tmp")
+  root="$tmp/good.sh"
+  printf '#!/usr/bin/env bash\ntrue\n' > "$root"
+  cat > "$fakebin/shellcheck" <<'SH'
+#!/usr/bin/env bash
+if [ "${1:-}" = --version ]; then
+  printf 'version: 0.11.0\n'
+  exit 0
+fi
+trap '' TERM
+printf '%s %s\n' "$PPID" "$$" > "$FM_TEST_PID_FILE"
+exec sleep 60
+SH
+  chmod +x "$fakebin/shellcheck"
+  PATH="$fakebin:$PATH" TMPDIR="$tmp" FM_TEST_PID_FILE="$tmp/pids" \
+    FM_LINT_REQUIRE_BOUNDS=0 FM_LINT_ROOT_GRACE=1 FM_LINT_JOBS=1 \
+    "$LINT" --telemetry "$tmp/lint.tsv" "$root" > "$tmp/output" 2>&1 &
+  owner=$!
+  for ((i = 0; i < 500; i++)); do
+    if [ -s "$tmp/pids" ] && read -r worker stub < "$tmp/pids" && [ -n "$stub" ]; then
+      break
+    fi
+    sleep 0.01
+  done
+  if [ "$i" -eq 500 ]; then
+    kill -TERM "$owner" 2>/dev/null || true
+    wait "$owner" 2>/dev/null || true
+    fail "local ShellCheck stub did not start: $(< "$tmp/output")"
+  fi
+  kill -KILL "$owner"
+  wait "$owner" 2>/dev/null || true
+  for ((i = 0; i < 500; i++)); do
+    if ! fm_lint_process_running "$worker" && ! fm_lint_process_running "$stub"; then
+      pass "Killing the unbounded lint owner stops the worker and a TERM-resistant ShellCheck"
+      return
+    fi
+    sleep 0.01
+  done
+  kill -KILL "$stub" "$worker" 2>/dev/null || true
+  fail "killing the unbounded lint owner left its worker or ShellCheck alive"
 }
 
 test_root_deadline_names_the_root_and_reaps_the_tree() {
@@ -2301,6 +2394,7 @@ test_ignores_ambient_shellcheck_opts
 test_clean_fixture_passes
 test_jobs_are_deterministic_and_complete
 test_worker_trees_stop_on_signal
+test_local_worker_stops_on_owner_death
 test_root_deadline_names_the_root_and_reaps_the_tree
 test_root_memory_limit_reports_a_named_death
 test_memory_failure_retries_without_external_sources
@@ -2319,6 +2413,7 @@ test_explicit_path_bypasses_changed_logic
 test_zero_changed_files_exits_clean
 test_list_files_respects_changed_mode
 test_changed_mode_drops_external_sources_and_excludes_cross_file_codes
+test_local_tooling_and_helper_edits_stay_changed_only
 test_changed_mode_invokes_shellcheck_once_per_root
 test_ci_keeps_external_sources_without_local_exclusions
 test_main_branch_keeps_external_sources

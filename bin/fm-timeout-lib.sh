@@ -73,6 +73,11 @@
 #       than run unbounded: there is no bash fallback, because a monitor-mode
 #       watchdog cannot replace the caller.
 #
+#   fm_exec_owned <grace-seconds> <owner-pid> <command> [args...]
+#       Replaces the calling shell with the Perl group watchdog above, but
+#       without a deadline. The owner PID must be captured before launch.
+#       Also reaps group members left behind if the command exits first.
+#
 #   fm_timed_out <status>
 #       0 iff <status> is how fm_run_timed or fm_exec_timed reports the bound.
 #
@@ -351,12 +356,32 @@ fm_exec_timed() {  # <seconds> <grace-seconds> <command...>
   owner=${FM_EXEC_TIMED_OWNER_PID:-$$}
   unset FM_EXEC_TIMED_OWNER_PID
   if command -v perl >/dev/null 2>&1; then
-    exec perl -MPOSIX=WNOHANG,setpgid -MTime::HiRes=time -e '
+    fm_exec_perl_watchdog "$seconds" "$grace" "$owner" "$PPID" "$@"
+  elif timeout_path=$(fm_external_timeout_path); then
+    exec "$timeout_path" -k "$grace" "$seconds" "$@"
+  fi
+  printf 'fm_exec_timed: cannot bound %s within %ss: none of perl, timeout, or gtimeout is available\n' "${1##*/}" "$seconds" >&2
+  exit 127
+}
+
+fm_exec_owned() {  # <grace-seconds> <owner-pid> <command...>
+  local value
+  [ "$#" -ge 3 ] || exit 125
+  for value in "$1" "$2"; do
+    case "$value" in ''|0*|*[!0-9]*) exit 125 ;; esac
+  done
+  fm_exec_perl_watchdog 0 "$1" "$2" "$PPID" "${@:3}"
+}
+
+fm_exec_perl_watchdog() {  # <seconds-or-zero> <grace> <owner> <shell-parent> <command...>
+  exec perl -MPOSIX=WNOHANG,setpgid -MTime::HiRes=time -e '
       my ($bound, $grace, $owner, $shell_parent) = (shift, shift, shift, shift);
       # exec preserves the shell PID, including in Bash 3.2 subshells where
       # BASHPID is unavailable. Keep the pre-exec parent for startup races.
       $owner = $shell_parent if $owner == $$;
       my $parent = getppid();
+      # Owned-only mode is launched as a direct child of the nominated owner.
+      exit 143 if !$bound && $parent != $owner;
       my ($pid, $pending, $kill_at, $timed_out) = (0, "", 0, 0);
       for my $sig (qw(TERM INT HUP)) {
         $SIG{$sig} = sub {
@@ -378,7 +403,7 @@ fm_exec_timed() {  # <seconds> <grace-seconds> <command...>
       my $deadline = time + $bound;
       sub finish {
         my $status = shift;
-        kill "KILL", -$pid if $kill_at;
+        kill "KILL", -$pid if $kill_at || !$bound;
         exit 124 if $timed_out;
         exit(($status & 127) ? 128 + ($status & 127) : $status >> 8);
       }
@@ -392,7 +417,7 @@ fm_exec_timed() {  # <seconds> <grace-seconds> <command...>
             waitpid $pid, 0;
             finish($?);
           }
-        } elsif (time >= $deadline) {
+        } elsif ($bound && time >= $deadline) {
           $timed_out = 1;
           $kill_at = time + $grace;
           kill "TERM", -$pid;
@@ -402,10 +427,5 @@ fm_exec_timed() {  # <seconds> <grace-seconds> <command...>
         }
         select undef, undef, undef, 0.05;
       }
-    ' -- "$seconds" "$grace" "$owner" "$PPID" "$@"
-  elif timeout_path=$(fm_external_timeout_path); then
-    exec "$timeout_path" -k "$grace" "$seconds" "$@"
-  fi
-  printf 'fm_exec_timed: cannot bound %s within %ss: none of perl, timeout, or gtimeout is available\n' "${1##*/}" "$seconds" >&2
-  exit 127
+  ' -- "$@"
 }
