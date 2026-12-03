@@ -1,0 +1,62 @@
+Synthetic two-home local peer: actual Firstmate sender, entrypoint, job worker, receiver and relaunch handler; local argv/stdin bridge instead of SSH. The seeded mate intentionally has no runnable endpoint or harness checkout.
+
+=== Replace bypass with approve-for-me ===
+Exit status: 1
+error: remote home is not a Firstmate checkout
+Host relaunch dispatched to mate; persisted approval at dispatch: approve-for-me
+Persisted approval (mate): approve-for-me
+Persisted approval (sibling): bypass
+
+=== Regression comparison: same action on the base sender ===
+Exit status: 1
+error: remote home is not a Firstmate checkout
+Host relaunch dispatched to mate; persisted approval at dispatch: bypass
+Persisted approval (mate): bypass
+Persisted approval (sibling): bypass
+
+=== Remove primary approval opt-in ===
+Exit status: 1
+error: remote home is not a Firstmate checkout
+Host relaunch dispatched to mate; persisted approval at dispatch: absent
+Persisted approval (mate): absent
+Persisted approval (sibling): bypass
+
+=== Real receiver rejects an unsafe destination ===
+Exit status: 4
+error: inherited config push failed for ios; relaunch not attempted
+  error: inherited destination is a symlink
+  unchanged: data/captain-shared.md
+No host relaunch dispatched.
+Persisted approval (mate): bypass
+Persisted approval (sibling): bypass
+Parent route unchanged.
+
+=== Zero-padded job count ===
+Exit status: 4
+error: inherited config push failed for ios; relaunch not attempted
+error: FM_REMOTE_INHERIT_PUSH_JOBS must not be zero for relaunch
+No host relaunch dispatched.
+Persisted approval (mate): absent
+Persisted approval (sibling): bypass
+
+=== Invalid approval saved before relaunch ===
+Exit status: 4
+error: invalid inherited config/codex-approval-mode; relaunch not attempted: config/codex-approval-mode holds 'approve-for-m'; accepted values are: bypass (the default), approve-for-me
+No host relaunch dispatched.
+Persisted approval (mate): absent
+Persisted approval (sibling): bypass
+
+=== Valid approval changed to typo while waiting for sender transaction ===
+Relaunch passed initial validation and config push is waiting on the held transaction lock.
+Exit status: 1
+error: remote home is not a Firstmate checkout
+Host relaunch dispatched to mate; persisted approval at dispatch: approve-for-m
+Persisted approval (mate): approve-for-m
+Persisted approval (sibling): bypass
+
+=== Stale legacy registry points ios to a reprovisioned sibling home ===
+Exit status: 1
+error: remote home belongs to sibling, not ios
+Host relaunch dispatched to sibling; persisted approval at dispatch: approve-for-me
+Persisted approval (mate): approve-for-m
+Persisted approval (sibling): approve-for-me

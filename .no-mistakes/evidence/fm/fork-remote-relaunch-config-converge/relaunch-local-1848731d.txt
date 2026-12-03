@@ -1,0 +1,159 @@
+Real Firstmate sender/receiver/control commands with synthetic local homes. Local transport decodes fm-on wire args and stdin instead of using SSH; the real host deliberately refuses the unsupported harness at admission, so no agent is replaced.
+
+=== Changed approval applied before local peer admission ===
+$ bin/fm-remote-secondmate-relaunch.sh ios unsupported-probe - -
+error: unverified remote secondmate harness: unsupported-probe
+Exit: 1
+mate 01M8WDDN1A4GSW4YXSSZ90VVVZ fm-remote-secondmate-control.sh route ios
+mate 01M8WDDN1A4GSW4YXSSZ90VVVZ fm-remote-inherit.sh generation
+mate 01M8WDDN1A4GSW4YXSSZ90VVVZ fm-remote-inherit.sh absent data/captain-shared.md 0 e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855 1
+mate 01M8WDDN1A4GSW4YXSSZ90VVVZ fm-remote-inherit.sh put config/codex-approval-mode 15 7d3d08bdcc9f3fe65112b6b8fd08781893cdf1e787f4d38f037d9385bf7493f7 1
+mate 01M8WDDN1A4GSW4YXSSZ90VVVZ fm-remote-secondmate-control.sh relaunch ios unsupported-probe - - approval-at-host-dispatch=approve-for-me
+Selected approval: approve-for-me | Sibling approval: bypass | Parent route preserved: True | Reread owed: True
+Observed expected behavior
+
+=== Removed approval applied before local peer admission ===
+$ bin/fm-remote-secondmate-relaunch.sh ios unsupported-probe - -
+error: unverified remote secondmate harness: unsupported-probe
+Exit: 1
+mate 01M8WDDN1A4GSW4YXSSZ90VVVZ fm-remote-secondmate-control.sh route ios
+mate 01M8WDDN1A4GSW4YXSSZ90VVVZ fm-remote-inherit.sh generation
+mate 01M8WDDN1A4GSW4YXSSZ90VVVZ fm-remote-inherit.sh absent config/codex-approval-mode 0 e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855 1
+mate 01M8WDDN1A4GSW4YXSSZ90VVVZ fm-remote-inherit.sh absent data/captain-shared.md 0 e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855 1
+mate 01M8WDDN1A4GSW4YXSSZ90VVVZ fm-remote-secondmate-control.sh relaunch ios unsupported-probe - - approval-at-host-dispatch=absent
+Selected approval: absent | Sibling approval: bypass | Parent route preserved: True | Reread owed: True
+Observed expected behavior
+
+=== Receiver refusal blocks relaunch after a rejected push ===
+$ bin/fm-remote-secondmate-relaunch.sh ios unsupported-probe - -
+error: inherited config push failed for ios; relaunch not attempted
+  error: inherited destination is a symlink
+  unchanged: data/captain-shared.md
+Exit: 4
+mate 01M8WDDN1A4GSW4YXSSZ90VVVZ fm-remote-secondmate-control.sh route ios
+mate 01M8WDDN1A4GSW4YXSSZ90VVVZ fm-remote-inherit.sh generation
+mate 01M8WDDN1A4GSW4YXSSZ90VVVZ fm-remote-inherit.sh put config/codex-approval-mode 15 7d3d08bdcc9f3fe65112b6b8fd08781893cdf1e787f4d38f037d9385bf7493f7 1
+mate 01M8WDDN1A4GSW4YXSSZ90VVVZ fm-remote-inherit.sh absent data/captain-shared.md 0 e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855 1
+Selected approval: bypass | Sibling approval: bypass | Parent route preserved: True | Reread owed: True
+Observed expected behavior
+
+=== 00 workers cannot bypass the transfer gate ===
+$ bin/fm-remote-secondmate-relaunch.sh ios unsupported-probe - -
+error: inherited config push failed for ios; relaunch not attempted
+error: FM_REMOTE_INHERIT_PUSH_JOBS must not be zero for relaunch
+Exit: 4
+(no peer dispatch)
+Selected approval: bypass | Sibling approval: bypass | Parent route preserved: True | Reread owed: False
+Observed expected behavior
+
+=== Restored legacy route rejects a reprovisioned home ===
+$ bin/fm-remote-secondmate-relaunch.sh ios unsupported-probe - -
+error: inherited config push failed for ios; relaunch not attempted
+  error: remote home belongs to sibling, not ios
+Exit: 4
+mate 01M8WDDN1A4GSW4YXSSZ90VVVZ fm-remote-secondmate-control.sh route ios
+Selected approval: bypass | Sibling approval: bypass | Parent route preserved: True | Reread owed: True
+Observed expected behavior
+
+=== Invalid edit during lock wait is never transferred ===
+Observed a lock retry, then saved approve-for-m before releasing the lock.
+$ bin/fm-remote-secondmate-relaunch.sh ios unsupported-probe - -
+error: inherited config push failed for ios; relaunch not attempted
+  error: invalid inherited config/codex-approval-mode: config/codex-approval-mode holds 'approve-for-m'; accepted values are: bypass (the default), approve-for-me
+Exit: 4
+(no peer dispatch)
+Selected approval: bypass | Sibling approval: bypass | Parent route preserved: True | Reread owed: True
+Observed expected behavior
+
+=== Relaunch holds the transaction until peer response; unconfirmed reread stays owed ===
+Competing lock acquisition blocked after transfer, while the peer response was pending.
+Competing lock acquired after host response.
+$ bin/fm-remote-secondmate-relaunch.sh ios unsupported-probe - -
+error: unverified remote secondmate harness: unsupported-probe
+Exit: 1
+mate 01M8WDDN1A4GSW4YXSSZ90VVVZ fm-remote-secondmate-control.sh route ios
+mate 01M8WDDN1A4GSW4YXSSZ90VVVZ fm-remote-inherit.sh generation
+mate 01M8WDDN1A4GSW4YXSSZ90VVVZ fm-remote-inherit.sh absent data/captain-shared.md 0 e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855 1
+mate 01M8WDDN1A4GSW4YXSSZ90VVVZ fm-remote-inherit.sh put config/codex-approval-mode 15 7d3d08bdcc9f3fe65112b6b8fd08781893cdf1e787f4d38f037d9385bf7493f7 1
+mate 01M8WDDN1A4GSW4YXSSZ90VVVZ fm-remote-secondmate-control.sh relaunch ios unsupported-probe - - approval-at-host-dispatch=approve-for-me
+Selected approval: approve-for-me | Sibling approval: bypass | Parent route preserved: True | Reread owed: True
+Observed expected behavior
+
+=== Named peer recovers sender floor on current dispatcher ===
+unchanged: config/codex-approval-mode
+Peer revision 1848731d; session Fleet.A; receiver floor 40, sender restored to 1.
+$ bin/fm-remote-secondmate-relaunch.sh ios unsupported-probe - -
+error: unverified remote secondmate harness: unsupported-probe
+Exit: 1
+mate 01M8WDDN1A4GSW4YXSSZ90VVVZ fm-remote-secondmate-control.sh inherit-generation ios
+mate 01M8WDDN1A4GSW4YXSSZ90VVVZ fm-remote-secondmate-control.sh inherit ios put config/codex-approval-mode 15 7d3d08bdcc9f3fe65112b6b8fd08781893cdf1e787f4d38f037d9385bf7493f7 41
+mate 01M8WDDN1A4GSW4YXSSZ90VVVZ fm-remote-secondmate-control.sh inherit ios absent data/captain-shared.md 0 e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855 41
+mate 01M8WDDN1A4GSW4YXSSZ90VVVZ fm-remote-secondmate-control.sh relaunch ios unsupported-probe - - approval-at-host-dispatch=approve-for-me
+Selected approval: approve-for-me | Sibling approval: bypass | Parent route preserved: True | Reread owed: True
+Persisted new sender generation: 41
+Observed expected behavior
+
+=== Named peer recovers highest sender floor on base dispatcher ===
+unchanged: config/codex-approval-mode
+unchanged: data/captain-shared.md
+Peer revision 0f8b0467 (base); session Fleet.A; receiver floor 47, sender restored to 1.
+$ bin/fm-remote-secondmate-relaunch.sh ios unsupported-probe - -
+error: unverified remote secondmate harness: unsupported-probe
+Exit: 1
+mate base fm-remote-secondmate-control.sh inherit-generation ios
+mate base fm-remote-secondmate-control.sh file ios get config/.fm-inherit-crew-dispatch.json.generation 256
+mate base fm-remote-secondmate-control.sh file ios get config/.fm-inherit-dispatch-never-send.generation 256
+mate base fm-remote-secondmate-control.sh file ios get config/.fm-inherit-crew-harness.generation 256
+mate base fm-remote-secondmate-control.sh file ios get config/.fm-inherit-backlog-backend.generation 256
+mate base fm-remote-secondmate-control.sh file ios get config/.fm-inherit-backend.generation 256
+mate base fm-remote-secondmate-control.sh file ios get config/.fm-inherit-herdr-presentation-spaces.generation 256
+mate base fm-remote-secondmate-control.sh file ios get config/.fm-inherit-herdr-project-groups.generation 256
+mate base fm-remote-secondmate-control.sh file ios get config/.fm-inherit-startup-memory-budget.generation 256
+mate base fm-remote-secondmate-control.sh file ios get config/.fm-inherit-trace-context.generation 256
+mate base fm-remote-secondmate-control.sh file ios get config/.fm-inherit-launch-env-allowlist.generation 256
+mate base fm-remote-secondmate-control.sh file ios get config/.fm-inherit-claude-permission-mode.generation 256
+mate base fm-remote-secondmate-control.sh file ios get config/.fm-inherit-codex-approval-mode.generation 256
+mate base fm-remote-secondmate-control.sh file ios get config/.fm-inherit-lavish-axi-host.generation 256
+mate base fm-remote-secondmate-control.sh file ios get config/.fm-inherit-t3code-instances.generation 256
+mate base fm-remote-secondmate-control.sh file ios get config/.fm-inherit-keep-ai-trailers.generation 256
+mate base fm-remote-secondmate-control.sh file ios get config/.fm-inherit-supervision-host-off.generation 256
+mate base fm-remote-secondmate-control.sh file ios get config/.fm-inherit-firstmate-role.generation 256
+mate base fm-remote-secondmate-control.sh file ios get data/.fm-inherit-captain-shared.md.generation 256
+mate base fm-remote-secondmate-control.sh inherit ios absent config/crew-dispatch.json 0 e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855 48
+mate base fm-remote-secondmate-control.sh inherit ios absent config/crew-harness 0 e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855 48
+mate base fm-remote-secondmate-control.sh inherit ios absent config/dispatch-never-send 0 e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855 48
+mate base fm-remote-secondmate-control.sh inherit ios absent config/backlog-backend 0 e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855 48
+mate base fm-remote-secondmate-control.sh inherit ios absent config/herdr-presentation-spaces 0 e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855 48
+mate base fm-remote-secondmate-control.sh inherit ios absent config/backend 0 e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855 48
+mate base fm-remote-secondmate-control.sh inherit ios absent config/startup-memory-budget 0 e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855 48
+mate base fm-remote-secondmate-control.sh inherit ios absent config/herdr-project-groups 0 e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855 48
+mate base fm-remote-secondmate-control.sh inherit ios absent config/launch-env-allowlist 0 e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855 48
+mate base fm-remote-secondmate-control.sh inherit ios absent config/claude-permission-mode 0 e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855 48
+mate base fm-remote-secondmate-control.sh inherit ios absent config/lavish-axi-host 0 e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855 48
+mate base fm-remote-secondmate-control.sh inherit ios put config/codex-approval-mode 15 7d3d08bdcc9f3fe65112b6b8fd08781893cdf1e787f4d38f037d9385bf7493f7 48
+mate base fm-remote-secondmate-control.sh inherit ios absent config/keep-ai-trailers 0 e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855 48
+mate base fm-remote-secondmate-control.sh inherit ios absent config/t3code-instances 0 e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855 48
+mate base fm-remote-secondmate-control.sh inherit ios absent config/supervision-host-off 0 e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855 48
+mate base fm-remote-secondmate-control.sh inherit ios absent config/firstmate-role 0 e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855 48
+mate base fm-remote-secondmate-control.sh inherit ios absent data/captain-shared.md 0 e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855 48
+mate base fm-remote-secondmate-control.sh relaunch ios unsupported-probe - - approval-at-host-dispatch=approve-for-me
+Selected approval: approve-for-me | Sibling approval: bypass | Parent route preserved: True | Reread owed: True
+Persisted new sender generation: 48
+Observed expected behavior
+
+=== Legacy peer recovers sender floor on base dispatcher ===
+unchanged: config/codex-approval-mode
+Peer revision 0f8b0467 (base); session fm-remote; receiver floor 40, sender restored to 1.
+$ bin/fm-remote-secondmate-relaunch.sh ios unsupported-probe - -
+error: unverified remote secondmate harness: unsupported-probe
+Exit: 1
+mate base fm-remote-secondmate-control.sh route ios
+mate base fm-remote-inherit.sh generation
+mate base fm-remote-inherit.sh absent data/captain-shared.md 0 e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855 41
+mate base fm-remote-inherit.sh put config/codex-approval-mode 15 7d3d08bdcc9f3fe65112b6b8fd08781893cdf1e787f4d38f037d9385bf7493f7 41
+mate base fm-remote-secondmate-control.sh relaunch ios unsupported-probe - - approval-at-host-dispatch=approve-for-me
+Selected approval: approve-for-me | Sibling approval: bypass | Parent route preserved: True | Reread owed: True
+Persisted new sender generation: 41
+Observed expected behavior
+
+Unmet expectations: none

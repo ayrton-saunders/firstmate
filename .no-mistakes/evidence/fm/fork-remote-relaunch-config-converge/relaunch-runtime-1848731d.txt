@@ -1,0 +1,13 @@
+Attempt isolated Herdr profile with named session fm-lab-r-35741-30729
+fm-herdr-lab: fleet-state tripwire requires exactly one running default session
+prepare exit: 1
+Rex unavailable on PATH.
+Codex unavailable on PATH; install into the throwaway worktree directory.
+
+added 2 packages in 6s
+npm notice
+npm notice New major version of npm available! 11.19.1 -> 12.2.3
+npm notice Changelog: https://github.com/npm/cli/releases/tag/v12.2.3
+npm notice To update run: npm install -g npm@12.2.3
+npm notice
+codex-cli 0.173.0

@@ -1,0 +1,18 @@
+Try the isolated absolute worktree Herdr profile:
+fm-herdr-lab: session 'fm-lab-r-88762-4792' would bind a 129-byte socket path, over the 103-byte sun_path limit: {run-worktree}/herdr/sessions/fm-lab-r-88762-4792/herdr-client.sock
+
+Try a shorter workspace-relative profile (no operator data):
+fm-herdr-lab: fleet-state tripwire requires exactly one running default session
+prepare exit: 1
+
+No Rex binary on PATH: unavailable
+Check disposable Codex install without changing any credentials:
+
+added 2 packages in 3s
+npm notice
+npm notice New major version of npm available! 11.19.1 -> 12.2.3
+npm notice Changelog: https://github.com/npm/cli/releases/tag/v12.2.3
+npm notice To update run: npm install -g npm@12.2.3
+npm notice
+WARNING: proceeding, even though we could not create PATH aliases: CODEX_HOME points to "{run-worktree}/.lab-capability.klcsXh/codex-home", but that path does not exist
+codex-cli 0.173.0

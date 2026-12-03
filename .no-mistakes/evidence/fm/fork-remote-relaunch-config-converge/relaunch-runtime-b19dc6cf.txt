@@ -1,0 +1,8 @@
+Isolated Herdr profile (never ambient fleet).
+fm-herdr-lab: fleet-state tripwire requires exactly one running default session
+prepare exit: 1
+Rex is not on PATH
+Codex is not on PATH; try disposable worktree-local npm package.
+
+added 2 packages in 3s
+codex-cli 0.173.0

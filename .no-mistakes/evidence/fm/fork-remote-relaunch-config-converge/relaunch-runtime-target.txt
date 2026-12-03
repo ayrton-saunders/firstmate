@@ -1,0 +1,10 @@
+Try named Herdr lab using the isolated worktree-relative XDG profile:
+fm-herdr-lab: fleet-state tripwire requires exactly one running default session
+prepare exit: 1
+Rex is not on PATH.
+Check vendor download availability without signing in:
+Log in with Discord</a> to download
+linuxMethods:null
+macDownload:null
+Codex on PATH:
+Codex is not on PATH; backend provisioning is blocked independently.
