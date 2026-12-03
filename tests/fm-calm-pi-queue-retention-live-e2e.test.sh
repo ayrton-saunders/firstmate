@@ -31,10 +31,18 @@ PROBE_OUT="$TMP_ROOT/session-members.json"
 mkdir -p "$PROJECT/.pi/extensions/lib" "$TMP_ROOT/home/config" "$TMP_ROOT/agent" "$TMP_ROOT/sessions"
 
 cleanup() {
+  local status=$1 i
   tmux -L "$SOCKET" kill-server 2>/dev/null || true
-  fm_test_cleanup
+  # The tmux client can return while the Pi pane still holds its project cwd.
+  for ((i = 0; i < 40; i++)); do
+    if fm_test_scratch_has_no_users "$TMP_ROOT"; then
+      fm_test_finalize "$status"
+    fi
+    sleep 0.05
+  done
+  fm_test_finalize "$status" 1
 }
-trap cleanup EXIT
+trap 'cleanup "$?"' EXIT
 
 fm_git_init_commit "$PROJECT"
 cp "$ROOT/.pi/extensions/lib/fm-calm-pending-operational-layout.ts" "$PROJECT/.pi/extensions/lib/"
