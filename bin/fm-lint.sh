@@ -7,13 +7,8 @@
 # both use this owner without duplicating lint configuration.
 # The explicit --fast mode is local-only and disables ShellCheck's extended
 # dataflow analysis while preserving ordinary shell lint checks and source
-# following. CI and main runs attempt --norc --external-sources with full
-# dataflow for each selected root. An ordinary
-# local branch (changed-file mode, including the no-mistakes lint step) drops
-# --external-sources, keeps dataflow, and excludes SC1091, SC2034, SC2153,
-# and SC2329, the codes that need library context. CI checks those codes
-# on source-following attempts (see the memory fallback below). Explicit
-# paths attempt --external-sources with the selected dataflow mode.
+# following. Source-following attempts use --norc --external-sources and check
+# the codes that need library context (see the memory fallback below).
 # Tests stop source analysis at imported production modules because CI analyzes
 # every production shell separately as a canonical, source-aware root.
 # The default (no explicit-path) path also runs bin/fm-lint-workflows.sh so a
@@ -24,8 +19,8 @@
 # on context:
 #   - In CI without --changed, on main without --changed, or with --partition
 #     alone, selection starts from the full canonical set: bin/*.sh
-#     bin/backends/*.sh tests/*.sh. These modes follow sources; memory failures
-#     may take the narrower retry below.
+#     bin/backends/*.sh tests/*.sh. These modes follow sources and use full
+#     dataflow unless --fast is requested on local main.
 #   - --changed (CI pull requests) lints only the canonical-set files changed
 #     since the merge-base, still with --external-sources and full dataflow, so
 #     the PR gate stays source-aware on the files it checks. If a lint-definition
@@ -35,17 +30,18 @@
 #     (via `# shellcheck source=` on the merge-base tree), selection upgrades
 #     to the full canonical set. --fast uses the same promotion rules but
 #     disables extended analysis.
-#   - Otherwise (including a detached local gate checkout) it lints
-#     only the canonical-set files changed since that merge-base, including
-#     uncommitted local edits, via plain local `git diff` (no network, no
-#     `gh`). That local pass drops --external-sources and excludes SC1091,
-#     SC2034, SC2153, and SC2329. A branch with zero matching changed files
-#     skips ShellCheck and prints a "no changed lint targets" note, then
-#     still runs the backend-purity check and validates workflows.
-# Changed-file selection requires a merge-base against origin/main (or local
-# main if origin/main is absent) and fails if none can be found.
-# Explicit paths always bypass this file-set selection and lint exactly the
-# given paths, matching the same config, without the workflow YAML check.
+#   - Otherwise (including a detached local gate checkout), the default
+#     selects only changed canonical roots even if lint tooling or a sourced
+#     helper changed. It includes uncommitted edits via local `git diff` (no
+#     network or `gh`), keeps full dataflow, drops --external-sources, and
+#     excludes SC1091, SC2034, SC2153, and SC2329. With no changed roots it
+#     skips analysis but still runs the backend-purity and workflow checks.
+# Changed-file selection needs a merge-base with origin/main (local main
+# only if origin/main is unavailable). If none exists, lint and --list-files
+# exit 2 before invoking ShellCheck; fetch or deepen the base history rather
+# than expecting a full lint fallback.
+# Explicit paths bypass selection, follow sources with the selected dataflow
+# mode, and skip the workflow YAML check.
 # Explicit core bin/ and bin/backends/ scripts still receive the
 # backend-purity check. The backend-purity check rejects direct Beads CLI
 # invocations in the core bin/ and bin/backends/ scripts so every configured
@@ -81,8 +77,10 @@
 # named error, so a required-bounds run never lints uncapped. Without
 # FM_LINT_REQUIRE_BOUNDS (a local developer lint, where hosts like macOS
 # cannot apply the address-space limit at all) each root runs without a deadline
-# or memory limit. The same Perl watchdog supervises each local worker group
-# and reaps it if the lint owner dies.
+# or memory limit. The detached Perl watchdog supervises each local worker
+# group for cancellation and incomplete shards (see fm_exec_owned in
+# bin/fm-timeout-lib.sh). tests/fm-lint.test.sh covers local selection and
+# cleanup when the lint owner's process group is killed.
 #
 # If a source-following root exits with a memory failure, it is retried once
 # without --external-sources under the same memory limit and only the time

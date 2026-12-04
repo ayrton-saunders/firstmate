@@ -74,10 +74,14 @@
 #       watchdog cannot replace the caller.
 #
 #   fm_exec_owned <grace-seconds> <owner-pid> <result-file> <command> [args...]
-#       Replaces the calling shell with the Perl group watchdog above, but
-#       without a deadline. Capture the owner PID before launch and provide
-#       a fresh result path. Sweeps the group only on cancellation (a signal
-#       or owner death), or if the command exits without writing the result.
+#       Replaces a direct child of the named owner with a Perl watchdog
+#       that detaches from the owner's process group before launching the
+#       command. It has no deadline. Capture the owner PID before launch
+#       and provide a fresh path where the command publishes a nonempty
+#       completion result. The watchdog sweeps the command group only on
+#       cancellation (a signal or owner death), or if the command exits
+#       without that result. The shared watchdog measures deadlines and
+#       termination grace against a monotonic clock.
 #
 #   fm_timed_out <status>
 #       0 iff <status> is how fm_run_timed or fm_exec_timed reports the bound.

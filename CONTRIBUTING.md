@@ -150,7 +150,12 @@ The pipeline publishes that evidence itself, so never hand-commit `.no-mistakes/
 Check and test the toolbelt before pushing:
 
 ```sh
-while IFS= read -r script; do /bin/bash -n "$script" || exit; done < <(bin/fm-lint.sh --list-files)   # syntax-check the shell surface fm-lint.sh will cover (changed files locally, full set in CI/on main)
+# Syntax-check the selected shell files; see bin/fm-lint.sh --help for selection rules.
+lint_files=$(bin/fm-lint.sh --list-files) && (
+  while IFS= read -r script; do
+    [ -z "$script" ] || /bin/bash -n "$script" || exit
+  done <<< "$lint_files"
+)
 bin/fm-lint.sh   # lint that shell surface plus GitHub workflows via pinned actionlint; the single owner CI and the no-mistakes gate both run
 bin/fm-test-run.sh tests/<subject>.test.sh   # one script (primary local focus path, timed)
 bin/fm-test-run.sh tests/<a>.test.sh tests/<b>.test.sh   # several subjects at once: bounded automatic concurrency
