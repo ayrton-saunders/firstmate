@@ -468,12 +468,6 @@ if [ "${1:-}" = "--internal-timed" ]; then
   fm_exec_timed "$2" "$3" "${@:4}"
 fi
 
-# Private local worker supervisor: no root deadline or address-space limit.
-if [ "${1:-}" = "--internal-owned" ]; then
-  [ "${FM_LINT_INTERNAL:-}" = 1 ] || exit 2
-  fm_exec_owned "${@:2}"
-fi
-
 if [ "${1:-}" = "--required-version" ]; then
   printf '%s\n' "$REQUIRED_SHELLCHECK"
   exit 0
@@ -1370,9 +1364,10 @@ fm_lint_run_worker() {  # <worker-index>
     [ -z "$TELEMETRY" ] || printf 'timing_unavailable=1\n' > "$timing"
   fi
   if [ "$BOUND_MECH" = none ]; then
-    worker_cmd=(env FM_LINT_INTERNAL=1 "${BASH:-bash}" "$SELF" --internal-owned "$ROOT_GRACE" "$$" "${worker_cmd[@]}")
+    fm_exec_owned "$ROOT_GRACE" "$$" "${worker_cmd[@]}"
+  else
+    exec "$PERL_BIN" -e 'setpgrp(0, 0) or die "setpgrp: $!"; exec @ARGV or die "exec: $!"' "${worker_cmd[@]}"
   fi
-  exec "$PERL_BIN" -e 'setpgrp(0, 0) or die "setpgrp: $!"; exec @ARGV or die "exec: $!"' "${worker_cmd[@]}"
 }
 
 fm_lint_start_worker() {

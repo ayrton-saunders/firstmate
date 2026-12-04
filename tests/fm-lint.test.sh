@@ -843,7 +843,7 @@ test_main_branch_keeps_external_sources() {
 }
 
 test_missing_merge_base_refuses_before_shellcheck() {
-  local tmp repo fakebin mode rc
+  local tmp repo fakebin has_origin_main expected_ref mode rc
   tmp=$(fm_test_tmproot fm-lint-missing-base)
   repo="$tmp/repo"
   mkdir -p "$repo/bin"
@@ -857,22 +857,29 @@ printf 'version: 0.11.0\n'
 SH
   chmod +x "$fakebin/shellcheck"
 
-  for mode in default --fast --changed --list-files; do
-    set -- "$mode"
-    [ "$mode" != default ] || set --
-    rc=0
-    PATH="$fakebin:$PATH" CI='' GITHUB_ACTIONS='' FM_TEST_GIT_BRANCH=HEAD \
-      FM_TEST_GIT_HAS_ORIGIN_MAIN=0 FM_TEST_GIT_HAS_MAIN=0 FM_TEST_GIT_MERGE_BASE_OK=0 \
-      FM_TEST_SHELLCHECK_STARTED="$tmp/shellcheck-started" \
-      "$repo/bin/fm-lint.sh" "$@" > "$tmp/stdout" 2> "$tmp/stderr" || rc=$?
-    [ "$rc" -eq 2 ] || fail "$mode with no base ref exited $rc, expected 2"
-    [ ! -s "$tmp/stdout" ] || fail "$mode printed output before resolving a merge-base"
-    [ ! -e "$tmp/shellcheck-started" ] || fail "$mode invoked ShellCheck with no base ref"
-    assert_contains "$(< "$tmp/stderr")" "needs a merge-base against origin/main or main" \
-      "$mode did not identify the missing base refs"
-    assert_contains "$(< "$tmp/stderr")" "fetch origin/main" "$mode did not explain how to supply a base"
+  for has_origin_main in 0 1; do
+    expected_ref='origin/main or main'
+    [ "$has_origin_main" -eq 0 ] || expected_ref=origin/main
+    for mode in default --fast --changed --list-files changed-partition; do
+      case "$mode" in
+        default) set -- ;;
+        changed-partition) set -- --changed --partition 1of2 ;;
+        *) set -- "$mode" ;;
+      esac
+      rc=0
+      PATH="$fakebin:$PATH" CI='' GITHUB_ACTIONS='' FM_TEST_GIT_BRANCH=HEAD \
+        FM_TEST_GIT_HAS_ORIGIN_MAIN="$has_origin_main" FM_TEST_GIT_HAS_MAIN=0 FM_TEST_GIT_MERGE_BASE_OK=0 \
+        FM_TEST_SHELLCHECK_STARTED="$tmp/shellcheck-started" \
+        "$repo/bin/fm-lint.sh" "$@" > "$tmp/stdout" 2> "$tmp/stderr" || rc=$?
+      [ "$rc" -eq 2 ] || fail "$mode with no merge-base (origin/main present=$has_origin_main) exited $rc, expected 2"
+      [ ! -s "$tmp/stdout" ] || fail "$mode printed output before resolving a merge-base"
+      [ ! -e "$tmp/shellcheck-started" ] || fail "$mode invoked ShellCheck without a merge-base"
+      assert_contains "$(< "$tmp/stderr")" "needs a merge-base against $expected_ref;" \
+        "$mode did not identify the base ref(s)"
+      assert_contains "$(< "$tmp/stderr")" "fetch origin/main" "$mode did not explain how to supply a base"
+    done
   done
-  pass "fm-lint.sh fails before listing roots or invoking ShellCheck when base refs are absent"
+  pass "fm-lint.sh refuses missing refs and unrelated histories before listing roots or invoking ShellCheck"
 }
 
 test_explicit_path_keeps_external_sources() {

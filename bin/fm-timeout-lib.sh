@@ -374,11 +374,11 @@ fm_exec_owned() {  # <grace-seconds> <owner-pid> <command...>
 }
 
 fm_exec_perl_watchdog() {  # <seconds-or-zero> <grace> <owner> <shell-parent> <command...>
-  exec perl -MPOSIX=WNOHANG,setpgid -MTime::HiRes=time -e '
+  exec perl -MPOSIX=WNOHANG,setpgid -MTime::HiRes=clock_gettime,CLOCK_MONOTONIC -e '
       my ($bound, $grace, $owner, $shell_parent) = (shift, shift, shift, shift);
       # exec preserves the shell PID, including in Bash 3.2 subshells where
       # BASHPID is unavailable. Keep the pre-exec parent for startup races.
-      $owner = $shell_parent if $owner == $$;
+      $owner = $shell_parent if $bound && $owner == $$;
       my $parent = getppid();
       # Owned-only mode is launched as a direct child of the nominated owner.
       exit 143 if !$bound && $parent != $owner;
@@ -386,9 +386,10 @@ fm_exec_perl_watchdog() {  # <seconds-or-zero> <grace> <owner> <shell-parent> <c
       for my $sig (qw(TERM INT HUP)) {
         $SIG{$sig} = sub {
           if ($pid) { kill $sig, -$pid } else { $pending = $sig }
-          $kill_at ||= time + $grace;
+          $kill_at ||= clock_gettime(CLOCK_MONOTONIC) + $grace;
         };
       }
+      setpgid(0, 0) or die "setpgid: $!" unless $bound;
       my $child = fork;
       exit 127 unless defined $child;
       if ($child == 0) {
@@ -400,7 +401,7 @@ fm_exec_perl_watchdog() {  # <seconds-or-zero> <grace> <owner> <shell-parent> <c
       setpgid($child, $child);
       $pid = $child;
       kill $pending, -$pid if $pending;
-      my $deadline = time + $bound;
+      my $deadline = clock_gettime(CLOCK_MONOTONIC) + $bound;
       sub finish {
         my $status = shift;
         kill "KILL", -$pid if $kill_at || !$bound;
@@ -412,17 +413,17 @@ fm_exec_perl_watchdog() {  # <seconds-or-zero> <grace> <owner> <shell-parent> <c
         finish($?) if $done == $pid;
         exit 127 if $done == -1;
         if ($kill_at) {
-          if (time >= $kill_at) {
+          if (clock_gettime(CLOCK_MONOTONIC) >= $kill_at) {
             kill "KILL", -$pid;
             waitpid $pid, 0;
             finish($?);
           }
-        } elsif ($bound && time >= $deadline) {
+        } elsif ($bound && clock_gettime(CLOCK_MONOTONIC) >= $deadline) {
           $timed_out = 1;
-          $kill_at = time + $grace;
+          $kill_at = clock_gettime(CLOCK_MONOTONIC) + $grace;
           kill "TERM", -$pid;
         } elsif (getppid() != $parent || !kill(0, $owner)) {
-          $kill_at = time + $grace;
+          $kill_at = clock_gettime(CLOCK_MONOTONIC) + $grace;
           kill "TERM", -$pid;
         }
         select undef, undef, undef, 0.05;
