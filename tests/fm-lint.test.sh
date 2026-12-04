@@ -1771,9 +1771,9 @@ exec sleep 60
 SH
   chmod +x "$fakebin/shellcheck"
   PATH="$fakebin:$PATH" TMPDIR="$tmp" FM_TEST_PID_FILE="$tmp/pids" \
-    FM_LINT_REQUIRE_BOUNDS=0 FM_LINT_ROOT_GRACE=1 FM_LINT_JOBS=1 \
+    FM_LINT_REQUIRE_BOUNDS=0 FM_LINT_ROOT_GRACE=1 FM_LINT_JOBS=1 FM_LINT_TELEMETRY='' \
     perl -MPOSIX=setpgid -e 'setpgid(0, 0) or die "setpgid: $!"; exec @ARGV or die "exec: $!"' \
-    "$LINT" --telemetry "$tmp/lint.tsv" "$root" > "$tmp/output" 2>&1 &
+    "$LINT" "$root" > "$tmp/output" 2>&1 &
   owner=$!
   for ((i = 0; i < 500; i++)); do
     if [ -s "$tmp/pids" ] && read -r worker stub < "$tmp/pids" && [ -n "$stub" ]; then

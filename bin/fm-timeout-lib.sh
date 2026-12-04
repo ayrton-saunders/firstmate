@@ -76,7 +76,7 @@
 #   fm_exec_owned <grace-seconds> <owner-pid> <command> [args...]
 #       Replaces the calling shell with the Perl group watchdog above, but
 #       without a deadline. The owner PID must be captured before launch.
-#       Also reaps group members left behind if the command exits first.
+#       Cleans up the group on cancellation or signal termination.
 #
 #   fm_timed_out <status>
 #       0 iff <status> is how fm_run_timed or fm_exec_timed reports the bound.
@@ -404,9 +404,11 @@ fm_exec_perl_watchdog() {  # <seconds-or-zero> <grace> <owner> <shell-parent> <c
       my $deadline = clock_gettime(CLOCK_MONOTONIC) + $bound;
       sub finish {
         my $status = shift;
-        kill "KILL", -$pid if $kill_at || !$bound;
+        my $signal = $status & 127;
+        my $rc = $signal ? 128 + $signal : $status >> 8;
+        kill "KILL", -$pid if $kill_at || (!$bound && $rc > 128);
         exit 124 if $timed_out;
-        exit(($status & 127) ? 128 + ($status & 127) : $status >> 8);
+        exit $rc;
       }
       while (1) {
         my $done = waitpid $pid, WNOHANG;
