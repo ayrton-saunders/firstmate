@@ -1,0 +1,172 @@
+Disposable Git repositories and analyzer argument recorder; no actual analysis.
+
+[worker branch: selection only] $ bin/fm-lint.sh --list-files
+exit=0
+stdout: bin/helper.sh
+stderr: (empty)
+Analyzer command trace: []
+
+[worker branch: default invocation] $ bin/fm-lint.sh 
+exit=0
+stdout: (empty)
+stderr: fm-lint.sh: ShellCheck 0.11.0 (pinned 0.11.0)
+fm-lint.sh: local changed-file mode; ShellCheck source following disabled
+Analyzer command trace: [["--version"], ["--norc", "--exclude=SC1091,SC2034,SC2153,SC2329", "--", "bin/helper.sh"]]
+
+[worker branch: explicit fast retains promotion] $ bin/fm-lint.sh --fast
+exit=0
+stdout: (empty)
+stderr: fm-lint.sh: a sourced helper changed; using full canonical lint
+fm-lint.sh: ShellCheck 0.11.0 (pinned 0.11.0)
+fm-lint.sh: fast local mode; ShellCheck extended analysis disabled
+Analyzer command trace: [["--version"], ["--norc", "--external-sources", "--extended-analysis=false", "--", "bin/fm-lint.sh"], ["--norc", "--external-sources", "--extended-analysis=false", "--", "bin/consumer.sh"], ["--norc", "--external-sources", "--extended-analysis=false", "--", "bin/fm-lint-workflows.sh"], ["--norc", "--external-sources", "--extended-analysis=false", "--", "bin/fm-timeout-lib.sh"], ["--norc", "--external-sources", "--extended-analysis=false", "--", "bin/helper.sh"], ["--norc", "--external-sources", "--extended-analysis=false", "--", "bin/backends/noop.sh"], ["--norc", "--external-sources", "--extended-analysis=false", "--", "tests/untouched.test.sh"]]
+
+[worker branch: CI PR retains promotion] $ CI=true GITHUB_ACTIONS=true bin/fm-lint.sh --changed --partition 1of1
+exit=0
+stdout: (empty)
+stderr: fm-lint.sh: a sourced helper changed; using full canonical lint
+fm-lint.sh: ShellCheck 0.11.0 (pinned 0.11.0)
+fm-lint.sh: full ShellCheck extended analysis enabled
+fm-lint: begin bin/fm-lint.sh (shard 0, full mode)
+fm-lint: end bin/fm-lint.sh reason=ok rc=0 duration_ms=29 rss_kib=unavailable
+fm-lint: begin bin/consumer.sh (shard 1, full mode)
+fm-lint: end bin/consumer.sh reason=ok rc=0 duration_ms=30 rss_kib=unavailable
+fm-lint: begin bin/fm-lint-workflows.sh (shard 1, full mode)
+fm-lint: end bin/fm-lint-workflows.sh reason=ok rc=0 duration_ms=31 rss_kib=unavailable
+fm-lint: begin bin/fm-timeout-lib.sh (shard 1, full mode)
+fm-lint: end bin/fm-timeout-lib.sh reason=ok rc=0 duration_ms=30 rss_kib=unavailable
+fm-lint: begin bin/helper.sh (shard 1, full mode)
+fm-lint: end bin/helper.sh reason=ok rc=0 duration_ms=30 rss_kib=unavailable
+fm-lint: begin bin/backends/noop.sh (shard 1, full mode)
+fm-lint: end bin/backends/noop.sh reason=ok rc=0 duration_ms=29 rss_kib=unavailable
+fm-lint: begin tests/untouched.test.sh (shard 1, full mode)
+fm-lint: end tests/untouched.test.sh reason=ok rc=0 duration_ms=29 rss_kib=unavailable
+Analyzer command trace: [["--version"], ["--norc", "--external-sources", "--", "bin/fm-lint.sh"], ["--norc", "--external-sources", "--", "bin/consumer.sh"], ["--norc", "--external-sources", "--", "bin/fm-lint-workflows.sh"], ["--norc", "--external-sources", "--", "bin/fm-timeout-lib.sh"], ["--norc", "--external-sources", "--", "bin/helper.sh"], ["--norc", "--external-sources", "--", "bin/backends/noop.sh"], ["--norc", "--external-sources", "--", "tests/untouched.test.sh"]]
+
+[detached gate: selection only] $ bin/fm-lint.sh --list-files
+exit=0
+stdout: bin/fm-lint.sh
+stderr: (empty)
+Analyzer command trace: []
+
+[detached gate: default invocation] $ bin/fm-lint.sh 
+exit=0
+stdout: (empty)
+stderr: fm-lint.sh: ShellCheck 0.11.0 (pinned 0.11.0)
+fm-lint.sh: local changed-file mode; ShellCheck source following disabled
+Analyzer command trace: [["--version"], ["--norc", "--exclude=SC1091,SC2034,SC2153,SC2329", "--", "bin/fm-lint.sh"]]
+
+[detached gate: explicit fast retains promotion] $ bin/fm-lint.sh --fast
+exit=0
+stdout: (empty)
+stderr: fm-lint.sh: lint definition files changed; using full canonical lint
+fm-lint.sh: ShellCheck 0.11.0 (pinned 0.11.0)
+fm-lint.sh: fast local mode; ShellCheck extended analysis disabled
+Analyzer command trace: [["--version"], ["--norc", "--external-sources", "--extended-analysis=false", "--", "bin/fm-lint.sh"], ["--norc", "--external-sources", "--extended-analysis=false", "--", "bin/consumer.sh"], ["--norc", "--external-sources", "--extended-analysis=false", "--", "bin/fm-lint-workflows.sh"], ["--norc", "--external-sources", "--extended-analysis=false", "--", "bin/fm-timeout-lib.sh"], ["--norc", "--external-sources", "--extended-analysis=false", "--", "bin/helper.sh"], ["--norc", "--external-sources", "--extended-analysis=false", "--", "bin/backends/noop.sh"], ["--norc", "--external-sources", "--extended-analysis=false", "--", "tests/untouched.test.sh"]]
+
+[detached gate: CI PR retains promotion] $ CI=true GITHUB_ACTIONS=true bin/fm-lint.sh --changed --partition 1of1
+exit=0
+stdout: (empty)
+stderr: fm-lint.sh: lint definition files changed; using full canonical lint
+fm-lint.sh: ShellCheck 0.11.0 (pinned 0.11.0)
+fm-lint.sh: full ShellCheck extended analysis enabled
+fm-lint: begin bin/fm-lint.sh (shard 0, full mode)
+fm-lint: end bin/fm-lint.sh reason=ok rc=0 duration_ms=30 rss_kib=unavailable
+fm-lint: begin bin/consumer.sh (shard 1, full mode)
+fm-lint: end bin/consumer.sh reason=ok rc=0 duration_ms=30 rss_kib=unavailable
+fm-lint: begin bin/fm-lint-workflows.sh (shard 1, full mode)
+fm-lint: end bin/fm-lint-workflows.sh reason=ok rc=0 duration_ms=30 rss_kib=unavailable
+fm-lint: begin bin/fm-timeout-lib.sh (shard 1, full mode)
+fm-lint: end bin/fm-timeout-lib.sh reason=ok rc=0 duration_ms=36 rss_kib=unavailable
+fm-lint: begin bin/helper.sh (shard 1, full mode)
+fm-lint: end bin/helper.sh reason=ok rc=0 duration_ms=29 rss_kib=unavailable
+fm-lint: begin bin/backends/noop.sh (shard 1, full mode)
+fm-lint: end bin/backends/noop.sh reason=ok rc=0 duration_ms=29 rss_kib=unavailable
+fm-lint: begin tests/untouched.test.sh (shard 1, full mode)
+fm-lint: end tests/untouched.test.sh reason=ok rc=0 duration_ms=31 rss_kib=unavailable
+Analyzer command trace: [["--version"], ["--norc", "--external-sources", "--", "bin/fm-lint.sh"], ["--norc", "--external-sources", "--", "bin/consumer.sh"], ["--norc", "--external-sources", "--", "bin/fm-lint-workflows.sh"], ["--norc", "--external-sources", "--", "bin/fm-timeout-lib.sh"], ["--norc", "--external-sources", "--", "bin/helper.sh"], ["--norc", "--external-sources", "--", "bin/backends/noop.sh"], ["--norc", "--external-sources", "--", "tests/untouched.test.sh"]]
+
+[CI PR with no tooling/helper changes stays source-aware and changed-only] $ CI=true GITHUB_ACTIONS=true bin/fm-lint.sh --changed --partition 1of1
+exit=0
+stdout: (empty)
+stderr: fm-lint.sh: ShellCheck 0.11.0 (pinned 0.11.0)
+fm-lint.sh: full ShellCheck extended analysis enabled
+fm-lint: begin tests/untouched.test.sh (shard 0, full mode)
+fm-lint: end tests/untouched.test.sh reason=ok rc=0 duration_ms=30 rss_kib=unavailable
+Analyzer command trace: [["--version"], ["--norc", "--external-sources", "--", "tests/untouched.test.sh"]]
+
+[baseline regression: detached without any main ref] $ bin/fm-lint.sh --list-files
+exit=0
+stdout: bin/consumer.sh
+bin/fm-lint-workflows.sh
+bin/fm-lint.sh
+bin/fm-timeout-lib.sh
+bin/helper.sh
+bin/backends/noop.sh
+tests/untouched.test.sh
+stderr: (empty)
+Analyzer command trace: []
+
+[target: detached without any main ref] $ bin/fm-lint.sh 
+exit=2
+stdout: (empty)
+stderr: fm-lint.sh: changed-file lint needs a merge-base against origin/main or main; fetch origin/main with shared history (deepen a shallow checkout if needed), or provide local main if origin/main is unavailable.
+Analyzer command trace: []
+
+[target: detached without any main ref] $ bin/fm-lint.sh --list-files
+exit=2
+stdout: (empty)
+stderr: fm-lint.sh: changed-file lint needs a merge-base against origin/main or main; fetch origin/main with shared history (deepen a shallow checkout if needed), or provide local main if origin/main is unavailable.
+Analyzer command trace: []
+
+[target: detached without any main ref] $ bin/fm-lint.sh --fast
+exit=2
+stdout: (empty)
+stderr: fm-lint.sh: changed-file lint needs a merge-base against origin/main or main; fetch origin/main with shared history (deepen a shallow checkout if needed), or provide local main if origin/main is unavailable.
+Analyzer command trace: []
+
+[target: detached without any main ref] $ bin/fm-lint.sh --changed
+exit=2
+stdout: (empty)
+stderr: fm-lint.sh: changed-file lint needs a merge-base against origin/main or main; fetch origin/main with shared history (deepen a shallow checkout if needed), or provide local main if origin/main is unavailable.
+Analyzer command trace: []
+
+[target: detached without any main ref] $ bin/fm-lint.sh --changed --partition 1of2
+exit=2
+stdout: (empty)
+stderr: fm-lint.sh: changed-file lint needs a merge-base against origin/main or main; fetch origin/main with shared history (deepen a shallow checkout if needed), or provide local main if origin/main is unavailable.
+Analyzer command trace: []
+
+Git is shallow: true
+origin/main resolves: 6d84ec4c1a1d3f27e61629f029d80311f80fa890
+git merge-base origin/main HEAD: exit 1
+
+[target: detached shallow checkout with a resolvable but unusable origin/main] $ bin/fm-lint.sh 
+exit=2
+stdout: (empty)
+stderr: fm-lint.sh: changed-file lint needs a merge-base against origin/main; fetch origin/main with shared history (deepen a shallow checkout if needed), or provide local main if origin/main is unavailable.
+Analyzer command trace: []
+
+[target: detached shallow checkout with a resolvable but unusable origin/main] $ bin/fm-lint.sh --list-files
+exit=2
+stdout: (empty)
+stderr: fm-lint.sh: changed-file lint needs a merge-base against origin/main; fetch origin/main with shared history (deepen a shallow checkout if needed), or provide local main if origin/main is unavailable.
+Analyzer command trace: []
+
+[target: detached shallow checkout with a resolvable but unusable origin/main] $ bin/fm-lint.sh --fast
+exit=2
+stdout: (empty)
+stderr: fm-lint.sh: changed-file lint needs a merge-base against origin/main; fetch origin/main with shared history (deepen a shallow checkout if needed), or provide local main if origin/main is unavailable.
+Analyzer command trace: []
+
+[target: detached shallow checkout with a resolvable but unusable origin/main] $ bin/fm-lint.sh --changed
+exit=2
+stdout: (empty)
+stderr: fm-lint.sh: changed-file lint needs a merge-base against origin/main; fetch origin/main with shared history (deepen a shallow checkout if needed), or provide local main if origin/main is unavailable.
+Analyzer command trace: []
+
+[target: detached shallow checkout with a resolvable but unusable origin/main] $ bin/fm-lint.sh --changed --partition 1of2
+exit=2
+stdout: (empty)
+stderr: fm-lint.sh: changed-file lint needs a merge-base against origin/main; fetch origin/main with shared history (deepen a shallow checkout if needed), or provide local main if origin/main is unavailable.
+Analyzer command trace: []

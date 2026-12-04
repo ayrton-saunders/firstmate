@@ -1,0 +1,27 @@
+
+[cooperative cancellation] TERM to owner; exit 143, no analyzer left and no temporary worker state, for jobs 1 and 2, with and without telemetry.
+ok - jobs=1 and jobs=2 stop complete worker trees with and without telemetry
+
+[owner-death] owner=62823 worker=62848 synthetic ShellCheck pid=62854 owner_status=137
+Injected SIGKILL into isolated process group 62823. Analyzer TERM grace witness (alive >=750ms after TERM): present
+At completion: worker stopped; analyzer stopped (each checked via ps).
+fm-lint.sh: ShellCheck 0.11.0 (pinned 0.11.0)
+fm-lint.sh: full ShellCheck extended analysis enabled
+ok - the detached watchdog escalates after the lint owner dies
+
+[worker-death] owner=63170 worker=63220 synthetic ShellCheck pid=63227 owner_status=2
+SIGKILL injected into worker; at completion worker and analyzer were stopped.
+fm-lint.sh: ShellCheck 0.11.0 (pinned 0.11.0)
+fm-lint.sh: full ShellCheck extended analysis enabled
+time: command terminated abnormally
+time: signal: Invalid argument
+fm-lint.sh: worker produced no result for shard 0.
+ok - a local worker killed before publishing its result leaves no ShellCheck running
+
+[completed] owner=63343 worker=63382 synthetic ShellCheck pid=63399 owner_status=251
+Analyzer descendant still existed after published shard status 251 (fixture explicitly stopped it).
+fm-lint.sh: ShellCheck 0.11.0 (pinned 0.11.0)
+fm-lint.sh: full ShellCheck extended analysis enabled
+fm-lint: end /private/var/folders/fw/sxjfzyxn1w58yrhpvd5mctvh0000gn/T/l.SLOAQK/t/fm-lint-worker-cleanup.WMQtyp/good.sh reason=memory rc=251 duration_ms=30 rss_kib=unavailable
+fm-lint: /private/var/folders/fw/sxjfzyxn1w58yrhpvd5mctvh0000gn/T/l.SLOAQK/t/fm-lint-worker-cleanup.WMQtyp/good.sh hit the memory ceiling with --external-sources (reason=memory rc=251); retried without it; fallback reason=memory rc=251
+ok - a completed local shard is not swept after exit 251

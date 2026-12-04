@@ -1,0 +1,13 @@
+
+[normal exit] explicit status=7
+captured output:
+to-stdout
+to-stderr
+ok - fm_exec_timed passes a command's status and output through unchanged
+ok - system Bash top-level and subshell calls preserve success, failure, and signal status
+
+[cooperative deadline] deadline=1s grace=30s status=124 elapsed=1s payload_pid=94023 no longer exists
+ok - fm_exec_timed sends TERM at the bound and a cooperative command ends there
+
+[resistant deadline] deadline=1s grace=2s status=124 elapsed=3s payload_pid=94715 no longer exists
+ok - fm_exec_timed kills a TERM-ignoring command once the grace has passed
