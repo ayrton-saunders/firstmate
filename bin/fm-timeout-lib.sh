@@ -73,10 +73,11 @@
 #       than run unbounded: there is no bash fallback, because a monitor-mode
 #       watchdog cannot replace the caller.
 #
-#   fm_exec_owned <grace-seconds> <owner-pid> <command> [args...]
+#   fm_exec_owned <grace-seconds> <owner-pid> <result-file> <command> [args...]
 #       Replaces the calling shell with the Perl group watchdog above, but
-#       without a deadline. The owner PID must be captured before launch.
-#       Cleans up the group on cancellation or signal termination.
+#       without a deadline. Capture the owner PID before launch and provide
+#       a fresh result path. Sweeps the group only on cancellation (a signal
+#       or owner death), or if the command exits without writing the result.
 #
 #   fm_timed_out <status>
 #       0 iff <status> is how fm_run_timed or fm_exec_timed reports the bound.
@@ -356,7 +357,7 @@ fm_exec_timed() {  # <seconds> <grace-seconds> <command...>
   owner=${FM_EXEC_TIMED_OWNER_PID:-$$}
   unset FM_EXEC_TIMED_OWNER_PID
   if command -v perl >/dev/null 2>&1; then
-    fm_exec_perl_watchdog "$seconds" "$grace" "$owner" "$PPID" "$@"
+    fm_exec_perl_watchdog "$seconds" "$grace" "$owner" "$PPID" '' "$@"
   elif timeout_path=$(fm_external_timeout_path); then
     exec "$timeout_path" -k "$grace" "$seconds" "$@"
   fi
@@ -364,18 +365,18 @@ fm_exec_timed() {  # <seconds> <grace-seconds> <command...>
   exit 127
 }
 
-fm_exec_owned() {  # <grace-seconds> <owner-pid> <command...>
+fm_exec_owned() {  # <grace-seconds> <owner-pid> <result-file> <command...>
   local value
-  [ "$#" -ge 3 ] || exit 125
+  [ "$#" -ge 4 ] && [ -n "$3" ] || exit 125
   for value in "$1" "$2"; do
     case "$value" in ''|0*|*[!0-9]*) exit 125 ;; esac
   done
-  fm_exec_perl_watchdog 0 "$1" "$2" "$PPID" "${@:3}"
+  fm_exec_perl_watchdog 0 "$1" "$2" "$PPID" "$3" "${@:4}"
 }
 
-fm_exec_perl_watchdog() {  # <seconds-or-zero> <grace> <owner> <shell-parent> <command...>
+fm_exec_perl_watchdog() {  # <seconds-or-zero> <grace> <owner> <shell-parent> <result-file> <command...>
   exec perl -MPOSIX=WNOHANG,setpgid -MTime::HiRes=clock_gettime,CLOCK_MONOTONIC -e '
-      my ($bound, $grace, $owner, $shell_parent) = (shift, shift, shift, shift);
+      my ($bound, $grace, $owner, $shell_parent, $result) = (shift, shift, shift, shift, shift);
       # exec preserves the shell PID, including in Bash 3.2 subshells where
       # BASHPID is unavailable. Keep the pre-exec parent for startup races.
       $owner = $shell_parent if $bound && $owner == $$;
@@ -405,10 +406,9 @@ fm_exec_perl_watchdog() {  # <seconds-or-zero> <grace> <owner> <shell-parent> <c
       sub finish {
         my $status = shift;
         my $signal = $status & 127;
-        my $rc = $signal ? 128 + $signal : $status >> 8;
-        kill "KILL", -$pid if $kill_at || (!$bound && $rc > 128);
+        kill "KILL", -$pid if $kill_at || (!$bound && (getppid() != $parent || !kill(0, $owner) || !-s $result));
         exit 124 if $timed_out;
-        exit $rc;
+        exit($signal ? 128 + $signal : $status >> 8);
       }
       while (1) {
         my $done = waitpid $pid, WNOHANG;

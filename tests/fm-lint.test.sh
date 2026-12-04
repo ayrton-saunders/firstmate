@@ -1753,25 +1753,46 @@ fm_lint_process_running() {
   return 0
 }
 
-test_local_worker_stops_on_owner_death() {
-  local tmp fakebin root owner owner_group test_group worker stub i
-  tmp=$(fm_test_tmproot fm-lint-owner-death)
+test_local_worker_cleanup() {  # <owner-death|worker-death|completed>
+  local scenario=$1 tmp fakebin root owner owner_group test_group worker stub i rc telemetry=
+  tmp=$(fm_test_tmproot fm-lint-worker-cleanup)
+  [ "$scenario" = owner-death ] || telemetry="$tmp/lint.tsv"
   fakebin=$(fm_fakebin "$tmp")
   root="$tmp/good.sh"
   printf '#!/usr/bin/env bash\ntrue\n' > "$root"
   cat > "$fakebin/shellcheck" <<'SH'
-#!/usr/bin/env bash
-if [ "${1:-}" = --version ]; then
-  printf 'version: 0.11.0\n'
-  exit 0
-fi
-trap '' TERM
-printf '%s %s\n' "$PPID" "$$" > "$FM_TEST_PID_FILE"
-exec sleep 60
+#!/usr/bin/env perl
+use Time::HiRes qw(clock_gettime CLOCK_MONOTONIC);
+if ($ARGV[0] eq '--version') {
+  print "version: 0.11.0\n";
+  exit 0;
+}
+my $dir = $ENV{FM_TEST_FIXTURE};
+my ($term, $pid) = (undef, $$);
+$SIG{TERM} = sub { $term //= clock_gettime(CLOCK_MONOTONIC) };
+if ($ENV{FM_TEST_SCENARIO} eq 'completed') {
+  exit 251 if grep { $_ eq '--external-sources' } @ARGV;
+  $pid = fork();
+  die "fork: $!" unless defined $pid;
+}
+if ($pid) {
+  open my $out, '>', "$dir/pids" or die $!;
+  print $out getppid(), " $pid\n";
+  close $out or die $!;
+  exit 251 if $pid != $$;
+}
+my $deadline = clock_gettime(CLOCK_MONOTONIC) + 60;
+while (clock_gettime(CLOCK_MONOTONIC) < $deadline) {
+  if (defined $term && clock_gettime(CLOCK_MONOTONIC) - $term >= 0.75 && !-e "$dir/grace") {
+    open my $out, '>', "$dir/grace" or die $!;
+    close $out or die $!;
+  }
+  select undef, undef, undef, 0.01;
+}
 SH
   chmod +x "$fakebin/shellcheck"
-  PATH="$fakebin:$PATH" TMPDIR="$tmp" FM_TEST_PID_FILE="$tmp/pids" \
-    FM_LINT_REQUIRE_BOUNDS=0 FM_LINT_ROOT_GRACE=1 FM_LINT_JOBS=1 FM_LINT_TELEMETRY='' \
+  PATH="$fakebin:$PATH" TMPDIR="$tmp" FM_TEST_FIXTURE="$tmp" FM_TEST_SCENARIO="$scenario" \
+    FM_LINT_REQUIRE_BOUNDS=0 FM_LINT_ROOT_GRACE=1 FM_LINT_JOBS=1 FM_LINT_TELEMETRY="$telemetry" \
     perl -MPOSIX=setpgid -e 'setpgid(0, 0) or die "setpgid: $!"; exec @ARGV or die "exec: $!"' \
     "$LINT" "$root" > "$tmp/output" 2>&1 &
   owner=$!
@@ -1786,24 +1807,49 @@ SH
     wait "$owner" 2>/dev/null || true
     fail "local ShellCheck stub did not start: $(< "$tmp/output")"
   fi
-  owner_group=$(ps -o pgid= -p "$owner" | tr -d '[:space:]')
-  test_group=$(ps -o pgid= -p "$$" | tr -d '[:space:]')
-  if [ "$owner_group" != "$owner" ] || [ -z "$test_group" ] || [ "$owner_group" = "$test_group" ]; then
-    kill -TERM "$owner" 2>/dev/null || true
-    wait "$owner" 2>/dev/null || true
-    fail "lint owner is not the leader of an isolated fixture process group"
+  if [ "$scenario" = completed ]; then
+    rc=0
+    wait "$owner" || rc=$?
+    i=0
+    if fm_lint_process_running "$stub"; then
+      i=1
+      kill -KILL "$stub" 2>/dev/null || true
+    fi
+    [ "$rc" -eq 251 ] || fail "completed shard did not return 251: $(< "$tmp/output")"
+    [ "$i" -eq 1 ] || fail "completed shard's process group was swept after exit 251"
+    pass "a completed local shard is not swept after exit 251"
+    return
+  elif [ "$scenario" = worker-death ]; then
+    kill -KILL "$worker" || fail "could not kill the lint fixture worker"
+  else
+    owner_group=$(ps -o pgid= -p "$owner" | tr -d '[:space:]')
+    test_group=$(ps -o pgid= -p "$$" | tr -d '[:space:]')
+    if [ "$owner_group" != "$owner" ] || [ -z "$test_group" ] || [ "$owner_group" = "$test_group" ]; then
+      kill -TERM "$owner" 2>/dev/null || true
+      wait "$owner" 2>/dev/null || true
+      fail "lint owner is not the leader of an isolated fixture process group"
+    fi
+    kill -KILL -- "-$owner_group" || fail "could not kill the lint fixture process group"
   fi
-  kill -KILL -- "-$owner_group" || fail "could not kill the lint fixture process group"
-  wait "$owner" 2>/dev/null || true
   for ((i = 0; i < 500; i++)); do
     if ! fm_lint_process_running "$worker" && ! fm_lint_process_running "$stub"; then
-      pass "Killing the lint owner's process group stops the worker and a TERM-resistant ShellCheck"
+      rc=0
+      wait "$owner" 2>/dev/null || rc=$?
+      if [ "$scenario" = owner-death ]; then
+        [ -f "$tmp/grace" ] || fail "ShellCheck did not survive TERM for the configured grace (1s, with 250ms tolerance)"
+        pass "the detached watchdog escalates after the lint owner dies"
+      else
+        [ "$rc" -eq 2 ] || fail "missing shard result did not fail lint with exit 2"
+        assert_contains "$(< "$tmp/output")" 'worker produced no result' "lint did not report the missing shard result"
+        pass "a local worker killed before publishing its result leaves no ShellCheck running"
+      fi
       return
     fi
     sleep 0.01
   done
   kill -KILL "$stub" "$worker" 2>/dev/null || true
-  fail "killing the lint owner's process group left its worker or ShellCheck alive"
+  wait "$owner" 2>/dev/null || true
+  fail "$scenario left the worker or ShellCheck alive"
 }
 
 test_root_deadline_names_the_root_and_reaps_the_tree() {
@@ -2436,7 +2482,9 @@ test_ignores_ambient_shellcheck_opts
 test_clean_fixture_passes
 test_jobs_are_deterministic_and_complete
 test_worker_trees_stop_on_signal
-test_local_worker_stops_on_owner_death
+test_local_worker_cleanup owner-death
+test_local_worker_cleanup worker-death
+test_local_worker_cleanup completed
 test_root_deadline_names_the_root_and_reaps_the_tree
 test_root_memory_limit_reports_a_named_death
 test_memory_failure_retries_without_external_sources

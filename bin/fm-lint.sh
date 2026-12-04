@@ -1364,7 +1364,7 @@ fm_lint_run_worker() {  # <worker-index>
     [ -z "$TELEMETRY" ] || printf 'timing_unavailable=1\n' > "$timing"
   fi
   if [ "$BOUND_MECH" = none ]; then
-    fm_exec_owned "$ROOT_GRACE" "$$" "${worker_cmd[@]}"
+    fm_exec_owned "$ROOT_GRACE" "$$" "$OUTPUT_DIR/shard.$worker_index.rc" "${worker_cmd[@]}"
   else
     exec "$PERL_BIN" -e 'setpgrp(0, 0) or die "setpgrp: $!"; exec @ARGV or die "exec: $!"' "${worker_cmd[@]}"
   fi
