@@ -238,7 +238,6 @@ test_canonical_partitions_preserve_full_lint() {
 # tests below. Its answers are driven by env vars the caller sets before
 # invoking fm-lint.sh, so those tests can steer git state without depending on
 # this worktree's actual branch, remotes, or history:
-#   FM_TEST_GIT_INSIDE_WORKTREE  1 (default) or 0
 #   FM_TEST_GIT_BRANCH           branch name for `rev-parse --abbrev-ref HEAD`
 #   FM_TEST_GIT_HAS_ORIGIN_MAIN  1 (default) or 0
 #   FM_TEST_GIT_HAS_MAIN         1 (default) or 0
@@ -255,11 +254,6 @@ fm_lint_stub_git() {
   cat > "$fakebin/git" <<'SH'
 #!/usr/bin/env bash
 case "$*" in
-  "rev-parse --is-inside-work-tree")
-    [ "${FM_TEST_GIT_INSIDE_WORKTREE:-1}" = 1 ] || exit 1
-    printf 'true\n'
-    exit 0
-    ;;
   "rev-parse --abbrev-ref HEAD")
     printf '%s\n' "${FM_TEST_GIT_BRANCH:-feature}"
     exit 0
@@ -617,10 +611,8 @@ test_explicit_path_bypasses_changed_logic() {
   fm_lint_stub_shellcheck "$fakebin" "$log"
   target="bin/fm-install-shellcheck.sh"
 
-  # The git stub reports a broken merge-base, which would force a full lint
-  # under the no-args default. Clearing CI/GITHUB_ACTIONS keeps changed-file
-  # selection live so this proves the explicit path bypasses it, not that CI
-  # already forced full mode. An explicit path must never even consult git.
+  # The git stub reports a broken merge-base, which changed-file selection
+  # would reject. An explicit path bypasses that selection.
   out=$(PATH="$fakebin:$PATH" GITHUB_ACTIONS='' CI='' FM_LINT_JOBS=1 \
     FM_TEST_GIT_MERGE_BASE_OK=0 \
     "$LINT" "$target" 2>&1) || fail "explicit-path lint failed"$'\n'"$out"
@@ -718,6 +710,59 @@ test_changed_mode_drops_external_sources_and_excludes_cross_file_codes() {
   pass "fm-lint.sh changed mode drops source following and excludes cross-file codes"
 }
 
+test_local_tooling_and_helper_edits_stay_changed_only() {
+  local tmp repo fakebin log flags modes full_set listed path out
+  tmp=$(fm_test_tmproot fm-lint-local-fork)
+  repo="$tmp/repo"
+  fakebin=$(fm_fakebin "$tmp")
+  log="$tmp/shellcheck.log"
+  flags="$tmp/flags.log"
+  modes="$tmp/modes.log"
+  full_set=$(printf '%s\n' bin/backends/noop.sh bin/consumer.sh bin/fm-lint-workflows.sh \
+    bin/fm-lint.sh bin/fm-timeout-lib.sh bin/helper.sh tests/noop.test.sh)
+  mkdir -p "$repo/bin/backends" "$repo/tests"
+  cp "$LINT" "$ROOT/bin/fm-timeout-lib.sh" "$repo/bin/"
+  printf '#!/usr/bin/env bash\nexit 0\n' > "$repo/bin/fm-lint-workflows.sh"
+  chmod +x "$repo/bin/fm-lint-workflows.sh"
+  printf '#!/usr/bin/env bash\ntrue\n' > "$repo/bin/backends/noop.sh"
+  printf '#!/usr/bin/env bash\ntrue\n' > "$repo/tests/noop.test.sh"
+  printf '#!/usr/bin/env bash\ntrue\n' > "$repo/bin/helper.sh"
+  printf '#!/usr/bin/env bash\n# shellcheck source=bin/helper.sh\n. bin/helper.sh\n' > "$repo/bin/consumer.sh"
+  git -C "$repo" init -q -b main
+  git -C "$repo" add .
+  git -C "$repo" -c user.name=Fixture -c user.email=fixture@example.test commit -qm base
+  # The gate has the tracking ref but no local main branch.
+  git -C "$repo" update-ref refs/remotes/origin/main HEAD
+  git -C "$repo" switch -qc worker
+  git -C "$repo" branch -D main >/dev/null
+  for path in bin/helper.sh bin/fm-lint.sh; do
+    if [ "$path" = bin/fm-lint.sh ]; then
+      git -C "$repo" switch -q --detach refs/remotes/origin/main
+    fi
+    printf '\n# local edit\n' >> "$repo/$path"
+    listed=$(CI='' GITHUB_ACTIONS='' "$repo/bin/fm-lint.sh" --list-files)
+    [ "$listed" = "$path" ] || fail "local $path edit selected more than the changed root: $listed"
+    fm_lint_stub_shellcheck "$fakebin" "$log"
+    : > "$flags"
+    out=$(PATH="$fakebin:$PATH" CI='' GITHUB_ACTIONS='' FM_LINT_REQUIRE_BOUNDS=0 \
+      FM_TEST_FLAG_LOG="$flags" "$repo/bin/fm-lint.sh" 2>&1) || fail "$out"
+    [ "$(< "$log")" = "$path" ] || fail "local $path edit did not lint exactly the changed root"
+    fm_lint_assert_flag_log "$flags" no SC1091,SC2034,SC2153,SC2329
+
+    : > "$log"
+    : > "$flags"
+    : > "$modes"
+    out=$(PATH="$fakebin:$PATH" CI='' GITHUB_ACTIONS='' FM_LINT_REQUIRE_BOUNDS=0 \
+      FM_TEST_FLAG_LOG="$flags" FM_TEST_MODE_LOG="$modes" "$repo/bin/fm-lint.sh" --fast 2>&1) || fail "$out"
+    [ "$(LC_ALL=C sort "$log")" = "$full_set" ] \
+      || fail "fast $path edit did not lint the full fixture inventory"$'\n'"$(< "$log")"
+    [ "$(LC_ALL=C sort -u "$modes")" = off ] || fail "fast $path edit did not disable extended analysis"
+    fm_lint_assert_flag_log "$flags" yes none
+    git -C "$repo" restore -- "$path"
+  done
+  pass "tooling and helper edits stay changed-only by default but promote with --fast"
+}
+
 test_changed_mode_invokes_shellcheck_once_per_root() {
   local tmp fakebin log flag_log diff_file out first second invocation_count
   tmp=$(fm_test_tmproot fm-lint-local-per-root)
@@ -770,10 +815,8 @@ SH
   pass "fm-lint.sh CI keeps source following without the local exclusion list"
 }
 
-# Exercise context selection over a small canonical inventory. The partition
-# regression separately checks the source-aware flags for every real root.
-fm_lint_assert_full_context() {  # <branch> <merge-base-ok>
-  local branch=$1 merge_base_ok=$2 tmp repo fakebin log flag_log out expected
+test_main_branch_keeps_external_sources() {
+  local tmp repo fakebin log flag_log out expected
   tmp=$(fm_test_tmproot fm-lint-context)
   repo="$tmp/repo"
   mkdir -p "$repo/bin/backends" "$repo/tests" "$repo/.github" \
@@ -784,7 +827,6 @@ fm_lint_assert_full_context() {  # <branch> <merge-base-ok>
     || fail "could not copy workflows into lint context fixture"
   printf '#!/usr/bin/env bash\nexit 0\n' > "$repo/bin/backends/noop.sh"
   printf '#!/usr/bin/env bash\nexit 0\n' > "$repo/tests/noop.test.sh"
-  : > "$tmp/empty-diff"
   fakebin=$(fm_fakebin "$tmp")
   fm_lint_stub_git "$fakebin"
   log="$tmp/shellcheck.log"
@@ -792,24 +834,52 @@ fm_lint_assert_full_context() {  # <branch> <merge-base-ok>
   fm_lint_stub_shellcheck "$fakebin" "$log"
 
   out=$(PATH="$fakebin:$PATH" GITHUB_ACTIONS='' CI='' FM_LINT_JOBS=1 \
-    FM_TEST_GIT_BRANCH="$branch" FM_TEST_GIT_MERGE_BASE_OK="$merge_base_ok" \
-    FM_TEST_GIT_DIFF_FILE="$tmp/empty-diff" FM_TEST_FLAG_LOG="$flag_log" \
-    "$repo/bin/fm-lint.sh" 2>&1) \
-    || fail "lint failed for branch=$branch merge-base-ok=$merge_base_ok"$'\n'"$out"
+    FM_TEST_GIT_BRANCH=main FM_TEST_FLAG_LOG="$flag_log" \
+    "$repo/bin/fm-lint.sh" 2>&1) || fail "lint failed on main"$'\n'"$out"
   expected=$(cd "$repo" && find bin tests -type f -name '*.sh' -print | LC_ALL=C sort)
-  [ "$(LC_ALL=C sort "$log")" = "$expected" ] \
-    || fail "did not lint every fixture root for branch=$branch merge-base-ok=$merge_base_ok"
+  [ "$(LC_ALL=C sort "$log")" = "$expected" ] || fail "did not lint every fixture root on main"
   fm_lint_assert_flag_log "$flag_log" yes none
-}
-
-test_main_branch_keeps_external_sources() {
-  fm_lint_assert_full_context main 1
   pass "fm-lint.sh on main keeps source following without the local exclusion list"
 }
 
-test_merge_base_less_keeps_external_sources() {
-  fm_lint_assert_full_context feature 0
-  pass "fm-lint.sh without a merge-base keeps source following without the local exclusion list"
+test_missing_merge_base_refuses_before_shellcheck() {
+  local tmp repo fakebin has_origin_main expected_ref mode rc
+  tmp=$(fm_test_tmproot fm-lint-missing-base)
+  repo="$tmp/repo"
+  mkdir -p "$repo/bin"
+  cp "$LINT" "$repo/bin/"
+  fakebin=$(fm_fakebin "$tmp")
+  fm_lint_stub_git "$fakebin"
+  cat > "$fakebin/shellcheck" <<'SH'
+#!/usr/bin/env bash
+: > "$FM_TEST_SHELLCHECK_STARTED"
+printf 'version: 0.11.0\n'
+SH
+  chmod +x "$fakebin/shellcheck"
+
+  for has_origin_main in 0 1; do
+    expected_ref='origin/main or main'
+    [ "$has_origin_main" -eq 0 ] || expected_ref=origin/main
+    for mode in default --fast --changed --list-files changed-partition; do
+      case "$mode" in
+        default) set -- ;;
+        changed-partition) set -- --changed --partition 1of2 ;;
+        *) set -- "$mode" ;;
+      esac
+      rc=0
+      PATH="$fakebin:$PATH" CI='' GITHUB_ACTIONS='' FM_TEST_GIT_BRANCH=HEAD \
+        FM_TEST_GIT_HAS_ORIGIN_MAIN="$has_origin_main" FM_TEST_GIT_HAS_MAIN=0 FM_TEST_GIT_MERGE_BASE_OK=0 \
+        FM_TEST_SHELLCHECK_STARTED="$tmp/shellcheck-started" \
+        "$repo/bin/fm-lint.sh" "$@" > "$tmp/stdout" 2> "$tmp/stderr" || rc=$?
+      [ "$rc" -eq 2 ] || fail "$mode with no merge-base (origin/main present=$has_origin_main) exited $rc, expected 2"
+      [ ! -s "$tmp/stdout" ] || fail "$mode printed output before resolving a merge-base"
+      [ ! -e "$tmp/shellcheck-started" ] || fail "$mode invoked ShellCheck without a merge-base"
+      assert_contains "$(< "$tmp/stderr")" "needs a merge-base against $expected_ref;" \
+        "$mode did not identify the base ref(s)"
+      assert_contains "$(< "$tmp/stderr")" "fetch origin/main" "$mode did not explain how to supply a base"
+    done
+  done
+  pass "fm-lint.sh refuses missing refs and unrelated histories before listing roots or invoking ShellCheck"
 }
 
 test_explicit_path_keeps_external_sources() {
@@ -866,7 +936,7 @@ test_changed_mode_hides_cross_file_codes_that_ci_still_sees() {
   mkdir -p "$test_root/bin/backends" "$test_root/tests" "$test_root/.github/workflows"
   lint="$test_root/bin/fm-lint.sh"
   cp "$LINT" "$lint"
-  cp "$ROOT/bin/fm-lint-workflows.sh" "$test_root/bin/"
+  cp "$ROOT/bin/fm-timeout-lib.sh" "$ROOT/bin/fm-lint-workflows.sh" "$test_root/bin/"
   cp "$ROOT"/.github/workflows/* "$test_root/.github/workflows/"
   printf '#!/usr/bin/env bash\nexit 0\n' > "$test_root/bin/backends/noop.sh"
   fixture="$test_root/tests/fm-lint-local-exclude-fixture.test.sh"
@@ -1346,9 +1416,11 @@ test_missing_shellcheck_fails_closed() {
 test_rejects_wrong_shellcheck_version() {
   # Version-independent: a fake shellcheck reporting a different version must be
   # refused before any lint, proving local and CI cannot silently diverge.
-  local tmp fakebin out rc
+  local tmp fakebin fixture out rc
   tmp=$(fm_test_tmproot fm-lint-ver)
   fakebin=$(fm_fakebin "$tmp")
+  fixture="$tmp/good.sh"
+  printf '#!/usr/bin/env bash\ntrue\n' > "$fixture"
   cat > "$fakebin/shellcheck" <<'SH'
 #!/usr/bin/env bash
 if [ "$1" = "--version" ]; then
@@ -1359,7 +1431,7 @@ exit 0
 SH
   chmod +x "$fakebin/shellcheck"
   rc=0
-  out=$(PATH="$fakebin:$PATH" "$LINT" 2>&1) || rc=$?
+  out=$(PATH="$fakebin:$PATH" "$LINT" "$fixture" 2>&1) || rc=$?
   [ "$rc" -ne 0 ] || fail "fm-lint.sh accepted a shellcheck version other than the pin"$'\n'"$out"
   assert_contains "$out" "$REQUIRED" "fm-lint.sh did not name the required version on mismatch"
   assert_contains "$out" "0.9.9" "fm-lint.sh did not report the resolved (wrong) version"
@@ -1405,6 +1477,7 @@ test_rejects_direct_beads_cli_invocations() {
   mkdir -p "$tmp/repo/bin/backends" "$tmp/repo/tests"
   lint_copy="$tmp/repo/bin/fm-lint.sh"
   cp "$LINT" "$lint_copy"
+  cp "$ROOT/bin/fm-timeout-lib.sh" "$tmp/repo/bin/"
   cat > "$tmp/repo/bin/fm-lint-workflows.sh" <<'SH'
 #!/usr/bin/env bash
 exit 0
@@ -1457,6 +1530,7 @@ test_rejects_direct_beads_cli_in_explicit_core_path() {
   lint_copy="$tmp/repo/bin/fm-lint.sh"
   target="$tmp/repo/bin/direct-beads.sh"
   cp "$LINT" "$lint_copy"
+  cp "$ROOT/bin/fm-timeout-lib.sh" "$tmp/repo/bin/"
   printf '#!/usr/bin/env bash\nbd close fm-example\n' > "$target"
   chmod +x "$lint_copy"
   fm_lint_stub_shellcheck "$fakebin" "$log"
@@ -1669,6 +1743,113 @@ SH
     done
   done
   pass "jobs=1 and jobs=2 stop complete worker trees with and without telemetry"
+}
+
+# A killed process may briefly remain as a zombie until the OS reaps it.
+fm_lint_process_running() {
+  local state
+  state=$(ps -o stat= -p "$1" 2>/dev/null) || return 1
+  case "$state" in ''|*[Zz]*) return 1 ;; esac
+  return 0
+}
+
+test_local_worker_cleanup() {  # <owner-death|worker-death|completed>
+  local scenario=$1 tmp fakebin root owner owner_group test_group worker stub i rc telemetry=
+  tmp=$(fm_test_tmproot fm-lint-worker-cleanup)
+  [ "$scenario" = owner-death ] || telemetry="$tmp/lint.tsv"
+  fakebin=$(fm_fakebin "$tmp")
+  root="$tmp/good.sh"
+  printf '#!/usr/bin/env bash\ntrue\n' > "$root"
+  cat > "$fakebin/shellcheck" <<'SH'
+#!/usr/bin/env perl
+use Time::HiRes qw(clock_gettime CLOCK_MONOTONIC);
+if ($ARGV[0] eq '--version') {
+  print "version: 0.11.0\n";
+  exit 0;
+}
+my $dir = $ENV{FM_TEST_FIXTURE};
+my ($term, $pid) = (undef, $$);
+$SIG{TERM} = sub { $term //= clock_gettime(CLOCK_MONOTONIC) };
+if ($ENV{FM_TEST_SCENARIO} eq 'completed') {
+  exit 251 if grep { $_ eq '--external-sources' } @ARGV;
+  $pid = fork();
+  die "fork: $!" unless defined $pid;
+}
+if ($pid) {
+  open my $out, '>', "$dir/pids" or die $!;
+  print $out getppid(), " $pid\n";
+  close $out or die $!;
+  exit 251 if $pid != $$;
+}
+my $deadline = clock_gettime(CLOCK_MONOTONIC) + 60;
+while (clock_gettime(CLOCK_MONOTONIC) < $deadline) {
+  if (defined $term && clock_gettime(CLOCK_MONOTONIC) - $term >= 0.75 && !-e "$dir/grace") {
+    open my $out, '>', "$dir/grace" or die $!;
+    close $out or die $!;
+  }
+  select undef, undef, undef, 0.01;
+}
+SH
+  chmod +x "$fakebin/shellcheck"
+  PATH="$fakebin:$PATH" TMPDIR="$tmp" FM_TEST_FIXTURE="$tmp" FM_TEST_SCENARIO="$scenario" \
+    FM_LINT_REQUIRE_BOUNDS=0 FM_LINT_ROOT_GRACE=1 FM_LINT_JOBS=1 FM_LINT_TELEMETRY="$telemetry" \
+    perl -MPOSIX=setpgid -e 'setpgid(0, 0) or die "setpgid: $!"; exec @ARGV or die "exec: $!"' \
+    "$LINT" "$root" > "$tmp/output" 2>&1 &
+  owner=$!
+  for ((i = 0; i < 500; i++)); do
+    if [ -s "$tmp/pids" ] && read -r worker stub < "$tmp/pids" && [ -n "$stub" ]; then
+      break
+    fi
+    sleep 0.01
+  done
+  if [ "$i" -eq 500 ]; then
+    kill -TERM "$owner" 2>/dev/null || true
+    wait "$owner" 2>/dev/null || true
+    fail "local ShellCheck stub did not start: $(< "$tmp/output")"
+  fi
+  if [ "$scenario" = completed ]; then
+    rc=0
+    wait "$owner" || rc=$?
+    i=0
+    if fm_lint_process_running "$stub"; then
+      i=1
+      kill -KILL "$stub" 2>/dev/null || true
+    fi
+    [ "$rc" -eq 251 ] || fail "completed shard did not return 251: $(< "$tmp/output")"
+    [ "$i" -eq 1 ] || fail "completed shard's process group was swept after exit 251"
+    pass "a completed local shard is not swept after exit 251"
+    return
+  elif [ "$scenario" = worker-death ]; then
+    kill -KILL "$worker" || fail "could not kill the lint fixture worker"
+  else
+    owner_group=$(ps -o pgid= -p "$owner" | tr -d '[:space:]')
+    test_group=$(ps -o pgid= -p "$$" | tr -d '[:space:]')
+    if [ "$owner_group" != "$owner" ] || [ -z "$test_group" ] || [ "$owner_group" = "$test_group" ]; then
+      kill -TERM "$owner" 2>/dev/null || true
+      wait "$owner" 2>/dev/null || true
+      fail "lint owner is not the leader of an isolated fixture process group"
+    fi
+    kill -KILL -- "-$owner_group" || fail "could not kill the lint fixture process group"
+  fi
+  for ((i = 0; i < 500; i++)); do
+    if ! fm_lint_process_running "$worker" && ! fm_lint_process_running "$stub"; then
+      rc=0
+      wait "$owner" 2>/dev/null || rc=$?
+      if [ "$scenario" = owner-death ]; then
+        [ -f "$tmp/grace" ] || fail "ShellCheck did not survive TERM for the configured grace (1s, with 250ms tolerance)"
+        pass "the detached watchdog escalates after the lint owner dies"
+      else
+        [ "$rc" -eq 2 ] || fail "missing shard result did not fail lint with exit 2"
+        assert_contains "$(< "$tmp/output")" 'worker produced no result' "lint did not report the missing shard result"
+        pass "a local worker killed before publishing its result leaves no ShellCheck running"
+      fi
+      return
+    fi
+    sleep 0.01
+  done
+  kill -KILL "$stub" "$worker" 2>/dev/null || true
+  wait "$owner" 2>/dev/null || true
+  fail "$scenario left the worker or ShellCheck alive"
 }
 
 test_root_deadline_names_the_root_and_reaps_the_tree() {
@@ -2301,6 +2482,9 @@ test_ignores_ambient_shellcheck_opts
 test_clean_fixture_passes
 test_jobs_are_deterministic_and_complete
 test_worker_trees_stop_on_signal
+test_local_worker_cleanup owner-death
+test_local_worker_cleanup worker-death
+test_local_worker_cleanup completed
 test_root_deadline_names_the_root_and_reaps_the_tree
 test_root_memory_limit_reports_a_named_death
 test_memory_failure_retries_without_external_sources
@@ -2319,10 +2503,11 @@ test_explicit_path_bypasses_changed_logic
 test_zero_changed_files_exits_clean
 test_list_files_respects_changed_mode
 test_changed_mode_drops_external_sources_and_excludes_cross_file_codes
+test_local_tooling_and_helper_edits_stay_changed_only
 test_changed_mode_invokes_shellcheck_once_per_root
 test_ci_keeps_external_sources_without_local_exclusions
 test_main_branch_keeps_external_sources
-test_merge_base_less_keeps_external_sources
+test_missing_merge_base_refuses_before_shellcheck
 test_explicit_path_keeps_external_sources
 test_fast_mode_on_a_local_branch_keeps_source_following
 test_changed_mode_hides_cross_file_codes_that_ci_still_sees

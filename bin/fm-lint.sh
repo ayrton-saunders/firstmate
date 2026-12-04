@@ -7,13 +7,8 @@
 # both use this owner without duplicating lint configuration.
 # The explicit --fast mode is local-only and disables ShellCheck's extended
 # dataflow analysis while preserving ordinary shell lint checks and source
-# following. CI, main, and merge-base-less runs attempt --norc
-# --external-sources with full dataflow for each canonical root. An ordinary
-# local branch (changed-file mode, including the no-mistakes lint step) drops
-# --external-sources, keeps dataflow, and excludes SC1091, SC2034, SC2153,
-# and SC2329, the codes that need library context. CI checks those codes
-# on source-following attempts (see the memory fallback below). Explicit
-# paths attempt --external-sources with the selected dataflow mode.
+# following. Source-following attempts use --norc --external-sources and check
+# the codes that need library context (see the memory fallback below).
 # Tests stop source analysis at imported production modules because CI analyzes
 # every production shell separately as a canonical, source-aware root.
 # The default (no explicit-path) path also runs bin/fm-lint-workflows.sh so a
@@ -22,12 +17,10 @@
 #
 # With no explicit paths, the file set and source-following posture depend
 # on context:
-#   - In CI without --changed, on the main branch, or when no merge-base
-#     against origin/main (or local main) can be found, it lints the full
-#     canonical set: bin/*.sh bin/backends/*.sh tests/*.sh, with
-#     --external-sources and full dataflow first. Main-push CI and any run
-#     that changes lint tooling keep this full gate; memory failures may take
-#     the narrower retry below.
+#   - In CI without --changed, on main without --changed, or with --partition
+#     alone, selection starts from the full canonical set: bin/*.sh
+#     bin/backends/*.sh tests/*.sh. These modes follow sources and use full
+#     dataflow unless --fast is requested on local main.
 #   - --changed (CI pull requests) lints only the canonical-set files changed
 #     since the merge-base, still with --external-sources and full dataflow, so
 #     the PR gate stays source-aware on the files it checks. If a lint-definition
@@ -35,16 +28,20 @@
 #     fm-lint-workflows.sh, a pinned installer, or fm-timeout-lib.sh), or a
 #     changed, deleted, or renamed file is sourced by another canonical script
 #     (via `# shellcheck source=` on the merge-base tree), selection upgrades
-#     to the full canonical set.
-#   - Otherwise (an ordinary local branch with a real merge-base) it lints
-#     only the canonical-set files changed since that merge-base, including
-#     uncommitted local edits, via plain local `git diff` (no network, no
-#     `gh`). That local pass drops --external-sources and excludes SC1091,
-#     SC2034, SC2153, and SC2329. A branch with zero matching changed files
-#     skips ShellCheck and prints a "no changed lint targets" note, then
-#     still runs the backend-purity check and validates workflows.
-# Explicit paths always bypass this file-set selection and lint exactly the
-# given paths, matching the same config, without the workflow YAML check.
+#     to the full canonical set. --fast uses the same promotion rules but
+#     disables extended analysis.
+#   - Otherwise (including a detached local gate checkout), the default
+#     selects only changed canonical roots even if lint tooling or a sourced
+#     helper changed. It includes uncommitted edits via local `git diff` (no
+#     network or `gh`), keeps full dataflow, drops --external-sources, and
+#     excludes SC1091, SC2034, SC2153, and SC2329. With no changed roots it
+#     skips analysis but still runs the backend-purity and workflow checks.
+# Changed-file selection needs a merge-base with origin/main (local main
+# only if origin/main is unavailable). If none exists, lint and --list-files
+# exit 2 before invoking ShellCheck; fetch or deepen the base history rather
+# than expecting a full lint fallback.
+# Explicit paths bypass selection, follow sources with the selected dataflow
+# mode, and skip the workflow YAML check.
 # Explicit core bin/ and bin/backends/ scripts still receive the
 # backend-purity check. The backend-purity check rejects direct Beads CLI
 # invocations in the core bin/ and bin/backends/ scripts so every configured
@@ -79,8 +76,11 @@
 # BEFORE any root starts; when either check fails the run refuses with a
 # named error, so a required-bounds run never lints uncapped. Without
 # FM_LINT_REQUIRE_BOUNDS (a local developer lint, where hosts like macOS
-# cannot apply the address-space limit at all) each root still runs in its
-# own ShellCheck process with identical diagnostics, just unbounded.
+# cannot apply the address-space limit at all) each root runs without a deadline
+# or memory limit. The detached Perl watchdog supervises each local worker
+# group for cancellation and incomplete shards (see fm_exec_owned in
+# bin/fm-timeout-lib.sh). tests/fm-lint.test.sh covers local selection and
+# cleanup when the lint owner's process group is killed.
 #
 # If a source-following root exits with a memory failure, it is retried once
 # without --external-sources under the same memory limit and only the time
@@ -134,9 +134,8 @@ SELF="$SELF_DIR/fm-lint.sh"
 ROOT="$(cd "$SELF_DIR/.." && pwd -P)"
 cd "$ROOT" || exit 1
 
-# The sibling timeout library supplies the shared group-kill watchdog that
-# bounds each root when FM_LINT_REQUIRE_BOUNDS=1 requires it; without the
-# library a required-bounds run refuses in preflight rather than lint uncapped.
+# The sibling timeout library supplies the shared group-kill watchdog for
+# bounded roots and for local workers whose lint owner can disappear.
 if [ -r "$SELF_DIR/fm-timeout-lib.sh" ]; then
   # shellcheck source=bin/fm-timeout-lib.sh
   . "$SELF_DIR/fm-timeout-lib.sh"
@@ -404,7 +403,7 @@ fm_lint_worker() {  # <manifest> <output-dir> <shard-index>
   return "$rc"
 }
 
-# Private subprocess mode used only by the bounded parent above.
+# Private subprocess mode used by the lint owner.
 if [ "${1:-}" = "--internal-worker" ]; then
   [ "${FM_LINT_INTERNAL:-}" = 1 ] || {
     printf 'fm-lint.sh: --internal-worker is private to the lint owner.\n' >&2
@@ -823,8 +822,7 @@ fi
 
 # fm_lint_changed_base_ref prints the ref to diff the working branch against:
 # the local origin/main tracking ref when present, else local main. Returns
-# nonzero when neither is resolvable, which the caller treats as "no
-# merge-base found" and falls back to a full lint.
+# nonzero when neither is resolvable.
 fm_lint_changed_base_ref() {
   if git rev-parse --verify -q origin/main >/dev/null 2>&1; then
     printf 'origin/main\n'
@@ -980,27 +978,27 @@ else
   if [ "$FORCE_CHANGED" -eq 1 ]; then
     want_changed=1
   elif [ -z "$PARTITION" ] && [ "${GITHUB_ACTIONS:-}" != true ] && [ "${CI:-}" != true ] \
-    && command -v git >/dev/null 2>&1 \
-    && git rev-parse --is-inside-work-tree >/dev/null 2>&1 \
     && [ "$(git rev-parse --abbrev-ref HEAD 2>/dev/null)" != main ]; then
     want_changed=1
   fi
   if [ "$want_changed" -eq 1 ]; then
     base_ref=$(fm_lint_changed_base_ref) || base_ref=
     [ -z "$base_ref" ] || merge_base=$(git merge-base "$base_ref" HEAD 2>/dev/null) || merge_base=
-    if [ -n "$merge_base" ]; then
+    if [ -z "$merge_base" ]; then
+      printf 'fm-lint.sh: changed-file lint needs a merge-base against %s; %s\n' \
+        "${base_ref:-origin/main or main}" \
+        'fetch origin/main with shared history (deepen a shallow checkout if needed), or provide local main if origin/main is unavailable.' >&2
+      exit 2
+    fi
+    full_lint=0
+    if [ "$FORCE_CHANGED" -eq 1 ] || [ "$FAST" -eq 1 ]; then
       if fm_lint_definition_changed "$merge_base"; then
         printf 'fm-lint.sh: lint definition files changed; using full canonical lint\n' >&2
         full_lint=1
       elif fm_lint_sourced_helper_changed "$merge_base"; then
         printf 'fm-lint.sh: a sourced helper changed; using full canonical lint\n' >&2
         full_lint=1
-      else
-        full_lint=0
       fi
-    elif [ "$FORCE_CHANGED" -eq 1 ]; then
-      printf 'fm-lint.sh: --changed needs a merge-base against origin/main or main.\n' >&2
-      exit 2
     fi
   fi
 
@@ -1187,6 +1185,9 @@ if [ "$ROOT_COUNT" -gt 0 ] && [ "${FM_LINT_REQUIRE_BOUNDS:-0}" = 1 ]; then
     printf 'fm-lint.sh: refusing to lint uncapped under FM_LINT_REQUIRE_BOUNDS=1.\n' >&2
     exit 2
   fi
+elif [ "$ROOT_COUNT" -gt 0 ] && ! declare -F fm_exec_owned >/dev/null 2>&1; then
+  printf 'fm-lint.sh: bin/fm-timeout-lib.sh is required for local worker cleanup.\n' >&2
+  exit 2
 fi
 
 PROGRESS=0
@@ -1201,14 +1202,19 @@ fm_lint_cleanup() {
   local pid
   for pid in "${ACTIVE_PIDS[@]:-}"; do
     [ -n "$pid" ] || continue
-    kill -TERM -- "-$pid" 2>/dev/null || true
+    if [ "$BOUND_MECH" != none ]; then
+      kill -TERM -- "-$pid" 2>/dev/null || true
+    fi
     kill -TERM "$pid" 2>/dev/null || true
   done
-  for pid in "${ACTIVE_PIDS[@]:-}"; do
-    [ -n "$pid" ] || continue
-    kill -KILL -- "-$pid" 2>/dev/null || true
-    kill -KILL "$pid" 2>/dev/null || true
-  done
+  # Local PIDs are watchdogs: let them forward TERM and reap their groups.
+  if [ "$BOUND_MECH" != none ]; then
+    for pid in "${ACTIVE_PIDS[@]:-}"; do
+      [ -n "$pid" ] || continue
+      kill -KILL -- "-$pid" 2>/dev/null || true
+      kill -KILL "$pid" 2>/dev/null || true
+    done
+  fi
   for pid in "${ACTIVE_PIDS[@]:-}"; do
     [ -n "$pid" ] && wait "$pid" 2>/dev/null || true
   done
@@ -1327,7 +1333,7 @@ fi
 
 fm_lint_run_worker() {  # <worker-index>
   local worker_index=$1 manifest timing
-  local -a worker_env
+  local -a worker_env worker_cmd
   manifest="$TMP_ROOT/manifest.$worker_index"
   timing="$TMP_ROOT/timing.$worker_index"
   worker_env=(
@@ -1345,23 +1351,20 @@ fm_lint_run_worker() {  # <worker-index>
     FM_LINT_SHELLCHECK="$SHELLCHECK_BIN"
     FM_LINT_PERL_BIN="$PERL_BIN"
   )
+  worker_cmd=(env "${worker_env[@]}" "${BASH:-bash}" "$SELF" --internal-worker "$manifest" "$OUTPUT_DIR" "$worker_index")
   if [ -n "$TELEMETRY" ] && [ -x /usr/bin/time ]; then
     if [ "$(uname)" = Darwin ]; then
-      exec "$PERL_BIN" -e 'setpgrp(0, 0) or die "setpgrp: $!"; exec @ARGV or die "exec: $!"' \
-        /usr/bin/time -lp -o "$timing" \
-        env "${worker_env[@]}" \
-        "${BASH:-bash}" "$SELF" --internal-worker "$manifest" "$OUTPUT_DIR" "$worker_index"
+      worker_cmd=(/usr/bin/time -lp -o "$timing" "${worker_cmd[@]}")
     else
-      exec "$PERL_BIN" -e 'setpgrp(0, 0) or die "setpgrp: $!"; exec @ARGV or die "exec: $!"' \
-        /usr/bin/time -f 'wall_seconds=%e\nuser_seconds=%U\nsystem_seconds=%S\nmax_rss_kib=%M' -o "$timing" \
-        env "${worker_env[@]}" \
-        "${BASH:-bash}" "$SELF" --internal-worker "$manifest" "$OUTPUT_DIR" "$worker_index"
+      worker_cmd=(/usr/bin/time -f 'wall_seconds=%e\nuser_seconds=%U\nsystem_seconds=%S\nmax_rss_kib=%M' -o "$timing" "${worker_cmd[@]}")
     fi
   else
     [ -z "$TELEMETRY" ] || printf 'timing_unavailable=1\n' > "$timing"
-    exec "$PERL_BIN" -e 'setpgrp(0, 0) or die "setpgrp: $!"; exec @ARGV or die "exec: $!"' \
-      env "${worker_env[@]}" \
-      "${BASH:-bash}" "$SELF" --internal-worker "$manifest" "$OUTPUT_DIR" "$worker_index"
+  fi
+  if [ "$BOUND_MECH" = none ]; then
+    fm_exec_owned "$ROOT_GRACE" "$$" "$OUTPUT_DIR/shard.$worker_index.rc" "${worker_cmd[@]}"
+  else
+    exec "$PERL_BIN" -e 'setpgrp(0, 0) or die "setpgrp: $!"; exec @ARGV or die "exec: $!"' "${worker_cmd[@]}"
   fi
 }
 
