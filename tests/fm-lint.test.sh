@@ -1416,9 +1416,11 @@ test_missing_shellcheck_fails_closed() {
 test_rejects_wrong_shellcheck_version() {
   # Version-independent: a fake shellcheck reporting a different version must be
   # refused before any lint, proving local and CI cannot silently diverge.
-  local tmp fakebin out rc
+  local tmp fakebin fixture out rc
   tmp=$(fm_test_tmproot fm-lint-ver)
   fakebin=$(fm_fakebin "$tmp")
+  fixture="$tmp/good.sh"
+  printf '#!/usr/bin/env bash\ntrue\n' > "$fixture"
   cat > "$fakebin/shellcheck" <<'SH'
 #!/usr/bin/env bash
 if [ "$1" = "--version" ]; then
@@ -1429,7 +1431,7 @@ exit 0
 SH
   chmod +x "$fakebin/shellcheck"
   rc=0
-  out=$(PATH="$fakebin:$PATH" "$LINT" 2>&1) || rc=$?
+  out=$(PATH="$fakebin:$PATH" "$LINT" "$fixture" 2>&1) || rc=$?
   [ "$rc" -ne 0 ] || fail "fm-lint.sh accepted a shellcheck version other than the pin"$'\n'"$out"
   assert_contains "$out" "$REQUIRED" "fm-lint.sh did not name the required version on mismatch"
   assert_contains "$out" "0.9.9" "fm-lint.sh did not report the resolved (wrong) version"
@@ -1752,7 +1754,7 @@ fm_lint_process_running() {
 }
 
 test_local_worker_stops_on_owner_death() {
-  local tmp fakebin root owner worker stub i
+  local tmp fakebin root owner owner_group test_group worker stub i
   tmp=$(fm_test_tmproot fm-lint-owner-death)
   fakebin=$(fm_fakebin "$tmp")
   root="$tmp/good.sh"
@@ -1770,6 +1772,7 @@ SH
   chmod +x "$fakebin/shellcheck"
   PATH="$fakebin:$PATH" TMPDIR="$tmp" FM_TEST_PID_FILE="$tmp/pids" \
     FM_LINT_REQUIRE_BOUNDS=0 FM_LINT_ROOT_GRACE=1 FM_LINT_JOBS=1 \
+    perl -MPOSIX=setpgid -e 'setpgid(0, 0) or die "setpgid: $!"; exec @ARGV or die "exec: $!"' \
     "$LINT" --telemetry "$tmp/lint.tsv" "$root" > "$tmp/output" 2>&1 &
   owner=$!
   for ((i = 0; i < 500; i++)); do
@@ -1783,17 +1786,24 @@ SH
     wait "$owner" 2>/dev/null || true
     fail "local ShellCheck stub did not start: $(< "$tmp/output")"
   fi
-  kill -KILL "$owner"
+  owner_group=$(ps -o pgid= -p "$owner" | tr -d '[:space:]')
+  test_group=$(ps -o pgid= -p "$$" | tr -d '[:space:]')
+  if [ "$owner_group" != "$owner" ] || [ -z "$test_group" ] || [ "$owner_group" = "$test_group" ]; then
+    kill -TERM "$owner" 2>/dev/null || true
+    wait "$owner" 2>/dev/null || true
+    fail "lint owner is not the leader of an isolated fixture process group"
+  fi
+  kill -KILL -- "-$owner_group" || fail "could not kill the lint fixture process group"
   wait "$owner" 2>/dev/null || true
   for ((i = 0; i < 500; i++)); do
     if ! fm_lint_process_running "$worker" && ! fm_lint_process_running "$stub"; then
-      pass "Killing the unbounded lint owner stops the worker and a TERM-resistant ShellCheck"
+      pass "Killing the lint owner's process group stops the worker and a TERM-resistant ShellCheck"
       return
     fi
     sleep 0.01
   done
   kill -KILL "$stub" "$worker" 2>/dev/null || true
-  fail "killing the unbounded lint owner left its worker or ShellCheck alive"
+  fail "killing the lint owner's process group left its worker or ShellCheck alive"
 }
 
 test_root_deadline_names_the_root_and_reaps_the_tree() {
