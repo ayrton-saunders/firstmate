@@ -210,6 +210,23 @@ jq -e '.schema == "fm-secondmate-home-summary.v1"' \
   || fail "large secondmate home-summary was not published"
 pass "large backlog snapshots and home-summary publication stay within exec limits"
 
+# The notes alone exceed Linux MAX_ARG_STRLEN in a single secondmate's row.
+fm_write_secondmate_meta "$LARGE_HOME/state/decision-child.meta" \
+  "$TMP_ROOT/decision-child" "fmtest:fm-decision-child" firstmate claude
+large_note=$(printf '%0800d' 0)
+[ "$((200 * ${#large_note}))" -gt 131072 ] \
+  || fail "open decision notes did not exceed the per-argument limit"
+for i in $(seq 1 200); do
+  printf 'needs-decision [key=decision-%s]: %s\n' "$i" "$large_note"
+done > "$LARGE_HOME/state/decision-child.status"
+PATH="$FAKEBIN:$PATH" FM_ROOT_OVERRIDE="$ROOT" FM_HOME="$LARGE_HOME" \
+  FM_SNAPSHOT_NOW="$NOW_TWO" FM_SNAPSHOT_NOW_EPOCH="$EPOCH_TWO" \
+  "$WRITER" || fail "home-summary writer failed for a large open-decision set"
+jq -e --arg now "$NOW_TWO" '.generated == $now and .counts.decisions_open == 200' \
+  "$LARGE_HOME/state/home-summary.json" >/dev/null \
+  || fail "published home summary did not count all 200 open decisions"
+pass "large open-decision sets publish without argument transport"
+
 mkdir -p "$STATELESS_HOME/data" "$STATELESS_HOME/config" \
   "$STATELESS_HOME/projects"
 printf '%s\n' '## In flight' '' '## Queued' '' '## Done' \
@@ -513,6 +530,87 @@ grep -F 'refresh exceeded its 1-second deadline' \
   "$HOME_DIR/state/.home-summary-refresh.log" >/dev/null \
   || fail "publication validation timeout was not logged"
 pass "best-effort refresh bounds validation and publication"
+
+COOLDOWN_HOME="$TMP_ROOT/cooldown-home"
+mkdir -p "$COOLDOWN_HOME/state" "$COOLDOWN_HOME/data" "$COOLDOWN_HOME/config" \
+  "$COOLDOWN_HOME/projects"
+cp "$CADENCE_HOME/AGENTS.md" "$COOLDOWN_HOME/AGENTS.md"
+cp "$CADENCE_HOME/data/backlog.md" "$COOLDOWN_HOME/data/backlog.md"
+printf 'cooldown\n' > "$COOLDOWN_HOME/.fm-secondmate-home"
+cooldown_log="$COOLDOWN_HOME/state/.home-summary-refresh.log"
+cooldown_interval=5
+cooldown_error='refresh exceeded its 4-second deadline'
+cooldown_status="$COOLDOWN_HOME/state/cooldown-task.status"
+cat > "$HANGBIN/crew-state" <<'SH'
+#!/usr/bin/env bash
+printf '%s\n' 'state: working · source: run-step · validating (running)'
+SH
+chmod +x "$HANGBIN/crew-state"
+PATH="$HANGBIN:$FAKEBIN:$PATH" FM_TEST_REAL_JQ="$REAL_JQ" \
+  FM_CREW_STATE_BIN="$HANGBIN/crew-state" \
+  FM_ROOT_OVERRIDE="$ROOT" FM_HOME="$COOLDOWN_HOME" \
+  FM_SNAPSHOT_NOW="$NOW_ONE" FM_SNAPSHOT_NOW_EPOCH="$EPOCH_ONE" \
+  FM_POLL=1 FM_HOME_SUMMARY_INTERVAL="$cooldown_interval" FM_HOME_SUMMARY_TIMEOUT=4 \
+  FM_SIGNAL_GRACE=0 FM_CHECK_INTERVAL=9999999 FM_HEARTBEAT=9999999 \
+  "$WATCH" > "$TMP_ROOT/cooldown-watch.out" 2> "$TMP_ROOT/cooldown-watch.err" &
+WATCH_PID=$!
+i=0
+while ! grep -Fq "$cooldown_error" "$cooldown_log" 2>/dev/null; do
+  kill -0 "$WATCH_PID" 2>/dev/null && [ "$i" -lt 200 ] \
+    || fail "the cooldown watcher did not log its first failed refresh"
+  sleep 0.1
+  i=$((i + 1))
+done
+first_failure=$(python3 -c 'import os,sys; print(int(os.stat(sys.argv[1]).st_mtime))' "$cooldown_log")
+while :; do
+  processes=$(ps -A -o pid= -o ppid=) || fail "could not inspect the cooldown watcher's children"
+  children=$(awk -v watcher="$WATCH_PID" '$2 == watcher { printf "%s%s", sep, $1; sep = "," }' <<< "$processes")
+  [ -n "$children" ] || break
+  commands=$(ps -ww -p "$children" -o ppid= -o command= 2>/dev/null)
+  if ! awk -v watcher="$WATCH_PID" '
+    $1 == watcher && /\/fm-home-summary-refresh\.sh --best-effort$/ { running = 1 }
+    END { exit !running }
+  ' <<< "$commands"; then
+    break
+  fi
+  [ "$(date +%s)" -lt "$((first_failure + cooldown_interval))" ] \
+    || fail "the first refresh did not exit during cooldown"
+  sleep 0.1
+done
+[ "$(date +%s)" -lt "$((first_failure + cooldown_interval))" ] \
+  || fail "the first refresh exited too late to exercise cooldown"
+printf 'working: validation is still running\n' >> "$cooldown_status"
+while ! grep -Fq "absorbed benign signal: $cooldown_status" "$COOLDOWN_HOME/state/.watch-triage.log" 2>/dev/null; do
+  kill -0 "$WATCH_PID" 2>/dev/null && [ "$(date +%s)" -lt "$((first_failure + cooldown_interval))" ] \
+    || fail "the watcher did not process the status append during cooldown"
+  sleep 0.1
+done
+[ "$(date +%s)" -lt "$((first_failure + cooldown_interval))" ] \
+  || fail "the watcher processed the status append too late to exercise cooldown"
+i=0
+while [ "$(grep -Fc "$cooldown_error" "$cooldown_log")" -lt 2 ]; do
+  kill -0 "$WATCH_PID" 2>/dev/null && [ "$i" -lt 220 ] \
+    || fail "the cooldown watcher did not retry while the fault remained active"
+  sleep 0.1
+  i=$((i + 1))
+done
+retry_started=$(jq -Rse 'split("\n")[1] | split(" ")[0] | ltrimstr("[") | rtrimstr("]") | fromdateiso8601' "$cooldown_log")
+retry_delay=$((retry_started - first_failure))
+[ "$retry_delay" -ge "$cooldown_interval" ] && [ "$retry_delay" -le "$((cooldown_interval + 4))" ] \
+  || fail "the watcher retried after ${retry_delay}s with a ${cooldown_interval}s cooldown"
+rm -f "$HANGBIN/jq"
+i=0
+while ! jq -e --arg now "$NOW_ONE" '.generated == $now' \
+  "$COOLDOWN_HOME/state/home-summary.json" >/dev/null 2>&1; do
+  kill -0 "$WATCH_PID" 2>/dev/null && [ "$i" -lt 200 ] \
+    || fail "the cooldown watcher did not publish after recovery"
+  sleep 0.1
+  i=$((i + 1))
+done
+kill "$WATCH_PID" >/dev/null 2>&1 || true
+wait "$WATCH_PID" >/dev/null 2>&1 || true
+WATCH_PID=
+pass "watcher backs off on polls and status changes and publishes after recovery"
 
 MKBIN="$TMP_ROOT/mkdir-hangbin"
 REAL_MKDIR=$(command -v mkdir)

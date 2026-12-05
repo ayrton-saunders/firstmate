@@ -4241,25 +4241,32 @@ fi
 # The poll loop owns the liveness beacon below, and fm-guard.sh reads that
 # beacon's freshness as proof that supervision is alive. Publication is a
 # side-band nicety bounded by FM_HOME_SUMMARY_TIMEOUT, but that bound is far
-# larger than one poll and, in a home whose publication keeps failing, it is
-# paid on every poll - so running it inline puts up to a full publication
+# larger than one poll, so running it inline puts up to a full publication
 # deadline between two beacon touches and can starve the guard's grace. Nothing
 # in the poll depends on the ledger, so start it and move on: the beacon keeps
 # advancing no matter how slow the publication is.
 #
 # The trade the detachment makes: a reader can briefly see a ledger that
 # predates the event this poll just surfaced, where the inline call published
-# first. Publication is eventually consistent by design and every reader
-# re-derives current state from the owning home anyway, while beacon freshness
-# is what the whole supervision chain rests on.
+# first. Publication is eventually consistent by design: after a logged
+# failure it can lag longer while the retry cooldown runs. Readers re-derive
+# current state from the owning home, while beacon freshness is what the
+# whole supervision chain rests on.
 HOME_SUMMARY_PID=
 home_summary_refresh_detached() {
+  local failure_log="$STATE/.home-summary-refresh.log"
   if [ -n "$HOME_SUMMARY_PID" ]; then
     if kill -0 "$HOME_SUMMARY_PID" 2>/dev/null; then
       return 0
     fi
     wait "$HOME_SUMMARY_PID" 2>/dev/null || true
     HOME_SUMMARY_PID=
+  fi
+  # A failed attempt appends to the refresh log; wait one interval so a
+  # home that cannot publish is not retried on every poll.
+  if [ -f "$failure_log" ] && [ -s "$failure_log" ] &&
+     [ "$(age_of "$failure_log")" -lt "$HOME_SUMMARY_INTERVAL" ]; then
+    return 0
   fi
   FM_HOME_SUMMARY_IF_IDLE=1 \
     "$SCRIPT_DIR/fm-home-summary-refresh.sh" --best-effort </dev/null >/dev/null 2>&1 &

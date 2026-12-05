@@ -769,8 +769,8 @@ task_json_row() {  # <captured-meta> <id>
   local meta=$1 id=$2 original_meta kind harness mode yolo project worktree home projects spawn_gen branch backend target status_log report_path
   local remote_host remote_root current_file endpoint_file observation_line
   local pr pr_source event_json current_json endpoint_exists agent_alive meta_json status_json report_json worktree_json home_json
-  local last_event_raw current_state current_source pending_decision blocked_event report_present=0 pr_from_status
-  local open_decisions_tsv open_decisions_json
+  local last_event_raw current_state current_source report_present=0 pr_from_status
+  local open_decisions_tsv open_decisions_file
 
   original_meta="$STATE/$id.meta"
   kind=$(meta_value "$meta" kind)
@@ -839,12 +839,12 @@ task_json_row() {  # <captured-meta> <id>
        || { [ "$current_state" = "done" ] || [ "$current_state" = "failed" ]; }; }; then
     open_decisions_tsv=""
   fi
-  open_decisions_json=$(printf '%s' "$open_decisions_tsv" | jq -R -s '
+  # The set can exceed Linux's per-argument limit (128 KiB).
+  open_decisions_file="$SNAPSHOT_TASK_DIR/$id.decisions-json"
+  printf '%s' "$open_decisions_tsv" | jq -R -s -e '
     [ splits("\n") | select(length > 0)
       | (capture("^(?<key>[^\t]*)\t(?<verb>[^\t]*)\t(?<summary>.*)$")?)
-      | select(. != null) ]')
-  pending_decision=$(printf '%s' "$open_decisions_json" | jq 'if any(.[]; .verb == "needs-decision") then 1 else 0 end')
-  blocked_event=$(printf '%s' "$open_decisions_json" | jq 'if any(.[]; .verb == "blocked") then 1 else 0 end')
+      | select(. != null) ]' > "$open_decisions_file" || return 1
 
   endpoint_exists=null
   agent_alive=not_checked
@@ -897,11 +897,9 @@ task_json_row() {  # <captured-meta> <id>
     --argjson worktree_path "$worktree_json" \
     --argjson home_path "$home_json" \
     --argjson endpoint_exists "$endpoint_exists" \
-    --argjson open_decisions "$open_decisions_json" \
-    --argjson pending_decision "$(bool_json "$pending_decision")" \
-    --argjson blocked_event "$(bool_json "$blocked_event")" \
+    --slurpfile decisions "$open_decisions_file" \
     --argjson report_present "$(bool_json "$report_present")" \
-    '{
+    '$decisions[0] as $open_decisions | {
       id:$id,
       kind:$kind,
       harness:($harness // ""),
@@ -928,8 +926,8 @@ task_json_row() {  # <captured-meta> <id>
         observed_at:$observed_at,freshness:"fresh"},
       pr:{url:($pr | if . == "" then null else . end),source:$pr_source,head:($pr_head | if . == "" then null else . end)},
       hints:{
-        pending_decision:$pending_decision,
-        blocked_event:$blocked_event,
+        pending_decision:any($open_decisions[]; .verb == "needs-decision"),
+        blocked_event:any($open_decisions[]; .verb == "blocked"),
         open_decisions:$open_decisions,
         scout_report_present:$report_present,
         last_event_text:$last_event_raw
