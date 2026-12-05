@@ -134,6 +134,7 @@ SH
   cat > "$fakebin/gh" <<'SH'
 #!/usr/bin/env bash
 case "${1:-} ${2:-}" in
+  "pr list") printf '[]\n'; exit 0 ;;
   "pr view") echo "error: pull request not found" >&2 ; exit 1 ;;
 esac
 exit 0
@@ -286,6 +287,8 @@ land_on_origin_main() {
 # Override GitHub lookups to report PR 7 as merged with the supplied head.
 add_gh_pr_merged_for_head() {
   local case_dir=$1 head=$2
+  jq -n '[{number:7,headRefName:"fm/task-x1",headRepository:{name:"repo"},headRepositoryOwner:{login:"example"}}]' \
+    > "$case_dir/pr-list.json"
   cat > "$case_dir/fakebin/gh-axi" <<'SH'
 #!/usr/bin/env bash
 case "${1:-} ${2:-}" in
@@ -299,6 +302,7 @@ SH
   cat > "$case_dir/fakebin/gh" <<SH
 #!/usr/bin/env bash
 case "\${1:-} \${2:-}" in
+  "pr list") cat '$case_dir/pr-list.json'; exit 0 ;;
   "pr view")
     case " \$* " in
       *"state,headRefOid,url"*) printf '%s\t%s\t%s\n' 'MERGED' '$head' 'https://github.com/example/repo/pull/7' ; exit 0 ;;
@@ -1288,6 +1292,8 @@ test_squash_merged_pr_allows_when_head_ancestor_of_pr_head() {
 test_no_pr_recorded_discovers_merged_pr_by_branch_allows() {
   local case_dir rc local_head pr_head
   case_dir=$(make_case no-pr-branch-discovery)
+  git -C "$case_dir/wt" remote add github https://github.com/example/repo.git
+  git -C "$case_dir/wt" config remote.origin.pushurl git@github.com:example/repo.git
   write_meta "$case_dir" no-mistakes ship
   # Reproduces the real false-refusal report exactly, with NO pr=/pr_head=
   # recorded in meta at all (fm-pr-check.sh was never run, e.g. a yolo merge on
@@ -1318,6 +1324,96 @@ test_no_pr_recorded_discovers_merged_pr_by_branch_allows() {
   assert_grep 'https://github.com/example/repo/pull/7' "$case_dir/data/backlog.md" \
     "no-pr-branch-discovery: resolved PR URL was not recorded on completion"
   pass "teardown discovers a merged PR by branch name and tears down when no pr= was ever recorded"
+}
+
+test_branch_discovery_binds_teardown_to_the_publication_base() {
+  local case_dir state head rc expected
+  for state in MERGED OPEN FOREIGN; do
+    case_dir=$(make_case "branch-base-$state")
+    write_meta "$case_dir" no-mistakes ship
+    wt_commit_file "$case_dir" feature.txt unlanded
+    head=$(git -C "$case_dir/wt" rev-parse HEAD)
+    git -C "$case_dir/wt" remote add canonical https://github.com/canonical/repo.git
+    git -C "$case_dir/wt" remote add personal https://github.com/mine/repo.git
+    git -C "$case_dir/wt" config remote.personal.gh-resolved base
+    git -C "$case_dir/wt" config remote.origin.pushurl git@github.com:mine/repo.git
+    cat > "$case_dir/fakebin/gh" <<'SH'
+#!/usr/bin/env bash
+printf '%s\n' "$*" >> "$FM_BOUND_BASE_LOG"
+case "${1:-} ${2:-}" in
+  'pr list')
+    repo=; previous=
+    for arg in "$@"; do
+      [ "$previous" != --repo ] || repo=$arg
+      previous=$arg
+    done
+    if [ "$repo" = github.com/mine/repo ]; then number=7; else number=8; fi
+    printf '[{"number":%s,"headRefName":"fm/task-x1","headRepository":{"name":"repo"},"headRepositoryOwner":{"login":"mine"}}]\n' "$number" ;;
+  'pr view')
+    if [ "$3" = https://github.com/mine/repo/pull/7 ] && [ "$FM_BOUND_BASE_STATE" != FOREIGN ]; then
+      printf '%s\t%s\t%s\n' "$FM_BOUND_BASE_STATE" "$FM_BOUND_BASE_HEAD" https://github.com/mine/repo/pull/7
+    else
+      printf '%s\t%s\t%s\n' MERGED "$FM_BOUND_BASE_HEAD" https://github.com/canonical/repo/pull/8
+    fi ;;
+  *) exit 1 ;;
+esac
+SH
+    chmod +x "$case_dir/fakebin/gh"
+    rc=0
+    GH_REPO=canonical/repo FM_BOUND_BASE_LOG="$case_dir/gh.log" \
+      FM_BOUND_BASE_STATE="$state" FM_BOUND_BASE_HEAD="$head" \
+      run_teardown "$case_dir" > "$case_dir/out" 2> "$case_dir/err" || rc=$?
+    if [ "$state" = MERGED ]; then expected=0; else expected=1; fi
+    expect_code "$expected" "$rc" "$state base binding: $(cat "$case_dir/err")"
+    assert_grep 'pr list --repo github.com/mine/repo ' "$case_dir/gh.log" "teardown discovery must bind its base"
+    assert_grep 'pr view https://github.com/mine/repo/pull/7 ' "$case_dir/gh.log" "teardown must read the discovered number through its full base URL"
+    if [ "$expected" = 1 ]; then
+      assert_refusal_retained_task_state "$case_dir" "$state base binding" "$head"
+    else
+      assert_absent "$case_dir/state/task-x1.meta" "a verified merged personal-base PR must complete teardown"
+    fi
+  done
+  pass 'teardown binds discovery and landing reads to the personal base despite canonical GH_REPO'
+}
+
+test_branch_discovery_requires_unique_publication_head() {
+  local case_dir scenario head rc expected
+  for scenario in two-forks wrong-only ambiguous wrong-ref; do
+    case_dir=$(make_case "branch-head-$scenario")
+    write_meta "$case_dir" no-mistakes ship
+    wt_commit_file "$case_dir" feature.txt hello
+    head=$(git -C "$case_dir/wt" rev-parse HEAD)
+    git -C "$case_dir/wt" remote add github https://github.com/example/repo.git
+    git -C "$case_dir/wt" config remote.origin.pushurl ssh://git@github.com/mine/repo.git
+    add_gh_pr_merged_for_head "$case_dir" "$head"
+    case "$scenario" in
+      two-forks)
+        jq '.[0].headRepositoryOwner.login = "mine" | . = [ (.[0] | .number = 8 | .headRepositoryOwner.login = "other"), .[0]]' \
+          "$case_dir/pr-list.json" > "$case_dir/list-next.json"
+        expected=0 ;;
+      wrong-only)
+        cp "$case_dir/pr-list.json" "$case_dir/list-next.json"
+        expected=1 ;;
+      ambiguous)
+        jq '.[0].headRepositoryOwner.login = "mine" | . + [ (.[0] | .number = 8)]' \
+          "$case_dir/pr-list.json" > "$case_dir/list-next.json"
+        expected=1 ;;
+      wrong-ref)
+        jq '.[0].headRepositoryOwner.login = "mine" | .[0].headRefName = "other-branch"' \
+          "$case_dir/pr-list.json" > "$case_dir/list-next.json"
+        expected=1 ;;
+    esac
+    mv "$case_dir/list-next.json" "$case_dir/pr-list.json"
+    rc=0
+    run_teardown "$case_dir" > "$case_dir/stdout" 2> "$case_dir/stderr" || rc=$?
+    expect_code "$expected" "$rc" "branch-head-$scenario: $(cat "$case_dir/stderr")"
+    if [ "$expected" = 1 ]; then
+      assert_refusal_retained_task_state "$case_dir" "$scenario" "$head"
+    else
+      [ ! -e "$case_dir/state/task-x1.meta" ] || fail 'verified branch PR did not complete teardown'
+    fi
+  done
+  pass 'teardown discovers only a unique exact publication head across forks'
 }
 
 test_squash_merged_pr_allows_replayed_unpushed_patch() {
@@ -6777,6 +6873,8 @@ test_teardown_retains_v1_journal_when_workspace_query_ambiguous
 test_squash_merged_branch_deleted_allows
 test_squash_merged_pr_allows_when_head_ancestor_of_pr_head
 test_no_pr_recorded_discovers_merged_pr_by_branch_allows
+test_branch_discovery_binds_teardown_to_the_publication_base
+test_branch_discovery_requires_unique_publication_head
 test_squash_merged_pr_allows_replayed_unpushed_patch
 test_merged_pr_patch_matching_preserves_indentation
 test_merged_pr_with_later_local_commit_refuses
