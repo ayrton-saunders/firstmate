@@ -190,6 +190,17 @@ test_incoming_signal() { # comment|review|inline
   count=$(wc -l < "$home/state/.wake-queue")
   wake_count=$(awk 'END { print NR }' "$home/state/.wake-queue")
   [ "$wake_count" = 1 ] || fail "new maintainer $type must enqueue exactly one ordinary durable wake"
+  if [ "$type" = comment ]; then
+    fixture="$home/data/delivery/contributions.json"
+    jq '.records[0].notified = []' "$fixture" > "$home/notified-reset.json" || fail 'could not simulate interrupted notification'
+    mv "$home/notified-reset.json" "$fixture"
+    printf '#!/bin/sh\nexit 1\n' > "$home/fakebin/python3"
+    chmod +x "$home/fakebin/python3"
+    registered_checks "$home" >/dev/null
+    jq -e '.records[0] | .notified == [.pending[0].token]' "$fixture" >/dev/null \
+      || fail 'shell-only recovery did not adopt the existing contribution wake'
+    rm -f "$home/fakebin/python3"
+  fi
   registered_checks "$home" >/dev/null
   [ "$(wc -l < "$home/state/.wake-queue")" = "$count" ] || fail 're-poll duplicated an already enqueued event'
   [ "$(awk 'END { print NR }' "$home/state/.wake-queue")" = "$wake_count" ] || fail 're-poll duplicated an already enqueued event'

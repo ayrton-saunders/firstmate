@@ -156,7 +156,7 @@ fallback() { printf '%s\n' "$SESSION" > "$FALLBACK"; }
 # The home no longer needs a watcher. A final result queued as the last source
 # finished (for example an exhausted-quota alert) still needs its model turn.
 settle_idle() {
-  if [ -s "$STATE/.wake-queue" ]; then
+  if fm_wake_has_complete_rows "$STATE/.wake-queue"; then
     record delivering || exit 1
     if deliver 'Firstmate watcher wake: a final result is queued. Run bin/fm-wake-drain.sh first. Handle every presented wake, open decision and unread status, then run its exact WAKE_ACK_REQUIRED command. Supervision has ended; do not run a foreground checkpoint.'; then
       record delivered

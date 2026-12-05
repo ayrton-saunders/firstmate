@@ -971,6 +971,211 @@ _fm_atomic_replace() {
   mv -f -- "$1" "$2"
 }
 
+# Queue writers hold the queue lock through publication and sync. A newline is
+# the row commit boundary; never turn a torn write into a record by joining it
+# to another row (or by letting a line filter add its missing terminator).
+_fm_wake_queue_io() {
+  local lock=$1 owner probe_status
+  shift
+  fm_current_pid owner || return 1
+  if python3 -I -c pass </dev/null >/dev/null 2>&1; then
+    # shellcheck disable=SC2016 # Positional parameters expand in the child Bash.
+    _fm_lock_run_guarded "$lock" "$owner" python3 -I -c '
+import errno
+import os
+import sys
+import tempfile
+
+if os.name != "nt":
+    import fcntl
+
+
+def sync_file(fd):
+    if os.name != "nt" and hasattr(fcntl, "F_FULLFSYNC"):
+        try:
+            fcntl.fcntl(fd, fcntl.F_FULLFSYNC)
+            return
+        except OSError as exc:
+            if exc.errno not in (errno.EINVAL, errno.ENOTSUP, errno.ENOTTY, errno.ENOSYS):
+                raise
+    os.fsync(fd)
+
+
+def sync_dir(fd):
+    try:
+        os.fsync(fd)
+    except OSError as exc:
+        # Directory-entry durability is best effort where fsync is unsupported.
+        if exc.errno not in (errno.EINVAL, errno.ENOTSUP):
+            raise
+
+
+def sync_parent(path):
+    if os.name == "nt":
+        return
+    parent = os.open(os.path.dirname(path) or ".", os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        sync_dir(parent)
+    finally:
+        os.close(parent)
+    if hasattr(fcntl, "F_FULLFSYNC"):
+        sync_path(path)
+
+
+def sync_path(path):
+    with open(path, "r+b" if os.name == "nt" else "rb") as stream:
+        sync_file(stream.fileno())
+
+
+def replace(source, target):
+    sync_path(source)
+    os.replace(source, target)
+    sync_parent(target)
+
+
+def complete_end(stream):
+    end = stream.seek(0, os.SEEK_END)
+    while end:
+        start = max(0, end - 8192)
+        stream.seek(start)
+        newline = stream.read(end - start).rfind(b"\n")
+        if newline >= 0:
+            return start + newline + 1
+        end = start
+    return 0
+
+
+def repair(fd, path):
+    size = os.fstat(fd).st_size
+    if size:
+        with open(path, "rb") as stream:
+            end = complete_end(stream)
+        if end != size:
+            os.ftruncate(fd, end)
+        return end
+    return 0
+
+
+class AppendUncertain(OSError):
+    pass
+
+
+def append(queue, counter, seq):
+    with open(queue, "ab", buffering=0) as stream:
+        fd = stream.fileno()
+        end = repair(fd, queue)
+        sync_file(fd)
+        # Persist the high-water mark before publishing its row, even if
+        # the row is acknowledged and removed before the next append.
+        if os.path.lexists(counter):
+            with open(counter, "ab"):
+                pass
+        counter_fd, name = tempfile.mkstemp(dir=os.path.dirname(counter), prefix=".wake-queue.seq.tmp.")
+        try:
+            with os.fdopen(counter_fd, "wb") as out:
+                out.write(seq.encode("ascii") + b"\n")
+            replace(name, counter)
+        finally:
+            if os.path.exists(name):
+                os.unlink(name)
+        row = sys.stdin.buffer.read()
+        try:
+            if stream.write(row) != len(row):
+                raise OSError("short wake row write")
+            sync_file(fd)
+            sync_parent(queue)
+        except OSError:
+            try:
+                os.ftruncate(fd, end)
+                sync_file(fd)
+            except OSError as exc:
+                raise AppendUncertain(f"wake row rollback is uncertain: {exc}") from exc
+            raise
+
+
+operation, *args, lib, steal = sys.argv[1:]
+status = 1
+try:
+    if operation == "append":
+        append(*args)
+    elif operation == "replace":
+        replace(*args)
+    elif operation == "sync":
+        path, = args
+        sync_path(path)
+        sync_parent(path)
+    status = 0
+except Exception as exc:
+    if isinstance(exc, AppendUncertain):
+        status = 4
+    print(f"wake queue {operation}: {exc}", file=sys.stderr)
+finally:
+    if not os.environ.get("FM_LOCK_GUARDED_WAIT"):
+        os.execvp("bash", ["bash", "-c", ". \"$1\"; fm_lock_release \"$2\"; exit \"$3\"",
+                           "_", lib, steal, str(status)])
+sys.exit(status)
+' "$@"
+    return $?
+  else
+    probe_status=$?
+  fi
+  if [ "$probe_status" -ge 128 ] || [ "${_FM_WAKE_REQUIRE_PYTHON:-0}" = 1 ]; then
+    printf 'wake queue %s: Python startup failed (status %s)\n' "$1" "$probe_status" >&2
+    return "$probe_status"
+  fi
+  [ "$1" != sync ] || return 0
+  _fm_lock_run_guarded "$lock" "$owner" _fm_wake_queue_io_shell "$@"
+}
+
+_fm_wake_queue_io_shell() {
+  local row tmp last
+  case "$1" in
+    append)
+      IFS= read -r row || return 1
+      if [ -s "$2" ]; then
+        last=$(tail -c 1 -- "$2" && printf '.') || return 1
+        if [ "$last" != $'\n.' ]; then
+          tmp=$(mktemp "$2.repair.XXXXXX") || return 1
+          if ! _fm_wake_complete_rows "$2" > "$tmp" || ! _fm_atomic_replace "$tmp" "$2"; then
+            rm -f -- "$tmp"
+            return 1
+          fi
+        fi
+      fi
+      printf '%s\n' "$4" > "$3" && printf '%s\n' "$row" >> "$2" ;;
+    replace) _fm_atomic_replace "$2" "$3" ;;
+  esac
+}
+
+_fm_wake_queue_replace_locked() { # <lock> <staged-file> <queue>
+  _fm_wake_queue_io "$1" replace "$2" "$3" && return 0
+  [ -e "$2" ] && return 1
+  return 2
+}
+
+_fm_wake_complete_rows() (
+  set -o pipefail
+  local queue=${1:-$FM_WAKE_QUEUE} parent
+  if [ ! -e "$queue" ] && [ ! -L "$queue" ]; then
+    fm_dirname_to parent "$queue"
+    [ -x "$parent" ]
+    return
+  fi
+  [ -f "$queue" ] || return 1
+  { cat -- "$queue" && printf '.\n'; } | LC_ALL=C awk 'NR > 1 { print previous } { previous = $0 }'
+)
+
+fm_wake_has_complete_rows() {
+  local present
+  present=$(FM_WAKE_QUEUE="${1:-$FM_WAKE_QUEUE}" _fm_wake_scan_complete_rows 'END { if (NR) print 1 }' 2>/dev/null) || return 0
+  [ -n "$present" ]
+}
+
+_fm_wake_scan_complete_rows() (
+  set -o pipefail
+  _fm_wake_complete_rows | awk "$@"
+)
+
 _fm_recovery_marker_write_locked() {
   # Mint and write with sequential assignments only: two sibling $() on one
   # command is a bash 5.2 parse-error landmine when a CHLD trap is set
@@ -1161,7 +1366,7 @@ _fm_recovery_marker_handling_settled() {
     fm_lock_release "$FM_WAKE_QUEUE_LOCK"
     return 1
   fi
-  if [ -s "$FM_WAKE_QUEUE" ]; then
+  if fm_wake_has_complete_rows; then
     if ! fm_recovery_marker_read "$marker"; then
       fm_lock_release "$lock"
       fm_lock_release "$FM_WAKE_QUEUE_LOCK"
@@ -1242,10 +1447,9 @@ _fm_recovery_marker_arm_check() {
     fm_lock_release "$FM_WAKE_QUEUE_LOCK"
     return 1
   fi
-  # shellcheck disable=SC2034 # Output read by callers after this function returns.
-  [ ! -s "$FM_WAKE_QUEUE" ] || FM_RECOVERY_MARKER_QUEUED=1
+  if fm_wake_has_complete_rows; then FM_RECOVERY_MARKER_QUEUED=1; fi
   if [ ! -e "$marker" ] && [ ! -L "$marker" ]; then
-    if [ -s "$FM_WAKE_QUEUE" ]; then
+    if [ "$FM_RECOVERY_MARKER_QUEUED" = 1 ]; then
       if ! _fm_recovery_marker_write_locked "$marker" downtime "" announced; then
         fm_lock_release "$lock"
         fm_lock_release "$FM_WAKE_QUEUE_LOCK"
@@ -1294,7 +1498,7 @@ _fm_recovery_marker_arm_check() {
       FM_RECOVERY_MARKER_ACTION='recover'
       ;;
     acked:*)
-      if [ -s "$FM_WAKE_QUEUE" ]; then
+      if [ "$FM_RECOVERY_MARKER_QUEUED" = 1 ]; then
         if ! _fm_recovery_marker_write_locked "$marker" downtime "" announced; then
           fm_lock_release "$lock"
           fm_lock_release "$FM_WAKE_QUEUE_LOCK"
@@ -1327,7 +1531,7 @@ _fm_recovery_marker_reopen_announced() {
   fi
   case "$FM_RECOVERY_MARKER_TOKEN" in
     announced:*)
-      if [ -s "$FM_WAKE_QUEUE" ] \
+      if fm_wake_has_complete_rows \
         && ! _fm_recovery_marker_write_locked "$marker" downtime ""; then
         fm_lock_release "$lock"
         fm_lock_release "$FM_WAKE_QUEUE_LOCK"
@@ -1839,6 +2043,23 @@ fm_lock_acquire_wait_bounded() {
   fi
   return "$rc"
 }
+
+_fm_lock_run_guarded() (
+  local lock=$1 owner=$2 steal="$1.steal" steal_deadline=$((SECONDS + 2))
+  shift 2
+  while ! fm_lock_try_acquire_steal_mutex "$steal"; do
+    [ "$SECONDS" -lt "$steal_deadline" ] && [ "$(cat "$lock/pid" 2>/dev/null)" = "$owner" ] || exit 1
+    sleep 0.05
+  done
+  trap 'fm_lock_release "$steal"' EXIT
+  [ "$(cat "$lock/pid" 2>/dev/null)" = "$owner" ] || exit 1
+  export STATE
+  case "$1:$_FM_UNAME" in
+    _fm_wake_queue_io_shell:*) "$@" ;;
+    *:MINGW*|*:MSYS*) FM_LOCK_GUARDED_WAIT=1 "$@" "$FM_WAKE_LIB_DIR/fm-wake-lib.sh" "$steal" ;;
+    *) unset FM_LOCK_GUARDED_WAIT; exec "$@" "$FM_WAKE_LIB_DIR/fm-wake-lib.sh" "$steal" ;;
+  esac
+)
 
 fm_lock_release() {
   local lockdir=$1 pid current ownerdir
@@ -2808,7 +3029,7 @@ fm_wake_clean_field() {
 
 fm_wake_append() {
   local status=0
-  fm_lock_acquire_wait "$FM_WAKE_QUEUE_LOCK"
+  fm_lock_acquire_wait "$FM_WAKE_QUEUE_LOCK" || return 1
   fm_wake_append_locked "$@" || status=$?
   fm_lock_release "$FM_WAKE_QUEUE_LOCK"
   return "$status"
@@ -2821,7 +3042,7 @@ fm_wake_append_guarded() {
   local guard=$1 kind=$2 key=$3 payload=$4 status=0
   shift 4
   declare -F "$guard" >/dev/null || return 2
-  fm_lock_acquire_wait "$FM_WAKE_QUEUE_LOCK"
+  fm_lock_acquire_wait "$FM_WAKE_QUEUE_LOCK" || return 1
   fm_wake_append_locked "$kind" "$key" "$payload" "$guard" "$@" || status=$?
   fm_lock_release "$FM_WAKE_QUEUE_LOCK"
   return "$status"
@@ -2836,6 +3057,7 @@ fm_wake_append_guarded() {
 fm_wake_append_locked() {
   local kind=$1 key=$2 payload=$3 clean_key clean_payload epoch seq seq_file status
   local recovery_marker guard=${4:-}
+  FM_WAKE_APPEND_SEQUENCE=
   shift 3
   [ -z "$guard" ] || shift
   case "$kind" in
@@ -2860,21 +3082,27 @@ fm_wake_append_locked() {
     # outstanding sequence-bound acknowledgement would consume the new row.
     # Compare and print the decimal text, never an awk number: awk floats lose
     # exactness and may format large values in scientific notation.
-    seq=$(awk -F '\t' -v n="$seq" '
+    # shellcheck disable=SC2016 # awk expands its own fields.
+    seq=$(_fm_wake_scan_complete_rows -F '\t' -v n="$seq" '
       function digits(v) { sub(/^0+/, "", v); return v }
       NF >= 5 && $2 ~ /^[0-9]+$/ {
         a = digits($2); b = digits(n)
         if (length(a) > length(b) || (length(a) == length(b) && ("" a) > ("" b))) n = $2
       }
       END { print n }
-    ' "$FM_WAKE_QUEUE" 2>/dev/null || printf '%s\n' "$seq")
-    seq=$((10#$seq + 1))
-    printf '%s\n' "$seq" > "$seq_file" || status=$?
+    ') || status=1
   fi
   if [ "$status" -eq 0 ]; then
-    printf '%s\t%s\t%s\t%s\t%s\n' "$epoch" "$seq" "$kind" "$clean_key" "$clean_payload" >> "$FM_WAKE_QUEUE" || status=$?
+    seq=$((10#$seq + 1))
+    _fm_wake_queue_io "$FM_WAKE_QUEUE_LOCK" append "$FM_WAKE_QUEUE" "$seq_file" "$seq" <<EOF || status=$?
+$epoch	$seq	$kind	$clean_key	$clean_payload
+EOF
+    if [ "$status" -eq 0 ]; then
+      # shellcheck disable=SC2034
+      FM_WAKE_APPEND_SEQUENCE=$seq
+    fi
   fi
-  if [ "$status" -ne 0 ]; then
+  if [ "$status" -ne 0 ] && [ "$status" -ne 4 ]; then
     _fm_wake_append_recovery_restore_locked || true
   else
     FM_WAKE_APPEND_RECOVERY_PREVIOUS_TOKEN=
@@ -2883,27 +3111,28 @@ fm_wake_append_locked() {
   return "$status"
 }
 
-# fm_wake_queued_keys <kind>
-# Print the distinct keys currently queued for <kind>, oldest first. Read under
-# the append lock so a concurrent append is never observed half-written. The
-# durable queue stays the authority: a key appears here exactly while a record
-# for it is queued and unacknowledged, and disappears only after post-handling
-# acknowledgement consumes it.
-fm_wake_queued_keys() {
-  local kind=$1
-  case "$kind" in
-    signal|stale|check|heartbeat) ;;
-    *) printf 'fm_wake_queued_keys: invalid wake kind: %s\n' "$kind" >&2; return 2 ;;
-  esac
-  fm_lock_acquire_wait "$FM_WAKE_QUEUE_LOCK"
-  fm_wake_queued_keys_locked "$kind"
-  fm_lock_release "$FM_WAKE_QUEUE_LOCK"
+fm_wake_ensure_queued() {
+  local status=0
+  fm_lock_acquire_wait "$FM_WAKE_QUEUE_LOCK" || return 2
+  fm_wake_ensure_queued_locked "$@" || status=$?
+  fm_lock_release "$FM_WAKE_QUEUE_LOCK" || return 2
+  return "$status"
+}
+
+fm_wake_ensure_queued_locked() {
+  local kind=$1 key=$2 payload=$3 keys
+  keys=$(fm_wake_queued_keys_locked "$kind") || return 2
+  if grep -Fx -- "$key" <<< "$keys" >/dev/null; then
+    _fm_wake_queue_io "$FM_WAKE_QUEUE_LOCK" sync "$FM_WAKE_QUEUE" || return 2
+    return 1
+  fi
+  fm_wake_append_locked "$kind" "$key" "$payload" || return 2
 }
 
 fm_wake_queued_keys_locked() {
   local kind=$1
-  awk -F '\t' -v kind="$kind" 'NF >= 5 && $3 == kind && !seen[$4]++ { print $4 }' \
-    "$FM_WAKE_QUEUE" 2>/dev/null || true
+  # shellcheck disable=SC2016 # awk expands its own fields.
+  _fm_wake_scan_complete_rows -F '\t' -v kind="$kind" 'NF >= 5 && $3 == kind && !seen[$4]++ { print $4 }'
 }
 
 # fm_wake_queued_carries_locked: 0 iff an unacknowledged queued row of <kind>
@@ -2914,11 +3143,13 @@ fm_wake_queued_keys_locked() {
 # duplicate ledger can drift from what was actually published.
 # <kind> <key> <needle>
 fm_wake_queued_carries_locked() {
-  local kind=$1 key=$2 needle=$3
+  local kind=$1 key=$2 needle=$3 found
   [ -n "$needle" ] || return 1
-  awk -F '\t' -v kind="$kind" -v key="$key" -v needle="$needle" \
-    'NF >= 5 && $3 == kind && $4 == key && index($5, needle) { found = 1; exit }
-     END { exit !found }' "$FM_WAKE_QUEUE" 2>/dev/null
+  # shellcheck disable=SC2016 # awk expands its own fields.
+  found=$(_fm_wake_scan_complete_rows -F '\t' -v kind="$kind" -v key="$key" -v needle="$needle" \
+    'NF >= 5 && $3 == kind && $4 == key && index($5, needle) { found = 1 }
+     END { if (found) print 1 }') || return 2
+  [ -n "$found" ]
 }
 
 fm_wake_secondmate_progress_marker_write() { # <task> <observed-at> <oldest-row-key>
@@ -2999,8 +3230,16 @@ fm_wake_secondmate_stall_receipt_write() { # <task> <row-key>
 }
 
 fm_wake_commit_secondmate_stall_receipts_through() { # <cutoff> [<rows-file>]
-  local cutoff=$1 rows=${2:-} key seq rest epoch task row_key
+  local cutoff=$1 rows=${2:-} key seq rest epoch task row_key keys
+  # shellcheck disable=SC2016 # awk expands its own fields.
+  keys=$(_fm_wake_scan_complete_rows -F '\t' -v cutoff="$cutoff" -v rows="$rows" '
+    BEGIN { if (rows != "") while ((getline line < rows) > 0) owned[line]=1 }
+    NF >= 5 && $2 ~ /^[0-9]+$/ && $2 <= cutoff \
+      && (rows == "" || ($2 in owned)) && $3 == "check" \
+      && $4 ~ /^secondmate-wake-loop-[A-Za-z0-9._-]+-[0-9]+-[0-9]+$/ { print $4 }
+  ') || return 1
   while IFS= read -r key; do
+    [ -n "$key" ] || continue
     seq=${key##*-}
     rest=${key%-*}
     epoch=${rest##*-}
@@ -3011,12 +3250,7 @@ fm_wake_commit_secondmate_stall_receipts_through() { # <cutoff> [<rows-file>]
     case "$task" in ''|*[!A-Za-z0-9._-]*) return 1 ;; esac
     row_key="$epoch-$seq"
     fm_wake_secondmate_stall_receipt_write "$task" "$row_key" || return 1
-  done < <(awk -F '\t' -v cutoff="$cutoff" -v rows="$rows" '
-    BEGIN { if (rows != "") while ((getline line < rows) > 0) owned[line]=1 }
-    NF >= 5 && $2 ~ /^[0-9]+$/ && $2 <= cutoff \
-      && (rows == "" || ($2 in owned)) && $3 == "check" \
-      && $4 ~ /^secondmate-wake-loop-[A-Za-z0-9._-]+-[0-9]+-[0-9]+$/ { print $4 }
-  ' "$FM_WAKE_QUEUE" 2>/dev/null)
+  done <<< "$keys"
 }
 
 fm_wake_restore_queue() {
@@ -3041,18 +3275,24 @@ fm_wake_queue_prune_task() {  # <state> <task-id> [target]
   fm_lock_acquire_wait "$lock" || return 1
   tmp=$(mktemp "$state/.wake-queue.prune.XXXXXX") || { fm_lock_release "$lock"; return 1; }
   chmod 0600 "$tmp" 2>/dev/null || true
-  awk -F '\t' -v task="$task" -v target="$target" -v state="$state" '
+  # shellcheck disable=SC2016 # awk expands its own fields.
+  FM_WAKE_QUEUE="$queue" _fm_wake_scan_complete_rows -F '\t' -v task="$task" -v target="$target" -v state="$state" '
     NF >= 5 {
       if ($3 == "stale" && target != "" && $4 == target) next
       if ($3 == "signal" && ($4 == task || $4 == task ".status" || $4 == task ".turn-ended" || $4 == state "/" task ".status" || $4 == state "/" task ".turn-ended")) next
-      if ($3 == "check" && ($4 == state "/" task ".check.sh" || (index($4, "parked-gate-" task "-") == 1 && index($5, "task=" task " run=") > 0))) next
+      if ($3 == "check" && $4 == state "/" task ".check.sh") next
     }
     { print }
-  ' "$queue" > "$tmp" || { rm -f "$tmp"; fm_lock_release "$lock"; return 1; }
-  if ! _fm_atomic_replace "$tmp" "$queue"; then
+  ' > "$tmp" || { rm -f "$tmp"; fm_lock_release "$lock"; return 1; }
+  local status=0
+  _fm_wake_queue_replace_locked "$lock" "$tmp" "$queue" || status=$?
+  if [ "$status" -ne 0 ]; then
+    if [ "$status" -eq 2 ]; then
+      printf 'wake queue: prune is visible but could not be synced: %s\n' "$queue" >&2
+    fi
     rm -f "$tmp"
     fm_lock_release "$lock"
-    return 1
+    return "$status"
   fi
   fm_lock_release "$lock"
 }
@@ -3143,18 +3383,20 @@ fm_wake_actor_pending_count() {  # <actor> [<rows-file> <owner-file>]
   fi
   if [ "$actor" = branch ]; then
     [ -n "$grant" ] || { printf '0\n'; return 0; }
-    count=$(awk -F '\t' -v seqs="$grant" '
+    # shellcheck disable=SC2016 # awk expands its own fields.
+    count=$(_fm_wake_scan_complete_rows -F '\t' -v seqs="$grant" '
       BEGIN { while ((getline line < seqs) > 0) keep[line] = 1 }
       NF >= 5 && $2 ~ /^[0-9]+$/ && ($2 in keep) { n++ }
       END { print n + 0 }
-    ' "$FM_WAKE_QUEUE") || count=''
+    ') || count=''
   else
-    count=$(awk -F '\t' -v seqs="$grant" '
+    # shellcheck disable=SC2016 # awk expands its own fields.
+    count=$(_fm_wake_scan_complete_rows -F '\t' -v seqs="$grant" '
       BEGIN { if (seqs != "") while ((getline line < seqs) > 0) reserved[line] = 1 }
       NF < 5 || $2 !~ /^[0-9]+$/ { n++; next }
       !($2 in reserved) { n++ }
       END { print n + 0 }
-    ' "$FM_WAKE_QUEUE") || count=''
+    ') || count=''
   fi
   # A queue that exists but cannot be counted (unreadable file, unreadable
   # state/) is not evidence of an empty queue: report a pending row so callers
@@ -3171,10 +3413,11 @@ fm_wake_actor_pending_count() {  # <actor> [<rows-file> <owner-file>]
 # Fails when the queue exists but cannot be read.
 fm_wake_rows_queued() {  # <seq>...
   [ -f "$FM_WAKE_QUEUE" ] || return 0
-  awk -F '\t' -v seqs="$*" '
+  # shellcheck disable=SC2016 # awk expands its own fields.
+  _fm_wake_scan_complete_rows -F '\t' -v seqs="$*" '
     BEGIN { n = split(seqs, list, " "); for (i = 1; i <= n; i++) want[list[i]] = 1 }
     NF >= 5 && $2 ~ /^[0-9]+$/ && ($2 in want) { print $2 }
-  ' "$FM_WAKE_QUEUE"
+  '
 }
 
 # --- signal announcement signatures -----------------------------------------

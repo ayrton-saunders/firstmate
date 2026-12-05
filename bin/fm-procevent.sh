@@ -816,7 +816,7 @@ cmd_register_extension() {
 # config/procevent-publish-once, an identical queued wake makes publication a
 # no-op, while an absent row stays eligible for retry.
 publish_result() {  # <result-file>
-  local result=$1 id seq adapter line status=1 owner_task='' message='' record='' key payload
+  local result=$1 id seq adapter line status=1 owner_task='' message='' record='' key payload queued
   local ring_backend ring_target ring_meta inbox_dir handled_dir pre_existing existing new_record
   id=$(fm_procevent_result_source_id "$result")
   seq=$(fm_procevent_result_sequence "$result")
@@ -910,12 +910,16 @@ EOF
     # queue lock so publishers and drain acknowledgements cannot race, and a
     # duplicate never reopens the recovery episode.
     elif fm_lock_acquire_wait "$FM_WAKE_QUEUE_LOCK"; then
-      if awk -F '\t' -v key="$key" -v payload="$payload" '
+      # shellcheck disable=SC2016 # awk expands its own fields.
+      if queued=$(_fm_wake_scan_complete_rows -F '\t' -v key="$key" -v payload="$payload" '
         $3 == "check" && $4 == key && $5 == payload { found=1 }
-        END { exit !found }
-      ' "$FM_WAKE_QUEUE" 2>/dev/null \
-        || fm_wake_append_locked check "$key" "$payload"; then
-        status=0
+        END { if (found) print 1 }
+      '); then
+        if [ -n "$queued" ]; then
+          _fm_wake_queue_io "$FM_WAKE_QUEUE_LOCK" sync "$FM_WAKE_QUEUE" && status=0
+        elif fm_wake_append_locked check "$key" "$payload"; then
+          status=0
+        fi
       fi
       fm_lock_release "$FM_WAKE_QUEUE_LOCK"
     fi
