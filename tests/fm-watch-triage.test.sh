@@ -2332,62 +2332,103 @@ test_terminal_stale_surfaced() {
   pass "a stale pane sitting on a terminal status is surfaced (queue + exit)"
 }
 
-# --- model safeguard stop: one decision, never a busy absorb or stale loop ---
+# --- model safeguard stop: offline replay of the owned Claude worker hooks ---
+replay_safeguard_hook() {  # <state> <gen> <prompt-id> <hook> <message>
+  local event verb
+  case "$4" in
+    UserPromptSubmit) event=user-prompt-submit; verb=busy ;;
+    StopFailure) event=stop-failure; verb=idle ;;
+    Stop) event=stop; verb=idle ;;
+  esac
+  local options=()
+  [ "$event" = stop ] || options+=(--claude-turn-hook)
+  jq -n --arg hook "$4" --arg prompt "$3" --arg message "$5" \
+    '{session_id:"fecb5854-1922-4a66-ab21-cf24cd4552ca", prompt_id:$prompt,
+      hook_event_name:$hook,last_assistant_message:$message}' | \
+    "$ROOT/bin/fm-busy-event.sh" apply "$1" refused "$verb" --gen "$2" \
+      --source claude-hook --event "$event" "${options[@]}"
+}
+
 test_safeguard_pause_surfaces_once() {
-  local dir state fakebin out capture_file window key pane_hash pid
-  dir=$(make_case "safeguard-pause-${1:-existing}"); state="$dir/state"; fakebin="$dir/fakebin"
-  out="$dir/watch.out"; capture_file="$dir/pane.txt"; window="test:fm-refused"
-  # Captured from installed Claude Code 2.1.327 in a private tmux session with
-  # a loopback API returning stop_reason=refusal, category=cyber to 'say hi'.
-  printf '%s\n' "⏺ API Error: Sonnet 4.6's safeguards flagged this message. Our intentionally broad safeguards allow us to deliver more capabilities faster, but can sometimes flag" \
-    '  legitimate cybersecurity work. Learn more: https://support.claude.com/en/articles/14604842-real-time-cyber-safeguards-on-claude' > "$capture_file"
+  local dir state fakebin out capture window pid gen error initial_sig key_a
+  local prompt_a=ff3efde5-3ae4-4890-994e-7a317de3af61 prompt_b=8b0a33f6-02b2-479b-8fb4-022ef6c26425
+  local prompt_c=2dabb50b-5c39-4e4c-8c66-aa5b67acfeec away=${1:-attended}
+  dir=$(make_case "safeguard-pause-$away"); state="$dir/state"; fakebin="$dir/fakebin"
+  out="$dir/watch.out"; capture="$dir/pane.txt"; window=test:fm-refused
+  error="API Error: Sonnet 4.6's safeguards flagged this message. Learn more: https://support.claude.com/en/articles/14604842-real-time-cyber-safeguards-on-claude"
+  printf '⏺ %s\n' "$error" > "$capture"
   printf 'window=%s\nkind=ship\nharness=claude\n' "$window" > "$state/refused.meta"
-  if [ "${1:-existing}" != absent ]; then
-    printf 'working: reviewing\n' > "$state/refused.status"
-    prime_status_seen "$state" "$state/refused.status"
-  fi
-  key=$(watch_window_key "$window")
-  pane_hash=$(hash_text "$(cat "$capture_file")")
-  printf '%s' "$pane_hash" > "$state/.hash-$key"
-  printf '1\n' > "$state/.count-$key"
-  PATH="$fakebin:$PATH" FM_FAKE_TMUX_WINDOW="$window" FM_FAKE_TMUX_CAPTURE="$capture_file" \
-    FM_FAKE_CREW_STATE='state: working · source: pane · harness busy (busy-record)' \
-    watch_bg "$state" "$fakebin" "$out" env FM_STALE_ESCALATE_SECS=999
+  gen=$("$ROOT/bin/fm-busy-event.sh" arm "$state" refused) || fail 'cannot arm Claude worker'
+  # This due steer predates the refusal. Before the native failure arrives,
+  # the pane alone must stop its retry but must not create a decision.
+  ( . "$ROOT/bin/fm-task-inbox-lib.sh"; fm_task_inbox_write "$state" refused 'old steer' ) >/dev/null || fail 'cannot enqueue steer'
+  PATH="$fakebin:$PATH" FM_FAKE_TMUX_WINDOW="$window" FM_FAKE_TMUX_CAPTURE="$capture" \
+    watch_bg "$state" "$fakebin" "$out" env FM_TASK_INBOX_GRACE_SECS=0
   pid=$!
-  if ! wait_for_exit "$pid" 100; then
-    reap "$pid"; fail "a safeguard-stopped worker was absorbed as still working"
-  fi
-  grep -F 'model safeguard stopped worker; decision required' "$out" >/dev/null \
-    || fail "the safeguard stop was not named: $(cat "$out")"
-  status_open_decisions "$state/refused.status" | cut -f1 | grep -Fx 'model-safeguard-refused' >/dev/null \
-    || fail "the safeguard stop did not open a durable decision"
-  ack_stopped_cycle "$state" || fail "could not acknowledge the safeguard notification"
-  : > "$out"
-  # Incidental pane churn must not create another alert for the same stop.
-  printf '\nDetails: \140[cyber]\140\nMessage ID: msg_fixture\n' >> "$capture_file"
-  PATH="$fakebin:$PATH" FM_FAKE_TMUX_WINDOW="$window" FM_FAKE_TMUX_CAPTURE="$capture_file" \
-    FM_FAKE_CREW_STATE='state: working · source: pane · harness busy (busy-record)' \
-    watch_bg "$state" "$fakebin" "$out" env FM_STALE_ESCALATE_SECS=1
-  pid=$!
-  wait_poll_cycle "$state" "$pid" || { reap "$pid"; fail "same safeguard stop surfaced again"; }
-  [ ! -s "$out" ] || fail "the same stop emitted another notification"
+  wait_poll_cycle "$state" "$pid" || { reap "$pid"; fail 'unbound refusal surfaced'; }
+  [ ! -e "$state/refused.status" ] || fail 'pane-only evidence opened a decision'
+  [ ! -e "$state/refused.inbox/.ring-state" ] || fail 'stopped steer spent a ring attempt'
   reap "$pid"
-  ack_stopped_cycle "$state" || fail "could not acknowledge the intentionally stopped repeat cycle"
-  # A new worker generation at the same endpoint must not inherit suppression.
-  printf 'replacement-generation\n' > "$state/refused.busy-gen"
-  PATH="$fakebin:$PATH" FM_FAKE_TMUX_WINDOW="$window" FM_FAKE_TMUX_CAPTURE="$capture_file" \
-    watch_bg "$state" "$fakebin" "$out" env FM_STALE_ESCALATE_SECS=999
+  ack_stopped_cycle "$state" || fail 'cannot acknowledge stopped unbound cycle'
+
+  [ "$away" != away ] || printf 'away\n' > "$state/.afk"
+  replay_safeguard_hook "$state" "$gen" "$prompt_a" UserPromptSubmit '' || fail 'submit A'
+  replay_safeguard_hook "$state" "$gen" "$prompt_a" StopFailure "$error" || fail 'refuse A'
+  PATH="$fakebin:$PATH" FM_FAKE_TMUX_WINDOW="$window" FM_FAKE_TMUX_CAPTURE="$capture" \
+    watch_bg "$state" "$fakebin" "$out"
   pid=$!
-  wait_for_exit "$pid" 100 || { reap "$pid"; fail "a replacement worker inherited stop suppression"; }
-  grep -F 'model safeguard stopped worker; decision required' "$out" >/dev/null \
-    || fail "the replacement worker stop was not surfaced"
-  [ "$(grep -c '^needs-decision .*key=model-safeguard-refused' "$state/refused.status")" = 1 ] \
-    || fail "the safeguard decision was duplicated"
-  pass "a model safeguard stop overrides stale busy evidence and surfaces once with a durable decision"
+  wait_for_exit "$pid" 100 || { reap "$pid"; fail 'stop A did not wake'; }
+  assert_contains "$(cut -f3- "$state/.wake-queue")" "signal" 'stop A routes as a status signal'
+  assert_contains "$(cut -f3- "$state/.wake-queue")" "needs-decision: $state/refused.status" 'stop A is decision-owned'
+  key_a=$(status_open_decisions "$state/refused.status" | cut -f1)
+  [ -n "$key_a" ] || fail 'stop A did not open a durable decision'
+  ack_stopped_cycle "$state" || fail 'cannot acknowledge stop A'
+
+  # No pane change. B succeeds even if a late callback or sampled screen
+  # still contains A. The same visible error then genuinely stops C.
+  replay_safeguard_hook "$state" "$gen" "$prompt_b" UserPromptSubmit '' || fail 'submit B'
+  replay_safeguard_hook "$state" "$gen" "$prompt_a" StopFailure "$error" || fail 'replay A'
+  ( . "$ROOT/bin/fm-busy-lib.sh"; fm_busy_classify tmux "$window" claude refused "$state" '' ) | \
+    grep -Fxq 'busy claude-hook' || fail 'the late failure settled the newer turn'
+  replay_safeguard_hook "$state" "$gen" "$prompt_b" Stop '' || fail 'settle B'
+  [ "$(status_open_decisions "$state/refused.status" | cut -f1)" = "$key_a" ] || fail 'succeeded B gained a decision'
+  replay_safeguard_hook "$state" "$gen" "$prompt_c" UserPromptSubmit '' || fail 'submit C'
+  replay_safeguard_hook "$state" "$gen" "$prompt_c" StopFailure "$error" || fail 'refuse C'
+  PATH="$fakebin:$PATH" FM_FAKE_TMUX_WINDOW="$window" FM_FAKE_TMUX_CAPTURE="$capture" \
+    watch_bg "$state" "$fakebin" "$out"
+  pid=$!
+  wait_for_exit "$pid" 100 || { reap "$pid"; fail 'stop C did not wake'; }
+  assert_contains "$(cut -f3- "$state/.wake-queue")" "needs-decision: $state/refused.status" 'stop C is independently decision-owned'
+  [ "$(status_open_decisions "$state/refused.status" | awk 'NF { n++ } END { print n+0 }')" = 2 ] || fail 'stop C failed to create its own decision'
+  ack_stopped_cycle "$state" || fail 'cannot acknowledge stop C'
+  rm -f "$state/.afk"
+
+  # Force the attended heartbeat backstop while both decisions remain open.
+  touch "$state/.last-check" "$state/.last-heartbeat"
+  initial_sig=$(file_mtime "$state/.last-heartbeat")
+  PATH="$fakebin:$PATH" FM_FAKE_TMUX_WINDOW="$window" FM_FAKE_TMUX_CAPTURE="$capture" \
+    watch_bg "$state" "$fakebin" "$out" env FM_HEARTBEAT=1
+  pid=$!
+  wait_poll_cycle "$state" "$pid" || { reap "$pid"; fail 'heartbeat duplicated a stop'; }
+  if [ "$(file_mtime "$state/.last-heartbeat")" = "$initial_sig" ]; then
+    wait_poll_cycle "$state" "$pid" || { reap "$pid"; fail 'heartbeat duplicated a stop'; }
+  fi
+  [ "$(file_mtime "$state/.last-heartbeat")" != "$initial_sig" ] || { reap "$pid"; fail 'heartbeat was not exercised'; }
+  [ ! -s "$out" ] || fail 'a surfaced stop woke again'
+  reap "$pid"
+  ack_stopped_cycle "$state" || fail 'cannot acknowledge stopped heartbeat cycle'
+
+  local key_c
+  key_c=$(status_open_decisions "$state/refused.status" | cut -f1 | grep -Fxv "$key_a")
+  [ -n "$key_c" ] || fail 'missing key for C'
+  printf 'resolved [key=%s]: reviewed\n' "$key_c" >> "$state/refused.status"
+  replay_safeguard_hook "$state" "$gen" "$prompt_c" StopFailure "$error" || fail 'replay resolved C'
+  [ "$(status_open_decisions "$state/refused.status" | cut -f1)" = "$key_a" ] || fail 'replay reopened C'
+  pass "safeguard decisions are bound to refused turns and route once ($away)"
 }
 
 test_safeguard_pause_with_no_status() {
-  test_safeguard_pause_surfaces_once absent
+  test_safeguard_pause_surfaces_once away
 }
 
 # --- stale pane, STALE terminal status overridden by an active run: absorbed ---

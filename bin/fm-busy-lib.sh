@@ -1131,50 +1131,110 @@ fm_busy_launch_prompt_parked() {  # <harness>
   esac
 }
 
-# fm_busy_safeguard_pause: a terminal Claude refusal banner, not prose about
-# safeguards. The API-error heading and vendor recovery URL are independent
-# rendered signals; neither alone establishes a stop. Claude's automatic retry
-# notice deliberately does not match. A later user/assistant turn cancels an
-# older banner still visible in scrollback. Refresh vendor evidence with
-# tests/fm-claude-safeguard-live.test.sh; other harnesses have no verified banner.
+# Claude Code stop evidence. Only a native, generation-bound StopFailure can
+# open a keyed decision. The pane fallback can park a worker and protect its
+# inbox, but cannot assign the error to a turn or open a decision.
 fm_busy_safeguard_pause() {  # <harness> <pane-tail>
   case "$1" in claude|claude-*) ;; *) return 1 ;; esac
-  printf '%s\n' "$2" | awk '
-    BEGIN { esc = sprintf("%c", 27) }
+  _fm_busy_claude_refusal pane "$2"
+}
+
+fm_busy_claude_failure_refusal() {  # <StopFailure.last_assistant_message>
+  _fm_busy_claude_refusal hook "$1"
+}
+
+_fm_busy_claude_refusal() {  # <pane|hook> <text>
+  printf '%s\n' "$2" | awk -v mode="$1" '
+    # Allow renderer line breaks inside the exact URL, never same-row spaces.
+    function wrapped_url(url,    i,c,re) {
+      for (i = 1; i <= length(url); i++) {
+        c = substr(url,i,1)
+        if (i > 1 && mode == "pane") re = re "(\n[ \t]*)?"
+        re = re (c == "." ? "[.]" : c)
+      }
+      return "(^|[[:space:]<(\042])" re "[.]?($|[[:space:]>)\042])"
+    }
+    function refusal(text,    words) {
+      words = text
+      gsub(/[[:space:]]/, "", words)
+      return (words ~ /^APIError:[A-Za-z0-9._-]+\047ssafeguardsflaggedthismessage[.(]/ && text ~ cyber) ||
+             (words ~ /^APIError:[A-Za-z0-9._-]+can\047thelpwiththis\.Startanewsessiontocontinue\./ && text ~ aup)
+    }
+    BEGIN {
+      esc = sprintf("%c", 27)
+      cyber = wrapped_url("https://support.claude.com/en/articles/14604842-real-time-cyber-safeguards-on-claude")
+      aup = wrapped_url("https://www.anthropic.com/legal/aup")
+    }
     {
       gsub(esc "\\[[0-?]*[ -/]*[@-~]", "")
       sub(/\r$/, "")
-      if ($0 ~ /^ ? ?(●|⏺|❯)[[:space:]]+[^[:space:]]/) {
-        fenced = 0
-        banner = ""
-        refused = 0
-      }
-      if ($0 ~ /^[[:space:]]*```/) {
-        fenced = !fenced
-        banner = ""
-        refused = 0
-        next
-      }
-      if (fenced) next
-      if ($0 ~ /safeguards stopped the response above .*continuing once with that noted/) {
-        banner = ""
-        refused = 0
-      }
-      if ($0 ~ /^[[:space:]]*((⎿|⏺)[[:space:]]*)?API Error: /) {
-        banner = $0
-        refused = 0
-      } else if (banner != "") {
-        banner = banner " " $0
-      }
-      gsub(/[[:space:]]/, "", banner)
-      if (banner ~ /APIError:[^\n]+\047ssafeguardsflaggedthismessage[.(]/ ||
-          banner ~ /APIError:[^\n]+can\047thelpwiththis\.Startanewsessiontocontinue\./) {
-        if (banner ~ /https:\/\/support\.claude\.com\/en\/articles\/(14604842|15363606|8106465)/ ||
-            banner ~ /https:\/\/www\.anthropic\.com\/legal\/aup/) refused = 1
-      }
+      rows[NR] = $0
     }
-    END { exit !refused }
+    END {
+      if (mode == "hook") {
+        if (rows[1] !~ /^API Error: /) exit 1
+        for (i = 1; i <= NR; i++) banner = banner (i == 1 ? "" : "\n") rows[i]
+        exit !refusal(banner)
+      }
+      # The last divider pair enclosing a composer glyph bounds the draft
+      # and its slash popup. A non-empty transcript prompt above it is a turn.
+      end = NR
+      for (i = 1; i <= NR; i++) {
+        if (rows[i] !~ /^[ \t]*───(─)*[ \t]*$/) continue
+        if (rule && rows[rule + 1] ~ /^[ \t]*❯([[:space:]]|$)/) end = rule - 1
+        rule = i
+      }
+      for (i = 1; i <= end; i++) {
+        row = rows[i]
+        fence_row = row
+        sub(/^[[:space:]]*/, "", fence_row)
+        if (match(fence_row, /^(```+|~~~+)/)) {
+          ch = substr(fence_row, 1, 1)
+          if (!fence) { fence = RLENGTH; fence_char = ch }
+          else if (ch == fence_char && RLENGTH >= fence && substr(fence_row, RLENGTH + 1) ~ /^[[:space:]]*$/) fence = 0
+          banner = ""
+          refused = 0
+          continue
+        }
+        if (fence) continue
+        if (row ~ /^ ? ?(●|⏺|❯)[[:space:]]+[^[:space:]]/ ||
+            row ~ /safeguards stopped the response above .*continuing once with that noted/) {
+          banner = ""
+          refused = 0
+        }
+        if (row ~ /^ ? ?⏺[[:space:]]+API Error: /) {
+          sub(/^ ? ?⏺[[:space:]]+/, "", row)
+          banner = row
+        } else if (row ~ /^[[:space:]]*$/ || row ~ /^[[:space:]]*───/) {
+          banner = ""
+        } else if (banner != "") {
+          banner = banner "\n" row
+        }
+        if (banner != "") refused = refusal(banner)
+      }
+      exit !refused
+    }
   '
+}
+
+# <id>.claude-turn: v1 GEN SESSION.PROMPT active|refused. Only the exact
+# armed generation is readable. fm-busy-event.sh owns it under the busy lock;
+# arm, retire and SessionEnd remove it. Native hold survives pane redraws.
+fm_busy_claude_turn_read() {  # <state-dir> <id>
+  local file="$1/$2.claude-turn" version gen turn phase extra
+  [ -f "$file" ] && [ ! -L "$file" ] || return 1
+  read -r version gen turn phase extra < "$file" || return 1
+  [ "$version" = v1 ] && [ -z "$extra" ] && [ "$gen" = "$(fm_busy_current_gen "$1" "$2")" ] || return 1
+  case "$phase" in active|refused) ;; *) return 1 ;; esac
+  printf '%s %s\n' "$turn" "$phase"
+}
+
+fm_busy_safeguard_stopped() {  # <backend> <harness> <id> <state-dir> <pane-tail>
+  # T3 Code supplies native session state, not the interactive Claude pane.
+  [ "$1" != t3code ] || return 1
+  case "$2" in claude|claude-*) ;; *) return 1 ;; esac
+  case "$(fm_busy_claude_turn_read "$4" "$3")" in *' refused') return 0 ;; esac
+  [ -n "$5" ] && fm_busy_safeguard_pause "$2" "$5"
 }
 
 # fm_busy_classify: semantic classification for a task whose endpoint the
@@ -1188,8 +1248,8 @@ fm_busy_safeguard_pause() {  # <harness> <pane-tail>
 fm_busy_classify() {  # <backend> <target> <harness> <id> <state-dir> [tail40]
   local backend=$1 target=$2 harness=$3 id=$4 state=$5 tail40=${6-}
   local out rc r_state r_source native log
-  # A rendered terminal refusal outranks even a retained busy lifecycle record.
-  if [ -n "$tail40" ] && fm_busy_safeguard_pause "$harness" "$tail40"; then
+  # A native or visible refusal outranks even a retained busy lifecycle record.
+  if fm_busy_safeguard_stopped "$backend" "$harness" "$id" "$state" "$tail40"; then
     printf 'unknown safeguard-pause'
     return 0
   fi

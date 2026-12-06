@@ -2247,7 +2247,7 @@ EOF
   [ ! -s "$state/.subsuper-escalations" ] \
     || fail "the catch-all scan re-escalated an already-surfaced open decision: $(cat "$state/.subsuper-escalations")"
 
-  printf 'needs-decision [key=release]: pick A, C, or D\n' >> "$status_file"
+  printf 'needs-decision [key=second-release]: pick A, C, or D\n' >> "$status_file"
   : > "$state/.subsuper-escalations"
   FM_DAEMON_DIR="$fakebin" FM_STATE_OVERRIDE="$state" FM_ESCALATE_BATCH_SECS=999 \
     handle_durable_wakes fallback "$state" \
@@ -2257,10 +2257,13 @@ EOF
     *"unknown wake:"*) fail "a changed decision-owned wake was labelled unknown: $out" ;;
   esac
   case "$out" in
-    *"needs-decision [key=release]: pick A, C, or D"*) ;;
-    *) fail "a later status change did not re-escalate the decision: $out" ;;
+    *"needs-decision [key=second-release]: pick A, C, or D"*) ;;
+    *) fail "a distinct decision was absorbed while an earlier one remained open: $out" ;;
   esac
 
+  case "$out" in
+    *"needs-decision [key=release]"*) fail "the earlier open decision was presented again: $out" ;;
+  esac
   : > "$state/.subsuper-escalations"
   printf 'working: still going\n' > "$state/ordinary-routine.status"
   FM_STATE_OVERRIDE="$state" handle_wake "signal: $state/ordinary-routine.status" "$state"

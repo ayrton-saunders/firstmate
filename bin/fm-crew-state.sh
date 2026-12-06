@@ -294,7 +294,7 @@ emit_run() {  # <state> <detail> [pr]
   # Preserve the run detail, but do not describe that worker as still working.
   # Terminal delivery results remain authoritative over historical pane text.
   if [ "$1" = working ] && crew_pane_safeguard_pause; then
-    emit parked pane "model safeguard stopped worker; decision required${SEP}$detail"
+    emit parked pane "$(crew_safeguard_note)${SEP}$detail"
   fi
   case "$1" in
     done|failed) [ -z "${3:-}" ] || detail="$detail${SEP}pr=$3" ;;
@@ -462,8 +462,16 @@ crew_pane_safeguard_pause() {
   local tail40
   case "$HARNESS" in claude|claude-*) ;; *) return 1 ;; esac
   [ -n "$BACKEND_TARGET" ] || return 1
-  tail40=$(fm_backend_capture "$TASK_BACKEND" "$BACKEND_TARGET" 40 "$EXPECTED_LABEL" 2>/dev/null) || return 1
-  fm_busy_safeguard_pause "$HARNESS" "$tail40"
+  tail40=$(fm_backend_capture "$TASK_BACKEND" "$BACKEND_TARGET" 40 "$EXPECTED_LABEL" 2>/dev/null) || tail40=''
+  fm_busy_safeguard_stopped "$TASK_BACKEND" "$HARNESS" "$ID" "$STATE" "$tail40"
+}
+
+crew_safeguard_note() {
+  if fm_busy_safeguard_stopped "$TASK_BACKEND" "$HARNESS" "$ID" "$STATE" ''; then
+    printf 'model safeguard stopped worker; automatic delivery held'
+  else
+    printf 'model safeguard stopped worker; no keyed decision without native turn evidence'
+  fi
 }
 
 # --- no-mistakes run lookup (authoritative when a run matches this branch) --
@@ -1623,7 +1631,7 @@ fi
 if [ "$KIND" != secondmate ]; then
   BUSY_VERDICT=$(crew_busy_verdict "$BACKEND_TARGET")
   if [ "$BUSY_VERDICT" = 'unknown safeguard-pause' ]; then
-    emit parked pane "model safeguard stopped worker; decision required"
+    emit parked pane "$(crew_safeguard_note)"
   fi
   case "${BUSY_VERDICT%% *}" in
     busy) emit working pane "harness busy (${BUSY_VERDICT#* })" ;;

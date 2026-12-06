@@ -2724,7 +2724,7 @@ test_no_run_safeguard_pause() {
   FM_FAKE_AXI_STATUS=''
   FM_FAKE_RUNS_LIST=''
   FM_FAKE_BUSY=1
-  FM_FAKE_BUSY_TEXT="API Error: Sonnet 4.6's safeguards flagged this message. Our intentionally broad safeguards allow us to deliver more capabilities faster, but can sometimes flag legitimate cybersecurity work. Learn more: https://support.claude.com/en/articles/14604842-real-time-cyber-safeguards-on-claude"
+  FM_FAKE_BUSY_TEXT="⏺ API Error: Sonnet 4.6's safeguards flagged this message. Our intentionally broad safeguards allow us to deliver more capabilities faster, but can sometimes flag legitimate cybersecurity work. Learn more: https://support.claude.com/en/articles/14604842-real-time-cyber-safeguards-on-claude"
   export FM_FAKE_BUSY_TEXT
   gen=$("$ROOT/bin/fm-busy-event.sh" arm "$d/state" refused)
   "$ROOT/bin/fm-busy-event.sh" apply "$d/state" refused busy --gen "$gen" \
@@ -2733,7 +2733,7 @@ test_no_run_safeguard_pause() {
   out=$(run_crew_state "$d" refused)
   assert_contains "$out" 'state: parked' 'a model safeguard stop needs a decision, not a working verdict'
   assert_contains "$out" 'source: pane' 'the observed safeguard stop is attributed to its pane'
-  assert_contains "$out" 'model safeguard stopped worker; decision required' 'the stopped-turn reason is explicit'
+  assert_contains "$out" 'model safeguard stopped worker; no keyed decision without native turn evidence' 'the pane-only coverage gap is explicit'
   # A persisted running validation record must not conceal this positive stop.
   FM_FAKE_AXI_STATUS="$(run_running fm/refused)"
   out=$(run_crew_state "$d" refused)
@@ -6857,6 +6857,11 @@ test_captured_completed_history() {
   done
   pass 'captured completed status yields to synthetic subsequent development'
 }
+
+if [ -n "${FM_TEST_ONLY:-}" ]; then
+  "$FM_TEST_ONLY"
+  exit
+fi
 
 test_captured_axi_status_shapes
 test_captured_inventory_replay

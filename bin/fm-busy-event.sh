@@ -14,7 +14,12 @@
 #       the old gen are rejected as stale from then on.
 #
 #   apply <state-dir> <id> <busy|idle|unknown> (--gen G | --current-gen)
-#         --source S --event E [--turn-ended] [--expected-seq N]
+#         --source S --event E [--turn-ended] [--expected-seq N] [--claude-turn-hook]
+#       --claude-turn-hook reads owned worker hook JSON from stdin. A main
+#       UserPromptSubmit binds the current session/prompt; a matching terminal
+#       safeguard StopFailure parks it and appends one keyed status event.
+#       Missing identity or message leaves the pane fallback as the only stop
+#       evidence. Do not pass this switch for a secondmate or T3 Code.
 #       Append one lifecycle event: validate the gen against the armed
 #       sidecar, advance seq under the lock, atomically replace the record.
 #       --expected-seq rejects the event under that same lock unless the
@@ -61,7 +66,7 @@ usage() {
   cat >&2 <<'EOF'
 usage:
   fm-busy-event.sh arm <state-dir> <id> [--state busy|idle|unknown] [--source S] [--event E]
-  fm-busy-event.sh apply <state-dir> <id> <busy|idle|unknown> (--gen G | --current-gen) --source S --event E [--turn-ended] [--expected-seq N]
+  fm-busy-event.sh apply <state-dir> <id> <busy|idle|unknown> (--gen G | --current-gen) --source S --event E [--turn-ended] [--expected-seq N] [--claude-turn-hook]
   fm-busy-event.sh progress <state-dir> <id> --gen G
   fm-busy-event.sh stream <state-dir> <id> <open|progress|close> --gen G --request N
   fm-busy-event.sh retire <state-dir> <id> (--gen G | --current-gen)
@@ -91,6 +96,7 @@ NEW_STATE=
 GEN=
 USE_CURRENT_GEN=0
 TURN_ENDED=0
+CLAUDE_TURN_HOOK=0
 SOURCE=
 EVENT=
 EXPECTED_SEQ=
@@ -115,6 +121,7 @@ while [ $# -gt 0 ]; do
     --source) SOURCE=${2:-}; shift 2 || usage ;;
     --event) EVENT=${2:-}; shift 2 || usage ;;
     --turn-ended) [ "$CMD" = apply ] || usage; TURN_ENDED=1; shift ;;
+    --claude-turn-hook) CLAUDE_TURN_HOOK=1; shift ;;
     --expected-seq)
       [ "$CMD" = apply ] || usage
       EXPECTED_SEQ=${2:-}
@@ -135,6 +142,32 @@ fi
 if [ "$CMD" = stream ]; then
   [ "$USE_CURRENT_GEN" = 0 ] || usage
   fm_busy_stream_uint_valid "$REQUEST" || usage
+fi
+
+HOOK_TURN=
+HOOK_REFUSAL=0
+if [ "$CLAUDE_TURN_HOOK" = 1 ]; then
+  [ "$CMD:$SOURCE:$USE_CURRENT_GEN" = apply:claude-hook:0 ] || usage
+  case "$EVENT" in
+    user-prompt-submit) hook_name=UserPromptSubmit ;;
+    stop-failure) hook_name=StopFailure ;;
+    session-end) hook_name=SessionEnd ;;
+    *) usage ;;
+  esac
+  payload=$(cat)
+  # Bind to the top-level turn carried by the hook itself. Do not retain
+  # any prompt, transcript path, or rendered error in Firstmate state.
+  HOOK_TURN=$(jq -er --arg event "$hook_name" '
+    def uuid: type == "string" and test("^[0-9a-fA-F]{8}(-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}$");
+    select(.hook_event_name == $event and .agent_id == null and .agent_type == null)
+    | select((.session_id | uuid) and (.prompt_id | uuid))
+    | (.session_id + "." + .prompt_id | ascii_downcase)
+  ' <<< "$payload" 2>/dev/null) || HOOK_TURN=
+  if [ "$EVENT" = stop-failure ] && [ -n "$HOOK_TURN" ] &&
+      message=$(jq -er '.last_assistant_message | strings' <<< "$payload" 2>/dev/null) &&
+      fm_busy_claude_failure_refusal "$message"; then
+    HOOK_REFUSAL=1
+  fi
 fi
 
 REC=$(fm_busy_record_path "$STATE" "$ID")
@@ -214,8 +247,47 @@ clear_stream() {
   return 0
 }
 
-clear_stream_incarnation() {
-  rm -f "$STATE/$ID.model-stream" "$STATE/$ID.model-stream-order" "$STATE/$ID.model-progress"
+clear_incarnation_evidence() {
+  rm -f "$STATE/$ID.model-stream" "$STATE/$ID.model-stream-order" "$STATE/$ID.model-progress" "$STATE/$ID.claude-turn"
+}
+
+write_claude_turn() {  # <active|refused>
+  local file="$STATE/$ID.claude-turn"
+  printf 'v1 %s %s %s\n' "$GEN" "$HOOK_TURN" "$1" > "$file.tmp.$$" && mv -f "$file.tmp.$$" "$file"
+}
+
+apply_claude_turn() {
+  local current key log rc=0
+  case "$EVENT" in
+    user-prompt-submit)
+      [ -n "$HOOK_TURN" ] || return 0
+      current=$(fm_busy_claude_turn_read "$STATE" "$ID") || current=
+      # Replay of the same submit is not a new turn and cannot lift a hold.
+      [ "${current%% *}" = "$HOOK_TURN" ] || write_claude_turn active
+      ;;
+    session-end) rm -f "$STATE/$ID.claude-turn" ;;
+    stop-failure)
+      [ -n "$HOOK_TURN" ] || return 0
+      current=$(fm_busy_claude_turn_read "$STATE" "$ID") || return 0
+      # An identified late failure cannot settle or park a newer turn.
+      [ "${current%% *}" = "$HOOK_TURN" ] || return 3
+      [ "$HOOK_REFUSAL" = 1 ] || return 0
+      write_claude_turn refused || return 1
+      # The status log is the dedup receipt, even after a decision closes.
+      # Ordinary status publication owns wake routing and both seen cursors.
+      key="model-safeguard-$GEN-$HOOK_TURN"
+      log="$STATE/$ID.status"
+      [ ! -L "$log" ] || return 1
+      if [ -e "$log" ]; then
+        [ -f "$log" ] || return 1
+        awk -v tag="[key=$key]:" '$1 == "needs-decision" && $3 == tag { found=1 }
+          END { exit !found }' "$log" || rc=$?
+        case "$rc" in 0) return 0 ;; 1) ;; *) return 1 ;; esac
+      fi
+      printf 'needs-decision [at=%s] [key=%s]: model safeguard stopped worker; decision required\n' \
+        "$(date +%s)" "$key" >> "$log"
+      ;;
+  esac
 }
 
 old_umask=$(umask)
@@ -226,7 +298,7 @@ if [ "$CMD" = arm ]; then
   lock_acquire || exit 1
   {
     printf '%s\n' "$GEN" > "$GEN_FILE.tmp.$$" && mv -f "$GEN_FILE.tmp.$$" "$GEN_FILE" \
-      && write_record "$GEN" 1 && rm -f "$STATE/$ID.progress" && clear_stream_incarnation
+      && write_record "$GEN" 1 && rm -f "$STATE/$ID.progress" && clear_incarnation_evidence
   } || { lock_release; umask "$old_umask"; echo "error: arm failed for $ID" >&2; exit 1; }
   lock_release
   umask "$old_umask"
@@ -249,7 +321,7 @@ fi
 lock_acquire || { umask "$old_umask"; exit 1; }
 CURRENT=$(fm_busy_current_gen "$STATE" "$ID") || {
   if [ "$CMD" = retire ] && [ ! -e "$GEN_FILE" ] && [ ! -L "$GEN_FILE" ]; then
-    if ! { rm -f "$REC" "$STATE/$ID.progress" && clear_stream_incarnation; }; then
+    if ! { rm -f "$REC" "$STATE/$ID.progress" && clear_incarnation_evidence; }; then
       lock_release
       umask "$old_umask"
       echo "error: busy-state retirement failed for $ID" >&2
@@ -274,7 +346,7 @@ if [ "$GEN" != "$CURRENT" ]; then
   exit 1
 fi
 if [ "$CMD" = retire ]; then
-  if ! { rm -f "$GEN_FILE" "$REC" "$STATE/$ID.progress" && clear_stream_incarnation; }; then
+  if ! { rm -f "$GEN_FILE" "$REC" "$STATE/$ID.progress" && clear_incarnation_evidence; }; then
     lock_release
     umask "$old_umask"
     echo "error: busy-state retirement failed for $ID" >&2
@@ -352,6 +424,15 @@ if [ -n "$EXPECTED_SEQ" ] && [ "$OLD_SEQ" != "$EXPECTED_SEQ" ]; then
   umask "$old_umask"
   echo "error: busy-state sequence changed for $ID (event rejected)" >&2
   exit 1
+fi
+if [ "$CLAUDE_TURN_HOOK" = 1 ]; then
+  turn_rc=0
+  apply_claude_turn || turn_rc=$?
+  case "$turn_rc" in
+    0) ;;
+    3) lock_release; exit 0 ;;
+    *) lock_release; echo "error: Claude turn evidence write failed for $ID" >&2; exit 1 ;;
+  esac
 fi
 write_record "$GEN" $((OLD_SEQ + 1)) || {
   lock_release

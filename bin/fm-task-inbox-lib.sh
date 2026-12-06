@@ -102,6 +102,8 @@ _FM_TASK_INBOX_LIB_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 . "$_FM_TASK_INBOX_LIB_DIR/fm-wake-lib.sh"
 # shellcheck source=/dev/null
 . "$_FM_TASK_INBOX_LIB_DIR/fm-backend.sh"
+# shellcheck source=/dev/null
+. "$_FM_TASK_INBOX_LIB_DIR/fm-busy-lib.sh"
 
 FM_TASK_INBOX_SCHEMA='fm-task-inbox.v1'
 FM_TASK_INBOX_GRACE_DEFAULT=90
@@ -373,13 +375,39 @@ fm_task_inbox_doorbell_line() {  # <record-path>
     "$quoted"
 }
 
+# Identify an automatic delivery to a pane-backed Claude worker, using the
+# inbox's own task metadata rather than requiring every producer to opt in.
+_fm_task_inbox_claude_worker() {  # <backend> <record-path>
+  local dir=${2%/*} state task harness
+  [ "$1" != t3code ] || return 1
+  dir=${dir%/handled}
+  case "$dir" in */*.inbox) ;; *) return 1 ;; esac
+  state=${dir%/*}
+  task=${dir##*/}; task=${task%.inbox}
+  case "$task" in ''|*[!A-Za-z0-9._-]*) return 1 ;; esac
+  [ "$(fm_meta_get "$state/$task.meta" kind)" != secondmate ] || return 1
+  harness=$(fm_meta_get "$state/$task.meta" harness)
+  case "${harness:-${FM_COMPOSER_HARNESS:-}}" in claude|claude-*) return 0 ;; *) return 1 ;; esac
+}
+
+fm_task_inbox_safeguard_held() {  # <backend> <target> <record-path> [expected-label]
+  local dir=${3%/*} task tail
+  _fm_task_inbox_claude_worker "$1" "$3" || return 1
+  dir=${dir%/handled}
+  task=${dir##*/}; task=${task%.inbox}
+  if fm_busy_safeguard_stopped "$1" claude "$task" "${dir%/*}" ''; then return 0; fi
+  tail=$(fm_backend_capture "$1" "$2" 40 "${4:-}" 2>/dev/null) || return 1
+  fm_busy_safeguard_stopped "$1" claude "$task" "${dir%/*}" "$tail"
+}
+
 # Ring the doorbell, best-effort: one endpoint-liveness pre-check, one advisory
 # composer pre-check, then the backend's submit machinery with a minimal retry
 # budget, verdict discarded.
 # Returns 0 rang, 1 skipped because the composer PROVENLY holds pending text
 # other than our own doorbell (the watcher re-rings later), 2 the backend send
 # failed, 3 skipped because the endpoint is positively dead or missing (nothing
-# typed; recovery owns the record). No return value is delivery proof; the
+# typed; recovery owns the record), 4 automatic delivery deferred on a model
+# safeguard stop (no attempt spent). No return value is delivery proof; the
 # acknowledgement move is the only delivery signal.
 # The skip is deliberately narrow: only an exact `pending` verdict can defer,
 # because there our Enter could submit someone's real half-typed content.
@@ -391,8 +419,9 @@ fm_task_inbox_doorbell_line() {  # <record-path>
 # whose Enter never landed, so on an agent not reported busy it is submitted
 # rather than skipped; skipping it would block every later ring. On both paths
 # a lost first Enter gets one confirmed retry.
-fm_task_inbox_ring() {  # <backend> <target> <record-path> [expected-label]
-  local backend=$1 target=$2 rec=$3 label=${4:-} line cstate verdict
+fm_task_inbox_ring() {  # <backend> <target> <record-path> [expected-label] [automatic|explicit]
+  local backend=$1 target=$2 rec=$3 label=${4:-} delivery=${5:-automatic} line cstate verdict guard=0 retries=2
+  case "$delivery" in automatic|explicit) ;; *) return 2 ;; esac
   case "$(fm_backend_agent_state "$backend" "$target" 2>/dev/null || true)" in
     dead|missing) return 3 ;;
   esac
@@ -400,12 +429,23 @@ fm_task_inbox_ring() {  # <backend> <target> <record-path> [expected-label]
     return 2
   fi
   cstate=$(fm_backend_composer_state "$backend" "$target" "$label" 2>/dev/null) || cstate=unknown
+  if [ "$delivery" = automatic ] && _fm_task_inbox_claude_worker "$backend" "$rec"; then
+    guard=1
+    # Do not let the backend retry Enter after the first one could have
+    # started (and stopped) a turn. A later inbox ring rechecks the hold.
+    retries=1
+    fm_task_inbox_safeguard_held "$backend" "$target" "$rec" "$label" && return 4
+  fi
   case "$cstate" in
     pending)
       fm_task_inbox_composer_holds "$backend" "$target" "$line" "$label" \
         && [ "$(fm_backend_busy_state "$backend" "$target" 2>/dev/null)" != busy ] \
         || return 1
+      if [ "$guard" = 1 ]; then
+        fm_task_inbox_safeguard_held "$backend" "$target" "$rec" "$label" && return 4
+      fi
       fm_backend_send_key "$backend" "$target" Enter "$label" >/dev/null 2>&1 || return 2
+      [ "$guard" = 0 ] || return 0
       sleep 0.3
       fm_task_inbox_composer_holds "$backend" "$target" "$line" "$label" || return 0
       fm_backend_send_key "$backend" "$target" Enter "$label" >/dev/null 2>&1 || return 2
@@ -416,7 +456,7 @@ fm_task_inbox_ring() {  # <backend> <target> <record-path> [expected-label]
   # steps, so an agent exiting after the liveness check could leave a bare
   # shell only a suffix; the `: ` prefix protects complete lines only. Do not
   # add process-bound atomic delivery here unless an incident reopens this.
-  if ! verdict=$(fm_backend_send_text_submit "$backend" "$target" "$line" 2 0.4 0.3 "$label" 2>/dev/null); then
+  if ! verdict=$(fm_backend_send_text_submit "$backend" "$target" "$line" "$retries" 0.4 0.3 "$label" 2>/dev/null); then
     return 2
   fi
   # The verdict is read only to report a failed keystroke; every other value
