@@ -40,6 +40,8 @@ test_safeguard_pause_beats_retained_busy() {
   done
   # Keep the two signals apart: neither a vendor URL alone nor a quoted
   # mention of safeguards may turn an otherwise busy worker into a stop.
+  "$EV" arm "$state" t1 >/dev/null
+  "$EV" apply "$state" t1 busy --current-gen --source claude-hook --event user-prompt-submit
   for tail in \
     "Sonnet 4.6's safeguards flagged this message. See https://support.claude.com/en/articles/14604842" \
     "API Error: Sonnet 4.6's safeguards flagged this message." \
@@ -52,6 +54,8 @@ test_safeguard_pause_beats_retained_busy() {
     "⏺ $banner"$'\n❯ Continue the review' \
     $'❯ Explain this quote\n'"$banner" \
     $'❯ Explain this fenced quote\n```text\n⏺ '"$banner" \
+    $'❯ ```text\n  ⏺ '"$banner" \
+    $'❯ ~~~\n  ⏺ '"$banner" \
     "⏺ ${banner}evil" \
     "⏺ ${banner}/extra" \
     "⏺ ${banner}.evil" \
@@ -74,6 +78,13 @@ test_safeguard_pause_beats_retained_busy() {
   for refusal in \
     "$banner" \
     "API Error: Claude can't help with this. Start a new session to continue. https://www.anthropic.com/legal/aup"; do
+    for tail in "/extra" ".extra" 'extra' '?extra'; do
+      if fm_busy_safeguard_pause claude "⏺ $refusal"$'\n    '"$tail"; then
+        fail "wrapped URL extension was accepted: $tail"
+      fi
+    done
+    fm_busy_safeguard_pause claude $'truncated old output\n```\n❯ New turn\n⏺ '"$refusal" \
+      || fail 'a closing fence in a truncated capture hid the next refusal'
     for ((split=11; split<${#refusal}; split++)); do
       tail="⏺ ${refusal:0:split}"$'\n    '"${refusal:split}"
       fm_busy_safeguard_pause claude "$tail" || fail "refusal lost at wrap column $split: $tail"

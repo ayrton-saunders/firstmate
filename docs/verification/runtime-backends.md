@@ -24,7 +24,7 @@ ok - Claude Code 2.1.327 (Claude Code): interactive none refusal is recognized f
 The observed interactive cyber error starts with `⏺ API Error: Sonnet 4.6's safeguards flagged this message.` and includes the vendor recovery URL `https://support.claude.com/en/articles/14604842-real-time-cyber-safeguards-on-claude`.
 The uncategorized refusal instead says `Sonnet 4.6 can't help with this. Start a new session to continue.` and includes `https://www.anthropic.com/legal/aup`.
 `tests/fm-busy-state.test.sh`, `tests/fm-crew-state.test.sh`, and `tests/fm-watch-triage.test.sh` exercise plain pane captures and offline replay of turn-identified `StopFailure` fixtures, not live refusal hook delivery.
-The pane classifier uses the shared plain capture interface; T3 Code's native session state is not a Claude terminal capture and has no R07 coverage.
+The pane classifier uses the shared plain capture interface and does not accept a URL ending at a row break if the next row could extend the token. A pane-only hold survives redraw but cannot open a decision. Automatic delivery checks before typing and submitting; these checks are not atomic with input. T3 Code and other harnesses have no verified R07 stop detector.
 Only Claude-family rendered refusals are verified; Codex, OpenCode, Pi/Pi-signed, Grok, Kimi, Cursor, omp, agy, Muse, Gemini, Rovo, Devin, Command Code, Polytoken, Cortex, Kiro, and Hermes have no verified equivalent signature and are deliberately not inferred from prose.
 The model-stop response policy belongs to [`stuck-crewmate-recovery`](../../.agents/skills/stuck-crewmate-recovery/SKILL.md#model-safeguard-stops).
 

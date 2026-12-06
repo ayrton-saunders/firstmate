@@ -2340,13 +2340,11 @@ replay_safeguard_hook() {  # <state> <gen> <prompt-id> <hook> <message>
     StopFailure) event=stop-failure; verb=idle ;;
     Stop) event=stop; verb=idle ;;
   esac
-  local options=()
-  [ "$event" = stop ] || options+=(--claude-turn-hook)
   jq -n --arg hook "$4" --arg prompt "$3" --arg message "$5" \
     '{session_id:"fecb5854-1922-4a66-ab21-cf24cd4552ca", prompt_id:$prompt,
       hook_event_name:$hook,last_assistant_message:$message}' | \
     "$ROOT/bin/fm-busy-event.sh" apply "$1" refused "$verb" --gen "$2" \
-      --source claude-hook --event "$event" "${options[@]}"
+      --source claude-hook --event "$event" --claude-turn-hook
 }
 
 test_safeguard_pause_surfaces_once() {
@@ -2372,6 +2370,12 @@ test_safeguard_pause_surfaces_once() {
   wait_poll_cycle "$state" "$pid" || { reap "$pid"; fail 'unbound refusal surfaced'; }
   [ ! -e "$state/refused.status" ] || fail 'pane-only evidence opened a decision'
   [ ! -e "$state/refused.inbox/.ring-state" ] || fail 'stopped steer spent a ring attempt'
+  : > "$capture"
+  (
+    . "$ROOT/bin/fm-backend.sh"
+    . "$ROOT/bin/fm-busy-lib.sh"
+    fm_busy_classify tmux "$window" claude refused "$state" ''
+  ) | grep -Fxq 'unknown safeguard-pause' || fail 'redraw lost the pane-only hold'
   reap "$pid"
   ack_stopped_cycle "$state" || fail 'cannot acknowledge stopped unbound cycle'
 
@@ -2386,6 +2390,7 @@ test_safeguard_pause_surfaces_once() {
   assert_contains "$(cut -f3- "$state/.wake-queue")" "needs-decision: $state/refused.status" 'stop A is decision-owned'
   key_a=$(status_open_decisions "$state/refused.status" | cut -f1)
   [ -n "$key_a" ] || fail 'stop A did not open a durable decision'
+  case "$key_a" in *"$gen"*|*"$prompt_a"*|*fecb5854*) fail 'decision disclosed native identity' ;; esac
   ack_stopped_cycle "$state" || fail 'cannot acknowledge stop A'
 
   # No pane change. B succeeds even if a late callback or sampled screen
@@ -2394,10 +2399,16 @@ test_safeguard_pause_surfaces_once() {
   replay_safeguard_hook "$state" "$gen" "$prompt_a" StopFailure "$error" || fail 'replay A'
   (
     # shellcheck source=/dev/null
+    . "$ROOT/bin/fm-backend.sh"
     . "$ROOT/bin/fm-busy-lib.sh"
     fm_busy_classify tmux "$window" claude refused "$state" ''
-  ) | grep -Fxq 'busy claude-hook' || fail 'the late failure settled the newer turn'
+  ) | grep -Fxq 'unknown safeguard-pause' || fail 'submission lifted the stopped-worker hold'
   replay_safeguard_hook "$state" "$gen" "$prompt_b" Stop '' || fail 'settle B'
+  (
+    . "$ROOT/bin/fm-backend.sh"
+    . "$ROOT/bin/fm-busy-lib.sh"
+    fm_busy_classify tmux "$window" claude refused "$state" ''
+  ) | grep -Fxq 'idle claude-hook' || fail 'successor Stop did not release the hold'
   [ "$(status_open_decisions "$state/refused.status" | cut -f1)" = "$key_a" ] || fail 'succeeded B gained a decision'
   replay_safeguard_hook "$state" "$gen" "$prompt_c" UserPromptSubmit '' || fail 'submit C'
   replay_safeguard_hook "$state" "$gen" "$prompt_c" StopFailure "$error" || fail 'refuse C'

@@ -467,11 +467,12 @@ crew_pane_safeguard_pause() {
 }
 
 crew_safeguard_note() {
-  if fm_busy_safeguard_stopped "$TASK_BACKEND" "$HARNESS" "$ID" "$STATE" ''; then
-    printf 'model safeguard stopped worker; automatic delivery held'
-  else
-    printf 'model safeguard stopped worker; no keyed decision without native turn evidence'
-  fi
+  local turn
+  turn=$(fm_busy_claude_turn_read "$STATE" "$ID") || turn='- settled -'
+  case "${turn##* }" in
+    -|pane) printf 'model safeguard stopped worker; no keyed decision without native turn evidence' ;;
+    *) printf 'model safeguard stopped worker; automatic delivery held' ;;
+  esac
 }
 
 # --- no-mistakes run lookup (authoritative when a run matches this branch) --

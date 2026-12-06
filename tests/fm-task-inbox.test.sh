@@ -346,7 +346,11 @@ case "${1:-}" in
     printf 'fakepane\n'; exit 0 ;;
   capture-pane)
     rule=$(printf '─%.0s' $(seq 64))
-    printf '%s\n%s\n' "${FM_FAKE_TRANSCRIPT:-● done}" "$rule"
+    transcript=${FM_FAKE_TRANSCRIPT:-● done}
+    if [ -n "${FM_FAKE_AFTER_TYPE:-}" ] && [ -s "$FM_FAKE_COMPOSER" ]; then
+      transcript=$FM_FAKE_AFTER_TYPE
+    fi
+    printf '%s\n%s\n' "$transcript" "$rule"
     if [ -s "$FM_FAKE_COMPOSER" ]; then
       fold -w 60 "$FM_FAKE_COMPOSER" | awk 'NR == 1 { print "❯ " $0; next } { print "  " $0 }'
     else
@@ -425,6 +429,10 @@ test_ring_submits_its_own_stuck_doorbell() {
     inbox_lib "$state" fm_task_inbox_ring tmux sess:fm-t1 "$rec" fm-t1 explicit \
     || fail 'the explicit ring was refused'
   [ "$(cat "$log")" = "SUBMIT: $doorbell" ] || fail 'explicit ring did not submit its doorbell'
+  : > "$log"
+  rc=0; FM_FAKE_AFTER_TYPE="$refusal" ring || rc=$?
+  [ "$rc" = 4 ] && [ ! -s "$log" ] && [ "$(cat "$composer")" = "$doorbell" ] \
+    || fail 'a refusal after typing did not prevent the first Enter'
   pass 'inbox: a visible safeguard blocks automatic typing and Enter, not a distinct explicit ring'
 }
 
@@ -1389,11 +1397,6 @@ test_watcher_dead_pane_ignores_stale_busy_state() {
     || fail "stale busy-state recovery should suppress repeated surfacing"
   pass "watcher: dead-pane recovery overrides stale busy state"
 }
-
-if [ -n "${FM_TEST_ONLY:-}" ]; then
-  "$FM_TEST_ONLY"
-  exit
-fi
 
 test_write_is_durable_and_exact
 test_doorbell_is_a_shell_noop

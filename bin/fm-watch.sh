@@ -1037,7 +1037,7 @@ secondmate_busy_class() {  # <window>
   fi
   watcher_capture "$(window_backend "$w")" "$w" 40 "$(window_label "$w")" || return 0
   tail40=$WATCHER_CAPTURE
-  verdict=$(fm_busy_classify_meta "$meta" "$task" "$STATE" "$tail40")
+  verdict=$(fm_busy_classify_meta "$meta" "$task" "$STATE" "$tail40" secondmate-drain)
   SECONDMATE_BUSY_CLASS=${verdict%% *}
 }
 

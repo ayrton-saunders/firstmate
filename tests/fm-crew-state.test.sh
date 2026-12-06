@@ -6858,11 +6858,6 @@ test_captured_completed_history() {
   pass 'captured completed status yields to synthetic subsequent development'
 }
 
-if [ -n "${FM_TEST_ONLY:-}" ]; then
-  "$FM_TEST_ONLY"
-  exit
-fi
-
 test_captured_axi_status_shapes
 test_captured_inventory_replay
 test_captured_authority_transition

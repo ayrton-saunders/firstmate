@@ -1301,7 +1301,11 @@ case "${1:-}" in
         *) break ;;
       esac
     done
-    [ "$literal" = 1 ] && printf '%s\n' "${1:-}" >> "${FM_SEND_LOG:-/dev/null}"
+    if [ "$literal" = 1 ]; then
+      printf '%s\n' "${1:-}" >> "${FM_SEND_LOG:-/dev/null}"
+    else
+      printf '%s\n' "$*" >> "${FM_KEY_LOG:-/dev/null}"
+    fi
     exit 0 ;;
   display-message)
     for a in "$@"; do
@@ -1377,13 +1381,13 @@ lavish_session "$STOPPED_ART"
 stopped_id=$("$ROOT/bin/fm-procevent-lavish.sh" source-id "$STOPPED_ART")
 STOPPED_LOG="$TMP_ROOT/stopped-send.log"; : > "$STOPPED_LOG"
 STOPPED_CAP="$TMP_ROOT/stopped-capture.log"; : > "$STOPPED_CAP"
-PATH="$RING_BIN:$ADOPT_BIN:$PATH" FM_SEND_LOG="$STOPPED_LOG" FM_CAPTURE_LOG="$STOPPED_CAP" \
+PATH="$RING_BIN:$ADOPT_BIN:$PATH" FM_SEND_LOG="$STOPPED_LOG" FM_KEY_LOG="$STOPPED_LOG" FM_CAPTURE_LOG="$STOPPED_CAP" \
   FM_REFUSED_PANE="⏺ API Error: Claude can't help with this. Start a new session to continue. https://www.anthropic.com/legal/aup" \
   FM_HOME="$HSTOPPED" "$ROOT/bin/fm-procevent-lavish.sh" arm "$STOPPED_ART" --for worker-6 >/dev/null
 wait_capture "$HSTOPPED" "$stopped_id" || fail 'stopped worker result was not captured'
-wait_for_lines "$STOPPED_CAP" 2 || fail 'stopped worker result did not reach the delivery guard'
+[ -s "$STOPPED_CAP" ] || fail 'stopped worker result did not inspect the pane'
 [ -f "$HSTOPPED/state/worker-6.inbox/001.msg" ] || fail 'stopped worker result was not enqueued'
-[ ! -s "$STOPPED_LOG" ] || fail 'automatic result typed into a safeguard-stopped worker'
+[ ! -s "$STOPPED_LOG" ] || fail 'automatic result sent input to a safeguard-stopped worker'
 pass 'Lavish enqueues feedback without ringing a safeguard-stopped worker'
 
 # --- end-user-aligned regression: a conclude only closes its own round --------

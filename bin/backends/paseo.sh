@@ -578,6 +578,7 @@ fm_backend_paseo_send_text_submit() { # <target> <text> <retries> <enter-sleep> 
     printf 'unknown'
     return 0
   }
+  fm_composer_submit_held && return 4
   fm_backend_paseo_send_literal "$target" "$text" "$expected_label" || {
     printf 'send-failed'
     return 0

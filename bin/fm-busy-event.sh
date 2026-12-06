@@ -70,6 +70,7 @@ usage:
   fm-busy-event.sh progress <state-dir> <id> --gen G
   fm-busy-event.sh stream <state-dir> <id> <open|progress|close> --gen G --request N
   fm-busy-event.sh retire <state-dir> <id> (--gen G | --current-gen)
+  fm-busy-event.sh <claude-pane-hold|claude-clear-hold> <state-dir> <id> --gen G [--expected-seq N]
 See the header comment for the full contract.
 EOF
   exit 2
@@ -81,7 +82,7 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
 CMD=${1:-}
 case "$CMD" in
-  arm|apply|progress|stream|retire) shift ;;
+  arm|apply|progress|stream|retire|claude-pane-hold|claude-clear-hold) shift ;;
   *) usage ;;
 esac
 
@@ -123,7 +124,7 @@ while [ $# -gt 0 ]; do
     --turn-ended) [ "$CMD" = apply ] || usage; TURN_ENDED=1; shift ;;
     --claude-turn-hook) CLAUDE_TURN_HOOK=1; shift ;;
     --expected-seq)
-      [ "$CMD" = apply ] || usage
+      case "$CMD" in apply|claude-clear-hold|claude-pane-hold) ;; *) usage ;; esac
       EXPECTED_SEQ=${2:-}
       case "$EXPECTED_SEQ" in ''|*[!0-9]*) usage ;; esac
       shift 2 || usage
@@ -151,7 +152,7 @@ if [ "$CLAUDE_TURN_HOOK" = 1 ]; then
   case "$EVENT" in
     user-prompt-submit) hook_name=UserPromptSubmit ;;
     stop-failure) hook_name=StopFailure ;;
-    session-end) hook_name=SessionEnd ;;
+    stop) hook_name=Stop ;;
     *) usage ;;
   esac
   payload=$(cat)
@@ -251,31 +252,41 @@ clear_incarnation_evidence() {
   rm -f "$STATE/$ID.model-stream" "$STATE/$ID.model-stream-order" "$STATE/$ID.model-progress" "$STATE/$ID.claude-turn"
 }
 
-write_claude_turn() {  # <active|refused>
+write_claude_turn() {
   local file="$STATE/$ID.claude-turn"
-  printf 'v1 %s %s %s\n' "$GEN" "$HOOK_TURN" "$1" > "$file.tmp.$$" && mv -f "$file.tmp.$$" "$file"
+  printf 'v2 %s %s %s %s\n' "$GEN" "$1" "$2" "$3" > "$file.tmp.$$" && mv -f "$file.tmp.$$" "$file"
 }
 
 apply_claude_turn() {
-  local current key log rc=0
-  case "$EVENT" in
-    user-prompt-submit)
+  local current candidate phase hold key log rc=0
+  current=$(fm_busy_claude_turn_read "$STATE" "$ID") || current='- settled -'
+  read -r candidate phase hold <<< "$current"
+  case "$CMD:$EVENT" in
+    claude-pane-hold:) [ "$hold" != - ] || write_claude_turn "$candidate" "$phase" pane ;;
+    claude-clear-hold:) [ "$hold" = - ] || write_claude_turn "$candidate" "$phase" - ;;
+    apply:user-prompt-submit)
       [ -n "$HOOK_TURN" ] || return 0
-      current=$(fm_busy_claude_turn_read "$STATE" "$ID") || current=
-      # Replay of the same submit is not a new turn and cannot lift a hold.
-      [ "${current%% *}" = "$HOOK_TURN" ] || write_claude_turn active
+      if [ "$candidate" = "$HOOK_TURN" ] || [ "$hold" = "$HOOK_TURN" ]; then return 3; fi
+      write_claude_turn "$HOOK_TURN" pending "$hold"
       ;;
-    session-end) rm -f "$STATE/$ID.claude-turn" ;;
-    stop-failure)
+    apply:stop|apply:stop-failure)
       [ -n "$HOOK_TURN" ] || return 0
-      current=$(fm_busy_claude_turn_read "$STATE" "$ID") || return 0
-      # An identified late failure cannot settle or park a newer turn.
-      [ "${current%% *}" = "$HOOK_TURN" ] || return 3
-      [ "$HOOK_REFUSAL" = 1 ] || return 0
-      write_claude_turn refused || return 1
-      # The status log is the dedup receipt, even after a decision closes.
-      # Ordinary status publication owns wake routing and both seen cursors.
-      key="model-safeguard-$GEN-$HOOK_TURN"
+      if [ "$candidate" != "$HOOK_TURN" ]; then
+        [ "$candidate" != - ] && return 3
+        return 0
+      fi
+      if [ "$HOOK_REFUSAL" != 1 ]; then
+        [ "$phase" = pending ] || return 3
+        write_claude_turn "$candidate" settled -
+        return $?
+      fi
+      if [ "$phase" = pending ]; then
+        write_claude_turn "$candidate" settled "$candidate" || return 1
+      elif [ "$hold" != "$candidate" ]; then
+        return 3
+      fi
+      key=$(printf '%s\n' "$GEN" "$HOOK_TURN" | perl -MDigest::SHA=sha256_hex -0777 -ne 'print sha256_hex($_)') || return 1
+      key="model-safeguard-$key"
       log="$STATE/$ID.status"
       [ ! -L "$log" ] || return 1
       if [ -e "$log" ]; then
@@ -425,6 +436,14 @@ if [ -n "$EXPECTED_SEQ" ] && [ "$OLD_SEQ" != "$EXPECTED_SEQ" ]; then
   echo "error: busy-state sequence changed for $ID (event rejected)" >&2
   exit 1
 fi
+case "$CMD" in
+  claude-pane-hold|claude-clear-hold)
+    rc=0
+    apply_claude_turn || rc=$?
+    lock_release
+    exit "$rc"
+    ;;
+esac
 if [ "$CLAUDE_TURN_HOOK" = 1 ]; then
   turn_rc=0
   apply_claude_turn || turn_rc=$?
