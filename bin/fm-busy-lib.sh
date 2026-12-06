@@ -1236,13 +1236,13 @@ _fm_busy_claude_refusal() {  # <pane|hook> <text>
       }
       # The last divider pair enclosing a composer glyph bounds the draft
       # and its slash popup. A non-empty transcript prompt above it is a turn.
-      end = NR
+      composer = boundary + 0
       for (i = 1; i <= NR; i++) {
         if (rows[i] !~ /^[ \t]*───(─)*[ \t]*$/) continue
-        if (rule && rows[rule + 1] ~ /^[ \t]*❯([[:space:]]|$)/) end = rule - 1
+        if (rule > composer && rows[rule + 1] ~ /^[ \t]*❯([[:space:]]|$)/) composer = rule
         rule = i
       }
-      if (boundary != "" && boundary - 1 < end) end = boundary - 1
+      end = composer ? composer - 1 : NR
       for (i = 1; i <= end; i++) {
         row = rows[i]
         prompt = (row ~ /^ ? ?❯[[:space:]]+[^[:space:]]/)

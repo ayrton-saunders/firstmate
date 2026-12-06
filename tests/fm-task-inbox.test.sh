@@ -350,7 +350,7 @@ case "${1:-}" in
     if [ -n "${FM_FAKE_AFTER_TYPE:-}" ] && [ -s "$FM_FAKE_COMPOSER" ]; then
       transcript=$FM_FAKE_AFTER_TYPE
     fi
-    printf '%s\n%s\n' "$transcript" "$rule"
+    printf '%s\n%s\n' "$transcript" "${FM_FAKE_TOP_RULE:-$rule}"
     if [ -s "$FM_FAKE_COMPOSER" ]; then
       fold -w 60 "$FM_FAKE_COMPOSER" | awk 'NR == 1 { print "❯ " $0; next } { print "  " $0 }'
     else
@@ -420,6 +420,17 @@ test_ring_submits_its_own_stuck_doorbell() {
   : > "$log"; : > "$composer"
   rc=0; FM_FAKE_TRANSCRIPT="$refusal" ring || rc=$?
   [ "$rc" = 4 ] && [ ! -s "$log" ] && [ ! -s "$composer" ] || fail 'automatic ring typed into a refusal'
+  local divider titled
+  printf -v divider '%*s' 64 ''
+  divider=${divider// /─}
+  printf -v titled '%*s' 47 ''
+  titled="──────── Review ─${titled// /─}"
+  rc=0
+  FM_FAKE_TOP_RULE="$titled" FM_FAKE_TRANSCRIPT=$'```text\n'"$divider"$'\n❯ example\n'"$divider"$'\n```\n'"$refusal" ring || rc=$?
+  [ "$rc" = 4 ] && [ ! -s "$log" ] && [ ! -s "$composer" ] \
+    || fail 'a quoted divider hid a current refusal above a titled composer'
+  [ ! -e "$state/t1.claude-turn" ] && [ ! -e "$state/t1.status" ] \
+    || fail 'pane-only deferral created a durable hold or decision'
   printf '%s' "$doorbell" > "$composer"
   rc=0; FM_FAKE_TRANSCRIPT="$refusal" ring || rc=$?
   [ "$rc" = 4 ] && [ ! -s "$log" ] && [ "$(cat "$composer")" = "$doorbell" ] \

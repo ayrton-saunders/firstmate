@@ -1037,8 +1037,7 @@ _fm_composer_scan_screen() {  # <plain-screen> <cursor-or-empty> [extract-wrap] 
   local leftbar_start=-1 pi_open=-1 pi_lines=0 pi_max
   local probe row_glyph row_glyph_row
   local box_glyph_row=-1 box_glyph='' pi_glyph_row=-1 pi_glyph=''
-  pi_max=$FM_COMPOSER_PI_MAX_LINES
-  case "$pi_max" in ''|*[!0-9]*|0) pi_max=8 ;; esac
+  pi_max=$(_fm_composer_rule_max_lines)
   while IFS= read -r line; do
     indent=${line%%[![:space:]]*}
     left_stripped="${line#"${line%%[![:space:]]*}"}"
@@ -1983,6 +1982,13 @@ _fm_composer_bare_is_popup_selection() {  # <plain-screen> <screen> <styled> <ro
   [[ $rest =~ ^(/|…)[^[:space:]].*[[:space:]]{2,}[^[:space:]] ]]
 }
 
+_fm_composer_rule_max_lines() {
+  case "$FM_COMPOSER_PI_MAX_LINES" in
+    ''|*[!0-9]*|0) printf '8' ;;
+    *) printf '%s' "$FM_COMPOSER_PI_MAX_LINES" ;;
+  esac
+}
+
 # _fm_composer_bare_rule_sandwich: 0 when bare agent-glyph <row> sits in its
 # own titled composer: a titled rule directly above it and the screen's only
 # unmatched separator below it, which is that composer's closing rule. Input
@@ -2001,8 +2007,7 @@ _fm_composer_bare_rule_sandwich() {  # <plain-screen> <row>
   local plain=$1 row=$2 above below close next max
   [ "$row" -ge 1 ] || return 1
   close=$FM_COMPOSER_SCAN_PI_LAST_SEPARATOR
-  max=$FM_COMPOSER_PI_MAX_LINES
-  case "$max" in ''|*[!0-9]*|0) max=8 ;; esac
+  max=$(_fm_composer_rule_max_lines)
   [ "$close" -gt "$row" ] && [ "$((close - row))" -le "$max" ] || return 1
   next=$((row + 1))
   while [ "$next" -lt "$close" ]; do
@@ -2021,10 +2026,13 @@ _fm_composer_bare_rule_sandwich() {  # <plain-screen> <row>
 }
 
 fm_composer_titled_envelope_start() (
-  local plain row glyph
+  local plain row glyph close max
   plain=$(printf '%s\n' "$1" | fm_composer_strip_ansi)
   _fm_composer_scan_screen "$plain" '' 1
-  for ((row=FM_COMPOSER_SCAN_PI_LAST_SEPARATOR-1; row>=1; row--)); do
+  close=$FM_COMPOSER_SCAN_PI_LAST_SEPARATOR
+  max=$(_fm_composer_rule_max_lines)
+  for ((row=close-1; row>=1; row--)); do
+    [ "$((close - row))" -le "$max" ] || break
     glyph=$(_fm_composer_screen_row "$row" "$plain")
     fm_composer_normalize_trim_var glyph
     case "$glyph" in '❯'|'❯ '*) ;; *) continue ;; esac

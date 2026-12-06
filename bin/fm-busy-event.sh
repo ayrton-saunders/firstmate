@@ -79,6 +79,7 @@ EOF
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # shellcheck source=bin/fm-busy-lib.sh
 . "$SCRIPT_DIR/fm-busy-lib.sh"
+. "$SCRIPT_DIR/fm-role-lib.sh"
 
 CMD=${1:-}
 case "$CMD" in
@@ -283,12 +284,12 @@ apply_claude_turn() {
         write_claude_turn "$candidate" settled -
         return $?
       fi
+      [ "$phase" = pending ] || [ "$hold" = "$candidate" ] || return 3
+      key=$(printf '%s\n' "$GEN" "$HOOK_TURN" | fm_role_sha256_stdin) || return 1
+      [[ "$key" =~ ^[0-9a-f]{64}$ ]] || return 1
       if [ "$phase" = pending ]; then
         write_claude_turn "$candidate" settled "$candidate" || return 1
-      elif [ "$hold" != "$candidate" ]; then
-        return 3
       fi
-      key=$(printf '%s\n' "$GEN" "$HOOK_TURN" | perl -MDigest::SHA=sha256_hex -0777 -ne 'print sha256_hex($_)') || return 1
       key="model-safeguard-$key"
       log="$STATE/$ID.status"
       [ ! -L "$log" ] || return 1
