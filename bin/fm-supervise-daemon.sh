@@ -800,7 +800,8 @@ task_window_harness() {  # <window> <state>
 
 # stale_window_is_busy: 0 when the semantic busy-state contract
 # (bin/fm-busy-lib.sh) reports busy, 2 when the endpoint is gone, 3 for T3
-# native uncertainty, and 1 otherwise. Uncertainty cannot prove work resumed.
+# native uncertainty, 4 for a safeguard stop, and 1 otherwise. Uncertainty
+# cannot prove work resumed.
 # A T3 thread is gone only when the adapter reads it missing (archived or 404);
 # its verdict is native, so a failed transcript read is uncertainty, not removal.
 # Other backends treat a failed capture as gone.
@@ -819,6 +820,7 @@ stale_window_is_busy() {  # <window> <state>
   case "$verdict" in
     busy\ *) return 0 ;;
     unknown\ t3code-native) return 3 ;;
+    unknown\ safeguard-pause) return 4 ;;
     *) return 1 ;;
   esac
 }
@@ -1496,7 +1498,7 @@ housekeeping() {  # <state>
     [ "$age" -ge "${FM_STALE_ESCALATE_SECS:-$STALE_ESCALATE_SECS_DEFAULT}" ] || continue
     stale_window_is_busy "$win" "$state"
     case "$?" in
-      0|2) stale_marker_remove_key "$key" "$state" ;;
+      0|2|4) stale_marker_remove_key "$key" "$state" ;;
       3) if [ ! -e "$state/.subsuper-reported-stale-$key" ] \
            && escalate_add "$state" "stale persisted ${age}s (possible wedge): $win"; then
            _now > "$state/.subsuper-reported-stale-$key"

@@ -1948,6 +1948,32 @@ test_housekeeping_resumed_stale_cleared() {
   pass "resumed (busy) stale clears its marker without escalating"
 }
 
+test_housekeeping_safeguard_clears_stale_marker() {
+  local dir state win pane gen hook message marker
+  dir=$(make_supercase stale-safeguard)
+  state="$dir/state"; win=sess:fm-stopped; pane="$dir/pane.txt"
+  marker="$state/.subsuper-stale-stopped"
+  fm_write_meta "$state/stopped.meta" "window=$win" "kind=ship" "harness=claude"
+  printf 'away\n' > "$state/.afk"
+  printf 'working: reviewing\n' > "$state/stopped.status"
+  printf '%s\n' "$(( $(date +%s) - 500 ))" > "$marker"
+  printf 'idle prompt $\n' > "$pane"
+  gen=$("$ROOT/bin/fm-busy-event.sh" arm "$state" stopped) || fail 'arm failed'
+  hook='{"session_id":"fecb5854-1922-4a66-ab21-cf24cd4552ca","prompt_id":"ff3efde5-3ae4-4890-994e-7a317de3af61"}'
+  jq -c '. + {hook_event_name:"UserPromptSubmit"}' <<< "$hook" | \
+    "$ROOT/bin/fm-busy-event.sh" apply "$state" stopped busy --gen "$gen" --source claude-hook --event user-prompt-submit --claude-turn-hook \
+    || fail 'submit replay failed'
+  message="API Error: Claude can't help with this. Start a new session to continue. https://www.anthropic.com/legal/aup"
+  jq -c --arg message "$message" '. + {hook_event_name:"StopFailure",last_assistant_message:$message}' <<< "$hook" | \
+    "$ROOT/bin/fm-busy-event.sh" apply "$state" stopped idle --gen "$gen" --source claude-hook --event stop-failure --claude-turn-hook \
+    || fail 'refusal replay failed'
+  PATH="$dir/fakebin:$PATH" FM_FAKE_TMUX_WINDOW="$win" FM_FAKE_TMUX_CAPTURE="$pane" \
+    FM_STATE_OVERRIDE="$state" FM_STALE_ESCALATE_SECS=240 housekeeping "$state"
+  [ ! -e "$marker" ] || fail 'native safeguard stop left its previously armed wedge marker'
+  assert_not_contains "$(cat "$state/.subsuper-escalations" 2>/dev/null || true)" 'possible wedge' 'native safeguard stop escalated as a wedge'
+  pass 'away housekeeping clears an aged wedge marker on a native safeguard after redraw'
+}
+
 test_housekeeping_herdr_persistent_stale_resolves_meta() {
   local dir state key
   dir=$(make_supercase stale-herdr-persistent)
@@ -3911,6 +3937,7 @@ test_housekeeping_migrates_watcher_unpaused_marker_to_clear
 test_housekeeping_seeds_pause_marker_from_status
 test_housekeeping_persistent_stale_escalates
 test_housekeeping_resumed_stale_cleared
+test_housekeeping_safeguard_clears_stale_marker
 test_housekeeping_paused_resurfaces_and_resets
 test_housekeeping_captain_held_resurfaces_and_resets
 test_housekeeping_captain_held_silenced_only_by_an_away_record

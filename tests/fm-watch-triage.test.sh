@@ -2395,7 +2395,11 @@ test_safeguard_pause_surfaces_once() {
   ack_stopped_cycle "$state" || fail 'cannot acknowledge stopped unbound cycle'
 
   [ "$away" != away ] || printf 'away\n' > "$state/.afk"
+  printf 'working: reviewing' > "$state/refused.status"
   replay_safeguard_hook "$state" "$gen" "$prompt_a" StopFailure "$error" || fail 'refuse A'
+  replay_safeguard_hook "$state" "$gen" "$prompt_a" StopFailure "$error" || fail 'duplicate refusal A'
+  [ "$(head -n 1 "$state/refused.status")" = 'working: reviewing' ] || fail 'publication changed the interrupted line'
+  [ "$(wc -l < "$state/refused.status" | tr -d ' ')" = 2 ] || fail 'refusal did not append exactly one complete decision'
   replay_safeguard_hook "$state" "$gen" "$prompt_a" StopFailure '' || fail 'replay A without refusal text'
   replay_safeguard_hook "$state" "$gen" "$prompt_a" Stop '' || fail 'replay Stop for held A'
   PATH="$fakebin:$PATH" FM_FAKE_TMUX_WINDOW="$window" FM_FAKE_TMUX_CAPTURE="$capture" \

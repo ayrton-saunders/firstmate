@@ -275,7 +275,8 @@ write_claude_turn() {
 }
 
 apply_claude_turn() {
-  local current candidate phase hold key at log rc=0
+  local current candidate phase hold key at log last rc=0
+  local note='model safeguard stopped worker; decision required'
   current=$(fm_busy_claude_turn_read "$STATE" "$ID") || current='- settled -'
   read -r candidate phase hold <<< "$current"
   case "$EVENT" in
@@ -310,12 +311,16 @@ apply_claude_turn() {
       [ ! -L "$log" ] || return 1
       if [ -e "$log" ]; then
         [ -f "$log" ] || return 1
-        awk -v tag="[key=$key]:" '$1 == "needs-decision" && $3 == tag { found=1 }
+        if [ -s "$log" ]; then
+          last=$(tail -c 1 -- "$log" && printf '.') || return 1
+          [ "$last" = $'\n.' ] || printf '\n' >> "$log" || return 1
+        fi
+        awk -v tag="[key=$key]:" -v note="$note" '
+          $2 ~ /^\[at=[0-9]+\]$/ && $0 == ("needs-decision " $2 " " tag " " note) { found=1 }
           END { exit !found }' "$log" || rc=$?
         case "$rc" in 0) return 0 ;; 1) ;; *) return 1 ;; esac
       fi
-      printf 'needs-decision [at=%s] [key=%s]: model safeguard stopped worker; decision required\n' \
-        "$at" "$key" >> "$log"
+      printf 'needs-decision [at=%s] [key=%s]: %s\n' "$at" "$key" "$note" >> "$log"
       ;;
   esac
 }
