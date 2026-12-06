@@ -453,24 +453,26 @@ pane_readable() {  # <target>
 # reports its own session status and there is no shell in front of the agent
 # to misread.
 crew_busy_verdict() {  # <target>
-  local tail40
+  local tail40 snapshot
+  snapshot=$(fm_busy_safeguard_snapshot "$STATE" "$ID") || snapshot=
   tail40=$(fm_backend_capture "$TASK_BACKEND" "$1" 40 "$EXPECTED_LABEL" 2>/dev/null) || tail40=''
-  fm_busy_classify "$TASK_BACKEND" "$1" "$HARNESS" "$ID" "$STATE" "$tail40"
+  fm_busy_classify "$TASK_BACKEND" "$1" "$HARNESS" "$ID" "$STATE" "$tail40" "$snapshot"
 }
 
 crew_pane_safeguard_pause() {
-  local tail40
-  case "$HARNESS" in claude|claude-*) ;; *) return 1 ;; esac
+  local tail40 snapshot
+  fm_busy_safeguard_adapter "$TASK_BACKEND" "$HARNESS" "$ID" "$STATE" || return 1
   [ -n "$BACKEND_TARGET" ] || return 1
+  snapshot=$(fm_busy_safeguard_snapshot "$STATE" "$ID") || snapshot=
   tail40=$(fm_backend_capture "$TASK_BACKEND" "$BACKEND_TARGET" 40 "$EXPECTED_LABEL" 2>/dev/null) || tail40=''
-  fm_busy_safeguard_stopped "$TASK_BACKEND" "$HARNESS" "$ID" "$STATE" "$tail40"
+  fm_busy_safeguard_stopped "$TASK_BACKEND" "$HARNESS" "$ID" "$STATE" "$tail40" "$snapshot"
 }
 
 crew_safeguard_note() {
   local turn
   turn=$(fm_busy_claude_turn_read "$STATE" "$ID") || turn='- settled -'
   case "${turn##* }" in
-    -|pane) printf 'model safeguard stopped worker; no keyed decision without native turn evidence' ;;
+    -|pane:*) printf 'model safeguard stopped worker; no keyed decision without native turn evidence' ;;
     *) printf 'model safeguard stopped worker; automatic delivery held' ;;
   esac
 }

@@ -544,14 +544,14 @@ hash_pane() {
 # busy fallbacks and the launch-prompt backstop that keeps a launch pinned at
 # its fm-spawn seed from reading as provably working.
 window_is_busy() {  # <window> <tail40>
-  local w=$1 tail40=$2 task meta verdict
+  local w=$1 tail40=$2 snapshot=${3:-} task meta verdict
   task=$(window_to_task "$w" "$STATE")
   meta="$STATE/$task.meta"
   if [ -n "$task" ] && [ -f "$meta" ]; then
-    verdict=$(fm_busy_classify_meta "$meta" "$task" "$STATE" "$tail40")
+    verdict=$(fm_busy_classify_meta "$meta" "$task" "$STATE" "$tail40" "$snapshot")
   else
     verdict=$(fm_busy_classify "$(window_backend "$w")" "$w" "$(window_harness "$w")" \
-      "${task:-unknown}" "$STATE" "$tail40")
+      "${task:-unknown}" "$STATE" "$tail40" "$snapshot")
   fi
   case "$verdict" in
     busy\ *) return 0 ;;
@@ -636,11 +636,11 @@ inbox_steer_escalate_unavailable() {  # <window> <task> <record>
 # native uncertainty as busy (fm_busy_is_busy), so a doorbell waits for proven
 # idle; pane staleness elsewhere still needs busy proof.
 inbox_steer_busy() {  # <window> <backend> <task> <tail40>
-  local w=$1 backend=$2 task=$3 tail40=$4
+  local w=$1 backend=$2 task=$3 tail40=$4 snapshot=${5:-}
   if [ "$backend" = t3code ]; then
     fm_busy_is_busy t3code "$w" "$(window_harness "$w")" "$task" "$STATE" "$tail40"
   else
-    window_is_busy "$w" "$tail40"
+    window_is_busy "$w" "$tail40" "$snapshot"
   fi
 }
 
@@ -652,7 +652,7 @@ inbox_steer_busy() {  # <window> <backend> <task> <tail40>
 # Runs for secondmates too: their pane-staleness exemption is about quiet panes
 # being healthy, while an unacknowledged instruction can still be a stuck steer.
 inbox_steer_check() {  # <window> <task>
-  local w=$1 task=$2 action verb rec count tail40 reason='' ring_rc backend agent_state
+  local w=$1 task=$2 action verb rec count tail40 reason='' ring_rc backend agent_state snapshot
   action=$(fm_task_inbox_due_action "$STATE" "$task") || return 0
   verb=${action%% *}
   [ "$verb" != quiet ] || return 0
@@ -679,9 +679,10 @@ inbox_steer_check() {  # <window> <task>
       return 0
       ;;
   esac
+  snapshot=$(fm_busy_safeguard_snapshot "$STATE" "$task") || snapshot=
   watcher_capture "$backend" "$w" 40 "$(window_label "$w")" || WATCHER_CAPTURE=
   tail40=$WATCHER_CAPTURE
-  if inbox_steer_busy "$w" "$backend" "$task" "$tail40"; then
+  if inbox_steer_busy "$w" "$backend" "$task" "$tail40" "$snapshot"; then
     [ "$verb" != retry ] || return 0
     if ! count=$(fm_task_inbox_record_busy "$STATE" "$task" "$rec"); then
       [ -f "$rec" ] || return 0
@@ -1013,12 +1014,13 @@ secondmate_oldest_queue_row() {  # <queue-path>
 # verdict, a queue frozen past the bound) is NOT an active turn, so a frozen
 # queue still escalates.
 secondmate_in_active_turn() {  # <window> <idle>
-  local w=$1 idle=$2 tail40
+  local w=$1 idle=$2 tail40 snapshot
   [ -n "$w" ] || return 1
   [ "$idle" -lt "$BUSY_TURN_MAX_SECS" ] || return 1
+  snapshot=$(fm_busy_safeguard_snapshot "$STATE" "$(window_to_task "$w" "$STATE")") || snapshot=
   watcher_capture "$(window_backend "$w")" "$w" 40 "$(window_label "$w")" || return 1
   tail40=$WATCHER_CAPTURE
-  window_is_busy "$w" "$tail40"
+  window_is_busy "$w" "$tail40" "$snapshot"
 }
 
 # Set SECONDMATE_BUSY_CLASS to the first token of the semantic busy
@@ -4785,6 +4787,7 @@ EOF
     if [ "$kind" = secondmate ] && ! status_is_paused_or_captain_held "$last"; then
       continue
     fi
+    safeguard_snapshot=$(fm_busy_safeguard_snapshot "$STATE" "$task") || safeguard_snapshot=
     watcher_capture "$(window_backend "$w")" "$w" 40 "$(window_label "$w")" || continue
     tail40=$WATCHER_CAPTURE
     # The matcher is already defined in this shell. It reads the capture this
@@ -4801,7 +4804,7 @@ EOF
     prev=$(cat "$hf" 2>/dev/null || true)
     # Pane evidence can park a worker but cannot identify its turn. Its native
     # StopFailure hook is the only producer of the decision-owned status signal.
-    if fm_busy_safeguard_stopped "$(window_backend "$w")" "$(window_harness "$w")" "$task" "$STATE" "$tail40"; then
+    if fm_busy_safeguard_stopped "$(window_backend "$w")" "$(window_harness "$w")" "$task" "$STATE" "$tail40" "$safeguard_snapshot"; then
       continue
     fi
     # Busy match: a backend's native semantic state when available (herdr, rex), else
@@ -4809,7 +4812,7 @@ EOF
     # harness renders its busy indicator) so busy-looking strings in displayed
     # content cannot suppress stale detection. Read once per window per poll and
     # reused below so a busy verdict is consistent within one cycle.
-    if window_is_busy "$w" "$tail40"; then busy_now=0; else busy_now=1; fi
+    if window_is_busy "$w" "$tail40" "$safeguard_snapshot"; then busy_now=0; else busy_now=1; fi
     if [ "$h" = "$prev" ]; then
       n=$(( $(cat "$cf" 2>/dev/null || echo 0) + 1 ))
       echo "$n" > "$cf"

@@ -29,19 +29,21 @@ new_state_dir() {  # <name>
 # --- writer: arm and apply ---------------------------------------------------
 
 test_safeguard_pause_beats_retained_busy() {
-  local state gen out backend harness banner tail refusal split
+  local state out backend harness banner tail refusal split snapshot
   state=$(new_state_dir safeguard)
-  gen=$("$EV" arm "$state" t1)
-  "$EV" apply "$state" t1 busy --gen "$gen" --source claude-hook --event user-prompt-submit
   banner="API Error: Sonnet 4.6's safeguards flagged this message. Our intentionally broad safeguards allow us to deliver more capabilities faster, but can sometimes flag legitimate cybersecurity work. Learn more: https://support.claude.com/en/articles/14604842-real-time-cyber-safeguards-on-claude"
   for backend in tmux herdr rex tern zellij cmux paseo hc orca; do
-    out=$(fm_busy_classify "$backend" w1 claude t1 "$state" "⏺ $banner")
+    "$EV" arm "$state" t1 >/dev/null
+    "$EV" apply "$state" t1 busy --current-gen --source claude-hook --event user-prompt-submit
+    snapshot=$(fm_busy_safeguard_snapshot "$state" t1)
+    out=$(fm_busy_classify "$backend" w1 claude t1 "$state" "⏺ $banner" "$snapshot")
     [ "$out" = 'unknown safeguard-pause' ] || fail "$backend: refusal was reported as $out"
   done
   # Keep the two signals apart: neither a vendor URL alone nor a quoted
   # mention of safeguards may turn an otherwise busy worker into a stop.
   "$EV" arm "$state" t1 >/dev/null
   "$EV" apply "$state" t1 busy --current-gen --source claude-hook --event user-prompt-submit
+  snapshot=$(fm_busy_safeguard_snapshot "$state" t1)
   for tail in \
     "Sonnet 4.6's safeguards flagged this message. See https://support.claude.com/en/articles/14604842" \
     "API Error: Sonnet 4.6's safeguards flagged this message." \
@@ -54,6 +56,8 @@ test_safeguard_pause_beats_retained_busy() {
     "⏺ $banner"$'\n❯ Continue the review' \
     $'❯ Explain this quote\n'"$banner" \
     $'❯ Explain this fenced quote\n```text\n⏺ '"$banner" \
+    $'❯ Explain this multiline quote\n```\n  ❯ Example\n  ⏺ '"$banner" \
+    $'truncated old output\n```\n⏺ '"$banner" \
     $'❯ ```text\n  ⏺ '"$banner" \
     $'❯ ~~~\n  ⏺ '"$banner" \
     "⏺ ${banner}evil" \
@@ -63,22 +67,22 @@ test_safeguard_pause_beats_retained_busy() {
     "⏺ ${banner%https:*}https://support.claude.com/en/articles/15363606" \
     "⏺ ${banner%https:*}https://support.claude.com/en/articles/8106465" \
     "⏺ API Error: Claude can't help with this. Start a new session to continue. https://www.anthropic.com/legal/aupevil"; do
-    out=$(fm_busy_classify tmux w1 claude t1 "$state" "$tail")
-    [ "$out" = 'busy claude-hook' ] || fail "ordinary or historical output classified as $out: $tail"
+    out=$(fm_busy_classify tmux w1 claude t1 "$state" "$tail" "$snapshot")
+    [ "$out" = 'busy claude-hook' ] || fail "ordinary or historical output misclassified: $tail"
   done
   tail=$(printf '\140\140\140\n⏺ %s\n\140\140\140\n' "$banner")
-  out=$(fm_busy_classify tmux w1 claude t1 "$state" "$tail")
+  out=$(fm_busy_classify tmux w1 claude t1 "$state" "$tail" "$snapshot")
   [ "$out" = 'busy claude-hook' ] || fail 'a quoted banner in a code block was treated as a stop'
   for tail in \
     "$banner"$'\n```\n    ⏺ '"$banner"$'\n```' \
     $'```\n    ⏺ '"$banner"$'\n```'; do
-    out=$(fm_busy_classify tmux w1 claude t1 "$state" "$tail")
+    out=$(fm_busy_classify tmux w1 claude t1 "$state" "$tail" "$snapshot")
     [ "$out" = 'busy claude-hook' ] || fail 'an indented quoted banner was treated as a stop'
   done
   for refusal in \
     "$banner" \
     "API Error: Claude can't help with this. Start a new session to continue. https://www.anthropic.com/legal/aup"; do
-    for tail in "/extra" ".extra" 'extra' '?extra'; do
+    for tail in '/extra' '.extra' 'extra' '?extra' '(extra)' "'extra" ')extra'; do
       if fm_busy_safeguard_pause claude "⏺ $refusal"$'\n    '"$tail"; then
         fail "wrapped URL extension was accepted: $tail"
       fi
@@ -92,8 +96,7 @@ test_safeguard_pause_beats_retained_busy() {
     for tail in \
       "⏺ $refusal"$'\n────────────────────────\n❯ Unsent wording\n────────────────────────' \
       "⏺ $refusal"$'\n────────────────────────\n❯ /\n────────────────────────\n  ❯ /exit   Exit Claude'; do
-      out=$(fm_busy_classify tmux w1 claude t1 "$state" "$tail")
-      [ "$out" = 'unknown safeguard-pause' ] || fail "composer hid refusal: $out"
+      fm_busy_safeguard_pause claude "$tail" || fail 'composer hid refusal'
     done
   done
   # Renderer wrapping, ANSI styling and the actual error bullet survive.
@@ -107,6 +110,11 @@ test_safeguard_pause_beats_retained_busy() {
       fail "unverified $harness rendering was classified as a Claude refusal"
     fi
   done
+  out=$(fm_busy_classify tmux w1 claude t1 "$state" "⏺ $banner" "$snapshot")
+  [ "$out" = 'unknown safeguard-pause' ] || fail 'fresh pane sample did not establish a hold'
+  fm_busy_safeguard_write claude-clear-hold "$state" t1 "$snapshot" || fail 'explicit release failed'
+  out=$(fm_busy_classify tmux w1 claude t1 "$state" "⏺ $banner" "$snapshot")
+  [ "$out" = 'busy claude-hook' ] || fail 'pre-release pane sample reestablished the hold'
   pass 'only current verified Claude refusal banners override retained busy evidence across backends'
 }
 

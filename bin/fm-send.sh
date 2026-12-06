@@ -526,6 +526,7 @@ shift
 # untouched (contract: bin/fm-lease-lib.sh).
 # shellcheck source=bin/fm-lease-lib.sh
 . "$SCRIPT_DIR/fm-lease-lib.sh"
+LEASE_GUARD_TASK=
 if [ -n "$TARGET_META" ]; then
   LEASE_GUARD_TASK=$(fm_send_id_from_meta "$TARGET_META")
   if [ -n "$LEASE_GUARD_TASK" ]; then
@@ -914,9 +915,11 @@ fm_send_feed_resolved_holds() { # <answer-text>
 # error with the attempted resolution attached.
 
 fm_send_safeguard_snapshot() {
-  [ -n "$TARGET_TASK_ID" ] || return 1
-  fm_busy_safeguard_stopped "$TARGET_BACKEND" "$TARGET_HARNESS" "$TARGET_TASK_ID" "$STATE" '' || return 1
-  fm_busy_safeguard_snapshot "$STATE" "$TARGET_TASK_ID"
+  local snapshot
+  [ -n "$LEASE_GUARD_TASK" ] || return 1
+  snapshot=$(fm_busy_safeguard_snapshot "$STATE" "$LEASE_GUARD_TASK") || return 1
+  fm_busy_safeguard_stopped "$TARGET_BACKEND" "$TARGET_HARNESS" "$LEASE_GUARD_TASK" "$STATE" '' || return 1
+  printf '%s\n' "$snapshot"
 }
 
 if [ "${1:-}" = "--key" ]; then
@@ -953,7 +956,7 @@ if [ "${1:-}" = "--key" ]; then
     echo "error: key '$key' not sent to $T ($TARGET_BACKEND send failed; tried $RESOLUTION_TRIED)" >&2
     exit 1
   fi
-  fm_busy_safeguard_write claude-clear-hold "$STATE" "$TARGET_TASK_ID" "$safeguard_snapshot" || true
+  fm_busy_safeguard_write claude-clear-hold "$STATE" "$LEASE_GUARD_TASK" "$safeguard_snapshot" || true
   fm_send_clear_after_interrupt "$semantic_key" || exit 1
   fm_send_record_interrupt "$semantic_key" || exit 1
 else
@@ -1360,7 +1363,7 @@ else
   fi
   case "$verdict" in
   empty)
-    fm_busy_safeguard_write claude-clear-hold "$STATE" "$TARGET_TASK_ID" "$safeguard_snapshot" || true
+    fm_busy_safeguard_write claude-clear-hold "$STATE" "$LEASE_GUARD_TASK" "$safeguard_snapshot" || true
     ;;
   send-failed)
     fm_send_known_undelivered_cleanup ||

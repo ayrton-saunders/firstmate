@@ -2357,6 +2357,7 @@ test_safeguard_pause_surfaces_once() {
   printf '⏺ %s\n' "$error" > "$capture"
   printf 'window=%s\nkind=ship\nharness=claude\n' "$window" > "$state/refused.meta"
   gen=$("$ROOT/bin/fm-busy-event.sh" arm "$state" refused) || fail 'cannot arm Claude worker'
+  replay_safeguard_hook "$state" "$gen" "$prompt_a" UserPromptSubmit '' || fail 'submit A'
   # This due steer predates the refusal. Before the native failure arrives,
   # the pane alone must stop its retry but must not create a decision.
   (
@@ -2371,6 +2372,9 @@ test_safeguard_pause_surfaces_once() {
   [ ! -e "$state/refused.status" ] || fail 'pane-only evidence opened a decision'
   [ ! -e "$state/refused.inbox/.ring-state" ] || fail 'stopped steer spent a ring attempt'
   : > "$capture"
+  replay_safeguard_hook "$state" "$gen" "$prompt_a" StopFailure '' || fail 'replay A without refusal text'
+  replay_safeguard_hook "$state" "$gen" "$prompt_a" Stop '' || fail 'replay Stop for held A'
+  [ ! -e "$state/refused.status" ] || fail 'unconfirmed failure opened a decision'
   (
     . "$ROOT/bin/fm-backend.sh"
     . "$ROOT/bin/fm-busy-lib.sh"
@@ -2380,7 +2384,6 @@ test_safeguard_pause_surfaces_once() {
   ack_stopped_cycle "$state" || fail 'cannot acknowledge stopped unbound cycle'
 
   [ "$away" != away ] || printf 'away\n' > "$state/.afk"
-  replay_safeguard_hook "$state" "$gen" "$prompt_a" UserPromptSubmit '' || fail 'submit A'
   replay_safeguard_hook "$state" "$gen" "$prompt_a" StopFailure "$error" || fail 'refuse A'
   PATH="$fakebin:$PATH" FM_FAKE_TMUX_WINDOW="$window" FM_FAKE_TMUX_CAPTURE="$capture" \
     watch_bg "$state" "$fakebin" "$out"

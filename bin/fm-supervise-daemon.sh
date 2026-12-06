@@ -805,7 +805,7 @@ task_window_harness() {  # <window> <state>
 # its verdict is native, so a failed transcript read is uncertainty, not removal.
 # Other backends treat a failed capture as gone.
 stale_window_is_busy() {  # <window> <state>
-  local win=$1 state=$2 backend harness label task tail40='' verdict
+  local win=$1 state=$2 backend harness label task tail40='' verdict snapshot=
   backend=$(task_window_backend "$win" "$state")
   harness=$(task_window_harness "$win" "$state")
   task=$(window_to_task "$win" "$state")
@@ -813,9 +813,10 @@ stale_window_is_busy() {  # <window> <state>
   if [ "$backend" = t3code ]; then
     [ "$(fm_backend_agent_state "$backend" "$win" 2>/dev/null)" != missing ] || return 2
   else
+    snapshot=$(fm_busy_safeguard_snapshot "$state" "$task") || snapshot=
     tail40=$(fm_backend_capture "$backend" "$win" 40 "$label" 2>/dev/null) || return 2
   fi
-  verdict=$(fm_busy_classify "$backend" "$win" "$harness" "$task" "$state" "$tail40")
+  verdict=$(fm_busy_classify "$backend" "$win" "$harness" "$task" "$state" "$tail40" "$snapshot")
   case "$verdict" in
     busy\ *) return 0 ;;
     unknown\ t3code-native) return 3 ;;

@@ -2739,7 +2739,16 @@ test_no_run_safeguard_pause() {
   out=$(run_crew_state "$d" refused)
   assert_contains "$out" 'state: parked' 'a running run record cannot absorb a current model stop'
   assert_contains "$out" 'validating (running)' 'the underlying run evidence remains visible'
-  FM_FAKE_BUSY_TEXT+=$'\n● Continuing the review now.'
+  FM_FAKE_BUSY_TEXT='● Continuing the review now.'
+  out=$(run_crew_state "$d" refused)
+  assert_contains "$out" 'state: parked' 'redraw alone cannot clear the pane-only hold'
+  local hook event verdict
+  for hook in UserPromptSubmit Stop; do
+    case "$hook" in UserPromptSubmit) event=user-prompt-submit; verdict=busy ;; Stop) event=stop; verdict=idle ;; esac
+    jq -n --arg event "$hook" '{hook_event_name:$event,session_id:"a9b29159-77ea-4cc2-bf86-0a71b0a1a200",prompt_id:"a9b29159-77ea-4cc2-bf86-0a71b0a1a201"}' | \
+      "$ROOT/bin/fm-busy-event.sh" apply "$d/state" refused "$verdict" --gen "$gen" \
+        --source claude-hook --event "$event" --claude-turn-hook || fail "cannot replay $hook"
+  done
   out=$(run_crew_state "$d" refused)
   assert_contains "$out" 'state: working' 'a resumed turn cancels the historical refusal'
   assert_contains "$out" 'source: run-step' 'a resumed turn restores run precedence'
