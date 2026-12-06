@@ -1007,6 +1007,7 @@ _fm_composer_scan_screen() {  # <plain-screen> <cursor-or-empty> [extract-wrap] 
   FM_COMPOSER_SCAN_BOX_TOP=-1
   FM_COMPOSER_SCAN_BOX_BOTTOM=-1
   FM_COMPOSER_SCAN_BOX_AMBIG=0
+  FM_COMPOSER_SCAN_BOX_FAMILY=
   # 1 when the selected (bottom-most, or cursor-holding) complete box is a
   # titled rounded box with an agent prompt glyph row that went unproven: the
   # one shape a Cortex identity would change (see the cortex=ask capability).
@@ -1224,6 +1225,7 @@ _fm_composer_scan_screen() {  # <plain-screen> <cursor-or-empty> [extract-wrap] 
             FM_COMPOSER_SCAN_BOX_TOP=$top
             FM_COMPOSER_SCAN_BOX_BOTTOM=$row
             FM_COMPOSER_SCAN_BOX_AMBIG=$geometry_ambiguous
+            FM_COMPOSER_SCAN_BOX_FAMILY=$current_family
             FM_COMPOSER_SCAN_BOX_GLYPH_ROW=$box_glyph_row
             FM_COMPOSER_SCAN_BOX_GLYPH=$box_glyph
             FM_COMPOSER_SCAN_CORTEX_CANDIDATE=0
@@ -1233,6 +1235,7 @@ _fm_composer_scan_screen() {  # <plain-screen> <cursor-or-empty> [extract-wrap] 
           FM_COMPOSER_SCAN_BOX_TOP=$top
           FM_COMPOSER_SCAN_BOX_BOTTOM=$row
           FM_COMPOSER_SCAN_BOX_AMBIG=$geometry_ambiguous
+          FM_COMPOSER_SCAN_BOX_FAMILY=$current_family
           FM_COMPOSER_SCAN_BOX_GLYPH_ROW=$box_glyph_row
           FM_COMPOSER_SCAN_BOX_GLYPH=$box_glyph
           FM_COMPOSER_SCAN_CORTEX_CANDIDATE=0
@@ -2030,7 +2033,7 @@ fm_composer_claude_top_row() (
   local plain row glyph close max top=-1 bottom=-1
   plain=$(printf '%s\n' "$1" | fm_composer_strip_ansi)
   _fm_composer_scan_screen "$plain" '' 1
-  if [ "$FM_COMPOSER_SCAN_BOX_GLYPH" = '❯' ] && [ "$FM_COMPOSER_SCAN_BOX_AMBIG" = 0 ]; then
+  if [ "$FM_COMPOSER_SCAN_BOX_FAMILY:$FM_COMPOSER_SCAN_BOX_GLYPH:$FM_COMPOSER_SCAN_BOX_AMBIG" = 'rounded:❯:0' ]; then
     top=$FM_COMPOSER_SCAN_BOX_TOP
     bottom=$FM_COMPOSER_SCAN_BOX_BOTTOM
   fi

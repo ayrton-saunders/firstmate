@@ -50,6 +50,10 @@ test_safeguard_pause_beats_retained_busy() {
     "⏺ $banner"$'\n⏺ Continuing the review now.' \
     "⏺ $banner"$'\nSonnet 4.6\047s safeguards stopped the response above · continuing once with that noted' \
     "⏺ $banner"$'\n❯ Continue the review' \
+    "⏺ $banner"$'\n┌───────────────────────────┐\n│ ❯                         │\n└───────────────────────────┘' \
+    "⏺ $banner"$'\n┏━━━━━━━━━━━━━━━━━━━━━━━━━━━┓\n┃ ❯                         ┃\n┗━━━━━━━━━━━━━━━━━━━━━━━━━━━┛' \
+    "⏺ $banner"$'\n╔═══════════════════════════╗\n║ ❯                         ║\n╚═══════════════════════════╝' \
+    "⏺ $banner"$'\n+---------------------------+\n| ❯                         |\n+---------------------------+' \
     $'❯ Explain this quote\n'"$banner" \
     $'❯ Explain this fenced quote\n```text\n⏺ '"$banner" \
     $'❯ Explain this multiline quote\n```\n  ❯ Example\n  ⏺ '"$banner" \
