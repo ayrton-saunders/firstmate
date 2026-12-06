@@ -841,7 +841,7 @@ fm_backend_tern_send_text_submit() {  # <target> <text> <retries> <enter-sleep> 
     if [ "$baseline" = idle ]; then
       verdict=$(fm_backend_tern_wait_for_working "$block" "$confirm_sleep" "$FM_BACKEND_TERN_SUBMIT_POLLS")
       if [ "$verdict" = busy ]; then
-        printf 'empty'
+        fm_composer_submit_started
         return 0
       fi
     else

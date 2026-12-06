@@ -337,7 +337,7 @@ fm_tmux_submit_enter_core() {  # <target> <retries> <enter-sleep> [baseline-idle
           j=0
           while [ "$j" -lt "$retries" ]; do
             if fm_pane_is_busy "$target" "$busy_harness"; then
-              printf 'empty'
+              fm_composer_submit_started
               return 0
             fi
             j=$((j + 1))

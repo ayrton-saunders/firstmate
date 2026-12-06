@@ -2020,6 +2020,19 @@ _fm_composer_bare_rule_sandwich() {  # <plain-screen> <row>
   _fm_composer_titled_rule_row "$above" "${below//─/ }"
 }
 
+fm_composer_titled_envelope_start() (
+  local plain row glyph
+  plain=$(printf '%s\n' "$1" | fm_composer_strip_ansi)
+  _fm_composer_scan_screen "$plain" '' 1
+  row=$FM_COMPOSER_SCAN_BARE_ROW
+  [ "$row" -ge 1 ] || return 1
+  glyph=$(_fm_composer_screen_row "$row" "$plain")
+  fm_composer_normalize_trim_var glyph
+  case "$glyph" in '❯'|'❯ '*) ;; *) return 1 ;; esac
+  _fm_composer_bare_rule_sandwich "$plain" "$row" || return 1
+  printf '%s\n' "$row"
+)
+
 _fm_composer_select_cursorless() {  # <plain-screen> <screen> <styled>
   local plain=$1 screen=$2 styled=$3 generic=-1 next boundary raw trimmed glyph bare footer=0
   FM_COMPOSER_SELECTED_KIND=
@@ -2461,6 +2474,10 @@ EOF
         "$FM_COMPOSER_SELECTED_FIRST" "$FM_COMPOSER_SELECTED_LAST"
       ;;
   esac
+}
+
+fm_composer_submit_started() {
+  if [ "${FM_COMPOSER_REPORT_START:-0}" = 1 ]; then printf 'started'; else printf 'empty'; fi
 }
 
 fm_composer_submit_held() {

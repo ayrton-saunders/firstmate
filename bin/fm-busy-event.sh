@@ -70,6 +70,7 @@ usage:
   fm-busy-event.sh progress <state-dir> <id> --gen G
   fm-busy-event.sh stream <state-dir> <id> <open|progress|close> --gen G --request N
   fm-busy-event.sh retire <state-dir> <id> (--gen G | --current-gen)
+  fm-busy-event.sh release-claude-hold <state-dir> <id> --gen G  # expected native hold on stdin
 See the header comment for the full contract.
 EOF
   exit 2
@@ -81,7 +82,7 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
 CMD=${1:-}
 case "$CMD" in
-  arm|apply|progress|stream|retire) shift ;;
+  arm|apply|progress|stream|retire|release-claude-hold) shift ;;
   *) usage ;;
 esac
 
@@ -363,6 +364,16 @@ if [ "$CMD" = retire ]; then
   lock_release
   umask "$old_umask"
   exit 0
+fi
+if [ "$CMD" = release-claude-hold ]; then
+  rc=0
+  if IFS= read -r expected_hold && [ -n "$expected_hold" ] && [ "$expected_hold" != - ] &&
+      turn=$(fm_busy_claude_turn_read "$STATE" "$ID") && [ "${turn##* }" = "$expected_hold" ]; then
+    read -r candidate phase _ <<< "$turn"
+    write_claude_turn "$candidate" "$phase" - || rc=1
+  fi
+  lock_release
+  exit "$rc"
 fi
 if [ "$CMD" = progress ]; then
   touch "$STATE/$ID.progress" || { lock_release; umask "$old_umask"; exit 1; }

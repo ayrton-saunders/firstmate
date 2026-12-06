@@ -544,14 +544,14 @@ hash_pane() {
 # busy fallbacks and the launch-prompt backstop that keeps a launch pinned at
 # its fm-spawn seed from reading as provably working.
 window_is_busy() {  # <window> <tail40>
-  local w=$1 tail40=$2 task meta verdict
+  local w=$1 tail40=$2 scope=${3:-} task meta verdict
   task=$(window_to_task "$w" "$STATE")
   meta="$STATE/$task.meta"
   if [ -n "$task" ] && [ -f "$meta" ]; then
-    verdict=$(fm_busy_classify_meta "$meta" "$task" "$STATE" "$tail40")
+    verdict=$(fm_busy_classify_meta "$meta" "$task" "$STATE" "$tail40" "$scope")
   else
     verdict=$(fm_busy_classify "$(window_backend "$w")" "$w" "$(window_harness "$w")" \
-      "${task:-unknown}" "$STATE" "$tail40")
+      "${task:-unknown}" "$STATE" "$tail40" "$scope")
   fi
   case "$verdict" in
     busy\ *) return 0 ;;
@@ -1018,7 +1018,7 @@ secondmate_in_active_turn() {  # <window> <idle>
   [ "$idle" -lt "$BUSY_TURN_MAX_SECS" ] || return 1
   watcher_capture "$(window_backend "$w")" "$w" 40 "$(window_label "$w")" || return 1
   tail40=$WATCHER_CAPTURE
-  window_is_busy "$w" "$tail40"
+  window_is_busy "$w" "$tail40" secondmate-drain
 }
 
 # Set SECONDMATE_BUSY_CLASS to the first token of the semantic busy

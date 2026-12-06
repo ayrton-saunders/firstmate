@@ -1136,7 +1136,15 @@ fm_busy_launch_prompt_parked() {  # <harness>
 # inbox, but cannot assign the error to a turn or open a decision.
 fm_busy_safeguard_pause() {  # <harness> <pane-tail>
   case "$1" in claude|claude-*) ;; *) return 1 ;; esac
-  _fm_busy_claude_refusal pane "$2"
+  local boundary=
+  case "$2" in *'────────'*)
+    if ! declare -F fm_composer_titled_envelope_start >/dev/null; then
+      . "${BASH_SOURCE[0]%/*}/fm-composer-lib.sh"
+    fi
+    boundary=$(fm_composer_titled_envelope_start "$2") || boundary=
+    ;;
+  esac
+  _fm_busy_claude_refusal pane "$2" "$boundary"
 }
 
 fm_busy_secondmate_safeguard_pause() {
@@ -1184,7 +1192,7 @@ fm_busy_claude_failure_refusal() {  # <StopFailure.last_assistant_message>
 }
 
 _fm_busy_claude_refusal() {  # <pane|hook> <text>
-  printf '%s\n' "$2" | awk -v mode="$1" '
+  printf '%s\n' "$2" | awk -v mode="$1" -v boundary="${3:-}" '
     # Allow renderer line breaks inside the exact URL, never same-row spaces.
     function wrapped_url(url,    i,c,re) {
       for (i = 1; i <= length(url); i++) {
@@ -1234,6 +1242,7 @@ _fm_busy_claude_refusal() {  # <pane|hook> <text>
         if (rule && rows[rule + 1] ~ /^[ \t]*❯([[:space:]]|$)/) end = rule - 1
         rule = i
       }
+      if (boundary != "" && boundary - 1 < end) end = boundary - 1
       for (i = 1; i <= end; i++) {
         row = rows[i]
         prompt = (row ~ /^ ? ?❯[[:space:]]+[^[:space:]]/)

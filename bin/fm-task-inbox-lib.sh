@@ -377,7 +377,6 @@ fm_task_inbox_doorbell_line() {  # <record-path>
 
 _fm_task_inbox_safeguard_context() {  # <backend> <record-path>
   local dir=${2%/*} state task harness
-  dir=${dir%/handled}
   case "$dir" in */*.inbox) ;; *) return 1 ;; esac
   state=${dir%/*}
   task=${dir##*/}; task=${task%.inbox}
@@ -419,10 +418,11 @@ _fm_task_inbox_submit_held() {
 # whose Enter never landed, so on an agent not reported busy it is submitted
 # rather than skipped; skipping it would block every later ring. On both paths
 # a lost first Enter gets one confirmed retry.
-fm_task_inbox_ring() {  # <backend> <target> <record-path> [expected-label] [automatic|explicit]
-  local backend=$1 target=$2 rec=$3 label=${4:-} delivery=${5:-automatic} line cstate verdict rc=0
+fm_task_inbox_ring() {  # <backend> <target> <record-path> [expected-label] [explicit]
+  local backend=$1 target=$2 rec=$3 label=${4:-} delivery=${5-} line cstate verdict rc=0
   local inbox_backend=$1 inbox_target=$2 inbox_rec=$3 inbox_label=${4:-} FM_COMPOSER_SUBMIT_HOLD=
-  case "$delivery" in automatic|explicit) ;; *) return 2 ;; esac
+  case $#:$delivery in 3:|4:|5:explicit) ;; *) return 2 ;; esac
+  case "${rec%/*}" in */*.inbox) ;; *) return 2 ;; esac
   case "$(fm_backend_agent_state "$backend" "$target" 2>/dev/null || true)" in
     dead|missing) return 3 ;;
   esac
@@ -430,7 +430,7 @@ fm_task_inbox_ring() {  # <backend> <target> <record-path> [expected-label] [aut
     return 2
   fi
   cstate=$(fm_backend_composer_state "$backend" "$target" "$label" 2>/dev/null) || cstate=unknown
-  if [ "$delivery" = automatic ] && _fm_task_inbox_safeguard_context "$backend" "$rec" >/dev/null; then
+  if [ -z "$delivery" ] && _fm_task_inbox_safeguard_context "$backend" "$rec" >/dev/null; then
     FM_COMPOSER_SUBMIT_HOLD=1
     _fm_task_inbox_submit_held && return 4
   fi
@@ -458,6 +458,7 @@ fm_task_inbox_ring() {  # <backend> <target> <record-path> [expected-label] [aut
   # The verdict is read only to report a failed keystroke; every other value
   # (empty, pending, unknown, ...) is deliberately ignored, never proof.
   [ "$verdict" != send-failed ] || return 2
+  [ "$delivery:$verdict" != explicit:started ] || printf 'started'
   return 0
 }
 

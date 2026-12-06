@@ -1095,7 +1095,7 @@ fm_backend_rex_send_text_submit() {  # <target> <text> <retries> <enter-sleep> <
               return 0
             fi
             if [ "$(fm_backend_rex_delivery_busy "$target" "$busy_harness")" = busy ]; then
-              printf 'empty'
+              fm_composer_submit_started
               return 0
             fi
             j=$((j + 1))

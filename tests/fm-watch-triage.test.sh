@@ -2446,6 +2446,17 @@ test_safeguard_pause_surfaces_once() {
   printf 'resolved [key=%s]: reviewed\n' "$key_c" >> "$state/refused.status"
   replay_safeguard_hook "$state" "$gen" "$prompt_c" StopFailure "$error" || fail 'replay resolved C'
   [ "$(status_open_decisions "$state/refused.status" | cut -f1)" = "$key_a" ] || fail 'replay reopened C'
+  "$ROOT/bin/fm-busy-event.sh" release-claude-hold "$state" refused --gen "$gen" \
+    <<< "fecb5854-1922-4a66-ab21-cf24cd4552ca.$prompt_a" || fail 'stale release failed'
+  (
+    . "$ROOT/bin/fm-backend.sh"
+    . "$ROOT/bin/fm-busy-lib.sh"
+    fm_busy_classify tmux "$window" claude refused "$state" ''
+    printf '\n'
+    "$ROOT/bin/fm-busy-event.sh" release-claude-hold "$state" refused --gen "$gen" \
+      <<< "fecb5854-1922-4a66-ab21-cf24cd4552ca.$prompt_c" || exit 1
+    fm_busy_classify tmux "$window" claude refused "$state" ''
+  ) | diff - <(printf 'unknown safeguard-pause\nidle claude-hook') || fail 'explicit release did not target only the observed hold'
   pass "safeguard decisions are bound to refused turns and route once ($away)"
 }
 
