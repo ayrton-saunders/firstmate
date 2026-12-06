@@ -2361,7 +2361,11 @@ test_safeguard_pause_surfaces_once() {
   gen=$("$ROOT/bin/fm-busy-event.sh" arm "$state" refused) || fail 'cannot arm Claude worker'
   # This due steer predates the refusal. Before the native failure arrives,
   # the pane alone must stop its retry but must not create a decision.
-  ( . "$ROOT/bin/fm-task-inbox-lib.sh"; fm_task_inbox_write "$state" refused 'old steer' ) >/dev/null || fail 'cannot enqueue steer'
+  (
+    # shellcheck source=/dev/null
+    . "$ROOT/bin/fm-task-inbox-lib.sh"
+    fm_task_inbox_write "$state" refused 'old steer'
+  ) >/dev/null || fail 'cannot enqueue steer'
   PATH="$fakebin:$PATH" FM_FAKE_TMUX_WINDOW="$window" FM_FAKE_TMUX_CAPTURE="$capture" \
     watch_bg "$state" "$fakebin" "$out" env FM_TASK_INBOX_GRACE_SECS=0
   pid=$!
@@ -2388,8 +2392,11 @@ test_safeguard_pause_surfaces_once() {
   # still contains A. The same visible error then genuinely stops C.
   replay_safeguard_hook "$state" "$gen" "$prompt_b" UserPromptSubmit '' || fail 'submit B'
   replay_safeguard_hook "$state" "$gen" "$prompt_a" StopFailure "$error" || fail 'replay A'
-  ( . "$ROOT/bin/fm-busy-lib.sh"; fm_busy_classify tmux "$window" claude refused "$state" '' ) | \
-    grep -Fxq 'busy claude-hook' || fail 'the late failure settled the newer turn'
+  (
+    # shellcheck source=/dev/null
+    . "$ROOT/bin/fm-busy-lib.sh"
+    fm_busy_classify tmux "$window" claude refused "$state" ''
+  ) | grep -Fxq 'busy claude-hook' || fail 'the late failure settled the newer turn'
   replay_safeguard_hook "$state" "$gen" "$prompt_b" Stop '' || fail 'settle B'
   [ "$(status_open_decisions "$state/refused.status" | cut -f1)" = "$key_a" ] || fail 'succeeded B gained a decision'
   replay_safeguard_hook "$state" "$gen" "$prompt_c" UserPromptSubmit '' || fail 'submit C'
