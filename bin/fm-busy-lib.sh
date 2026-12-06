@@ -1204,18 +1204,14 @@ _fm_busy_claude_refusal() {  # <pane|hook> <text>
         if (i > 1 && mode == "pane") re = re "(\n[ \t]*)?"
         re = re (c == "." ? "[.]" : c)
       }
-      return "(^|[[:space:]<(\042])" re
+      return "(^|[[:space:]])" re
     }
     function pane_heading(row) {
       return row ~ /^ ? ?⏺[[:space:]]+API Error: /
     }
-    function exact_url(text, re,    rest, boundary) {
+    function exact_url(text, re,    rest) {
       if (!match(text, re)) return 0
-      boundary = substr(text, RSTART, 1)
       rest = substr(text, RSTART + RLENGTH)
-      if (boundary == "<") sub(/^>/, "", rest)
-      if (boundary == "(") sub(/^\)/, "", rest)
-      if (boundary == "\042") sub(/^\042/, "", rest)
       sub(/^[.]/, "", rest)
       return rest ~ /^($|[[:space:]])/ && !(mode == "pane" && rest ~ /^[ \t]*\n[ \t]*[^ \t\n]/)
     }

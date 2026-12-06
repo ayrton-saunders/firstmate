@@ -2743,6 +2743,16 @@ test_no_run_safeguard_pause() {
   out=$(run_crew_state "$d" refused)
   assert_contains "$out" 'state: working' 'a pane-only stop is no longer reported after redraw'
   assert_contains "$out" 'source: run-step' 'run precedence is restored without current stop evidence'
+  FM_FAKE_AXI_STATUS=''
+  FM_FAKE_BUSY=0
+  "$ROOT/bin/fm-busy-event.sh" apply "$d/state" refused idle --gen "$gen" --source claude-hook --event stop \
+    || fail 'could not record idle worker after redraw'
+  printf 'needs-decision [key=model-safeguard-%064d]: model safeguard stopped worker; decision required\n' 0 >> "$d/state/refused.status"
+  out=$(run_crew_state "$d" refused)
+  assert_contains "$out" 'state: unknown' 'an old safeguard decision alone does not park a resumed idle worker'
+  printf 'needs-decision [key=review-choice]: choose a review option\n' >> "$d/state/refused.status"
+  out=$(run_crew_state "$d" refused)
+  assert_contains "$out" 'state: parked' 'ordinary decision declarations still park an idle worker'
   unset FM_FAKE_BUSY_TEXT
   pass 'crew-state reports a safeguard-stopped worker as parked despite retained busy evidence'
 }

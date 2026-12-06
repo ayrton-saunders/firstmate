@@ -228,7 +228,7 @@ A repeat of the same stop does not reopen its decision; a later stop has its own
 Without matching native evidence, a recognized banner can still park the worker but opens no decision, and automatic delivery can resume once the banner is no longer recognized.
 Inspect the worker if it is parked with no matching decision rather than relying on a wake: [decision publication can fail without lifting a native hold](../bin/fm-busy-event.sh).
 
-A prompt submission alone does not clear the native hold: a matching end event confirms the successor turn, clearing the previous hold or replacing it if the successor is also refused.
+Neither a prompt submission nor a non-safeguard `StopFailure` clears the native hold: a matching successful `Stop` for a successor clears it, and a matching safeguard `StopFailure` for a successor replaces it.
 An explicit captain text send can still submit and release the prior hold if the backend verifies that a turn started; a key receipt or empty composer alone is not enough.
 This stop handling does not apply to T3 Code or change the secondmate wake drain.
 See [safeguard verification](verification/runtime-backends.md#model-safeguard-stops) for the distinction between recorded rendering and offline hook replay.

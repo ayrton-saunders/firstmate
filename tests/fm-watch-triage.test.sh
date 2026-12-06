@@ -2420,6 +2420,15 @@ test_safeguard_pause_surfaces_once() {
     . "$ROOT/bin/fm-busy-lib.sh"
     fm_busy_classify tmux "$window" claude refused "$state" ''
   ) | grep -Fxq 'unknown safeguard-pause' || fail 'submission lifted the stopped-worker hold'
+  replay_safeguard_hook "$state" "$gen" "$prompt_b" StopFailure '' authentication_failed || fail 'B authentication failure'
+  (
+    # shellcheck source=/dev/null
+    . "$ROOT/bin/fm-backend.sh"
+    # shellcheck source=/dev/null
+    . "$ROOT/bin/fm-busy-lib.sh"
+    fm_busy_classify tmux "$window" claude refused "$state" ''
+  ) | grep -Fxq 'unknown safeguard-pause' || fail 'B authentication failure lifted the stopped-worker hold'
+  [ "$(status_open_decisions "$state/refused.status" | cut -f1)" = "$key_a" ] || fail 'B authentication failure opened a decision'
   replay_safeguard_hook "$state" "$gen" "$prompt_b" Stop '' || fail 'settle B'
   (
     # shellcheck source=/dev/null

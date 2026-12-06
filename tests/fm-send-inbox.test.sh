@@ -65,13 +65,17 @@ case "${1:-}" in
     done
     if [ "$literal" = 1 ]; then
       printf '%s\n' "${1:-}" >> "$FM_SEND_LOG"
+    elif [ "${1:-}" = Enter ] && [ -n "${FM_FAKE_START_MARKER:-}" ] && [ -s "$FM_SEND_LOG" ]; then
+      : > "$FM_FAKE_START_MARKER"
     fi
     exit 0 ;;
   display-message)
     for a in "$@"; do case "$a" in *cursor_y*) printf '1\n'; exit 0 ;; esac; done
     printf 'fakepane\n'; exit 0 ;;
   capture-pane)
-    if [ "${FM_FAKE_TMUX_COMPOSER:-}" = pending ]; then
+    if [ -n "${FM_FAKE_START_MARKER:-}" ] && [ -f "$FM_FAKE_START_MARKER" ]; then
+      printf 'work in progress\nesc to interrupt\n'
+    elif [ "${FM_FAKE_TMUX_COMPOSER:-}" = pending ]; then
       printf '╭──────────────╮\n│ leftover txt │\n╰──────────────╯\n'
     else
       printf '╭────╮\n│    │\n╰────╯\n'
@@ -114,6 +118,44 @@ run_send() { # <case-dir> <err-file> [env...] -- <fm-send args...>
     FM_SEND_SETTLE=0 ${envs[@]+"${envs[@]}"} \
     "$SEND" "$@" >/dev/null 2>"$err"
 }
+
+test_explicit_send_releases_only_on_verified_start() {
+  local dir state err gen hook out text
+  for text in 'please continue' '/review'; do
+    dir=$(setup_case "explicit-hold-${text##*/}")
+    state="$dir/home/state"; err="$dir/send.err"
+    gen=$("$ROOT/bin/fm-busy-event.sh" arm "$state" t1) || fail 'arm failed'
+    hook='{"session_id":"fecb5854-1922-4a66-ab21-cf24cd4552ca","prompt_id":"ff3efde5-3ae4-4890-994e-7a317de3af61"}'
+    jq -c '. + {hook_event_name:"UserPromptSubmit"}' <<< "$hook" | \
+      "$ROOT/bin/fm-busy-event.sh" apply "$state" t1 busy --gen "$gen" --source claude-hook --event user-prompt-submit --claude-turn-hook \
+      || fail 'submit replay failed'
+    jq -c --arg message "API Error: Claude can't help with this. Start a new session to continue. https://www.anthropic.com/legal/aup" \
+      '. + {hook_event_name:"StopFailure",last_assistant_message:$message}' <<< "$hook" | \
+      "$ROOT/bin/fm-busy-event.sh" apply "$state" t1 idle --gen "$gen" --source claude-hook --event stop-failure --claude-turn-hook \
+      || fail 'refusal replay failed'
+    run_send "$dir" "$err" -- t1 --key Enter || fail 'explicit key failed'
+    out=$(claude_busy_verdict "$state")
+    [ "$out" = 'unknown safeguard-pause' ] || fail "key receipt released the native hold: $out"
+    run_send "$dir" "$err" -- t1 "$text" || fail "empty-composer send failed: $(<"$err")"
+    [ -s "$dir/send.log" ] || fail 'explicit send did not type'
+    out=$(claude_busy_verdict "$state")
+    [ "$out" = 'unknown safeguard-pause' ] || fail "empty read-back released the native hold: $out"
+    run_send "$dir" "$err" FM_FAKE_START_MARKER="$dir/started" -- t1 "$text" \
+      || fail "verified explicit send failed: $(<"$err")"
+    [ -f "$dir/started" ] || fail 'the backend fixture did not observe a typed submit'
+    out=$(claude_busy_verdict "$state")
+    [ "$out" = 'idle claude-hook' ] || fail "verified explicit send did not release the native hold: $out"
+  done
+  pass 'fm-send inbox and typed commands release a native hold only on verified start'
+}
+
+claude_busy_verdict() (
+  # shellcheck source=/dev/null
+  . "$ROOT/bin/fm-backend.sh"
+  # shellcheck source=/dev/null
+  . "$ROOT/bin/fm-busy-lib.sh"
+  fm_busy_classify tmux sess:fm-t1 claude t1 "$1" ''
+)
 
 record_body() { # <record>
   bash -c '. "$1"; fm_task_inbox_body "$2"' _ "$ROOT/bin/fm-task-inbox-lib.sh" "$2"
@@ -542,6 +584,7 @@ test_empty_message_refused() {
   pass "fm-send: an empty or whitespace-only text steer refuses before marking, recording, or typing"
 }
 
+test_explicit_send_releases_only_on_verified_start
 test_text_steer_rides_inbox
 test_deep_home_doorbell_stays_short
 test_multiline_steer_is_legal

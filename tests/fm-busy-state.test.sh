@@ -29,7 +29,7 @@ new_state_dir() {  # <name>
 # --- writer: arm and apply ---------------------------------------------------
 
 test_safeguard_pause_beats_retained_busy() {
-  local state out backend harness banner tail refusal split
+  local state out backend harness banner tail refusal split opening closing wrapped
   state=$(new_state_dir safeguard)
   banner="API Error: Sonnet 4.6's safeguards flagged this message. Our intentionally broad safeguards allow us to deliver more capabilities faster, but can sometimes flag legitimate cybersecurity work. Learn more: https://support.claude.com/en/articles/14604842-real-time-cyber-safeguards-on-claude"
   "$EV" arm "$state" t1 >/dev/null
@@ -79,6 +79,16 @@ test_safeguard_pause_beats_retained_busy() {
   for refusal in \
     "$banner" \
     "API Error: Claude can't help with this. Start a new session to continue. https://www.anthropic.com/legal/aup"; do
+    fm_busy_claude_failure_refusal "$refusal" || fail 'bare native refusal was missed'
+    for opening in '<' '(' '"'; do
+      case "$opening" in '<') closing='>' ;; '(') closing=')' ;; *) closing='"' ;; esac
+      for tail in '' "$closing"; do
+        wrapped="${refusal%https:*}${opening}https:${refusal##*https:}$tail"
+        if fm_busy_safeguard_pause claude "⏺ $wrapped" || fm_busy_claude_failure_refusal "$wrapped"; then
+          fail "unobserved URL wrapper was accepted: $wrapped"
+        fi
+      done
+    done
     for tail in '/extra' '.extra' 'extra' '?extra' '(extra)' "'extra" ')extra'; do
       if fm_busy_safeguard_pause claude "⏺ $refusal"$'\n    '"$tail"; then
         fail "wrapped URL extension was accepted: $tail"

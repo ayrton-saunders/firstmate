@@ -382,6 +382,10 @@ map_log_state() {  # <line>
 
 LOG_LINE=$(status_current_line "$LOG" "$KIND")
 LOG_VERB=$(status_line_verb "$LOG_LINE")
+if [ "$LOG_VERB" = needs-decision ] && [[ "$(_fm_decision_key "$LOG_LINE" '')" =~ ^model-safeguard-[0-9a-f]{64}$ ]]; then
+  LOG_LINE=
+  LOG_VERB=
+fi
 
 # --- remote secondmate: the true source is the remote endpoint ---------------
 # A remote mate's recorded worktree and backend target live on its own host, so

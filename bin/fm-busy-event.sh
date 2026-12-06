@@ -292,6 +292,7 @@ apply_claude_turn() {
       fi
       if [ "$HOOK_REFUSAL" != 1 ]; then
         [ "$phase" = pending ] || return 3
+        if [ "$EVENT" = stop-failure ] && [ "$hold" != - ]; then return 0; fi
         write_claude_turn "$candidate" settled -
         return $?
       fi
