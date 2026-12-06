@@ -381,8 +381,10 @@ map_log_state() {  # <line>
 }
 
 crew_status_is_safeguard() {
+  local key
   case "$1" in *model-safeguard-*) ;; *) return 1 ;; esac
-  [[ "$(_fm_decision_key "$1" '')" =~ ^model-safeguard-[0-9a-f]{64}$ ]]
+  key=$(_fm_decision_key "$1" '') || return 1
+  [ "$key" = "model-safeguard-$ID" ] || [[ "$key" =~ ^model-safeguard-[0-9a-f]{64}$ ]]
 }
 
 LOG_LINE=$(status_current_line "$LOG" "$KIND" crew_status_is_safeguard)
