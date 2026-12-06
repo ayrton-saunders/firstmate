@@ -1875,7 +1875,7 @@ is_wake_reason() {  # <reason>
 handle_wake() {  # <reason> <state>
   local reason=$1 state=$2 decision action distilled task last stale_detail dialog_name=''
   local capture="$state/.subsuper-classified-end.$$" span_record='' span_rc='' endpoint ident rest sig marker
-  local kind="" arg="" classification_failed=0 span_failure_repeat=0
+  local kind="" arg="" classification_failed=0 span_failure_repeat=0 span_has_decision=0
   : > "$capture" || return 1
   if should_force_self "$reason"; then
     log "wake force-self (FM_INJECT_SKIP): $reason"
@@ -1898,9 +1898,9 @@ handle_wake() {  # <reason> <state>
               task=$(window_to_task "$arg" "$state")
               if [ -n "$task" ]; then
                 reconcile_overdue_pause "$state" "$task" || true
-                span_record=$(status_span_first_actionable_record "$state/$task.status" \
-                  "$(status_seen_offset "$state" "$task")" '' '' \
-                  "$(overdue_delivered_key "$state" "$task")")
+                status_span_first_actionable_record "$state/$task.status" \
+                  "$(status_seen_offset "$state" "$task")" span_record span_has_decision \
+                  "$(overdue_delivered_key "$state" "$task")"
                 span_rc=$?
                 case "$span_rc" in
                   0|1)
@@ -1943,10 +1943,13 @@ handle_wake() {  # <reason> <state>
                 *) case "$stale_detail" in
                      idle\ *s,\ possible\ wedge,\ escalation\ *)
                        last=$(status_declared_wait_line "$state/$task.status")
-                       status_is_paused_or_captain_held "$last" \
-                         || { [ -e "${FM_CONFIG_OVERRIDE:-$FM_HOME/config}/wedge-defer-worker-wait" ] \
-                                && status_worker_wait_verb "$state/$task.status" >/dev/null; } \
-                         || decision="escalate|${reason#stale: }"
+                       if ! { [ "$span_rc" -eq 0 ] && [ "$span_has_decision" -eq 1 ]; } \
+                         && ! status_is_paused_or_captain_held "$last" \
+                         && ! { [ -e "${FM_CONFIG_OVERRIDE:-$FM_HOME/config}/wedge-defer-worker-wait" ] \
+                                && status_worker_wait_verb "$state/$task.status" >/dev/null; }; then
+                         decision="escalate|${reason#stale: }"
+                         : > "$capture" || return 1
+                       fi
                        ;;
                    esac ;;
               esac ;;

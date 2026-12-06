@@ -1974,6 +1974,41 @@ test_housekeeping_safeguard_clears_stale_marker() {
   pass 'away housekeeping clears an aged wedge marker on a native safeguard after redraw'
 }
 
+test_queued_wedge_surfaces_later_native_decision() (
+  local dir state task=queued-stop win reason gen hook message status buffer key
+  dir=$(make_supercase queued-wedge-safeguard)
+  state="$dir/state"; win="sess:fm-$task"; status="$state/$task.status"
+  buffer="$state/.subsuper-escalations"
+  export FM_HOME="$dir" FM_STATE_OVERRIDE="$state" FM_CONFIG_OVERRIDE="$dir/config"
+  export FM_WAKE_QUEUE="$state/.wake-queue" FM_WAKE_QUEUE_LOCK="$state/.wake-queue.lock"
+  export FM_ESCALATE_BATCH_SECS=999
+  # shellcheck source=/dev/null
+  . "$ROOT/bin/fm-wake-lib.sh"
+  fm_write_meta "$state/$task.meta" "window=$win" "kind=ship" "harness=claude"
+  printf 'away\n' > "$state/.afk"
+  printf 'working: reviewing\n' > "$status"
+  reason="stale: $win (idle 250s, possible wedge, escalation 2)"
+  fm_wake_append stale "$win" "$reason" || fail 'could not queue the older wedge'
+  gen=$("$ROOT/bin/fm-busy-event.sh" arm "$state" "$task") || fail 'arm failed'
+  hook='{"session_id":"fecb5854-1922-4a66-ab21-cf24cd4552ca","prompt_id":"ff3efde5-3ae4-4890-994e-7a317de3af61"}'
+  jq -c '. + {hook_event_name:"UserPromptSubmit"}' <<< "$hook" | \
+    "$ROOT/bin/fm-busy-event.sh" apply "$state" "$task" busy --gen "$gen" --source claude-hook --event user-prompt-submit --claude-turn-hook \
+    || fail 'submit replay failed'
+  message="API Error: Claude can't help with this. Start a new session to continue. https://www.anthropic.com/legal/aup"
+  jq -c --arg message "$message" '. + {hook_event_name:"StopFailure",last_assistant_message:$message}' <<< "$hook" | \
+    "$ROOT/bin/fm-busy-event.sh" apply "$state" "$task" idle --gen "$gen" --source claude-hook --event stop-failure --claude-turn-hook \
+    || fail 'refusal replay failed'
+  key=$(status_open_decisions "$status" | cut -f1)
+  [ -n "$key" ] || fail 'native refusal did not produce a decision'
+  handle_durable_wakes 'heartbeat' "$state" || fail 'could not drain the older wedge'
+  assert_contains "$(<"$buffer")" "[key=$key]: model safeguard stopped worker; decision required" 'queued wedge must present the later native decision'
+  assert_not_contains "$(<"$buffer")" 'possible wedge' 'the older wedge must not replace the decision'
+  [ "$(status_seen_offset "$state" "$task")" = "$(log_size "$status")" ] || fail 'the presented decision did not advance its cursor'
+  handle_wake "needs-decision: $status" "$state" || fail 'decision signal failed'
+  [ "$(wc -l < "$buffer" | tr -d ' ')" = 1 ] || fail 'the decision signal presented the same decision twice'
+  pass 'a queued wedge presents a later native safeguard decision exactly once'
+)
+
 test_housekeeping_herdr_persistent_stale_resolves_meta() {
   local dir state key
   dir=$(make_supercase stale-herdr-persistent)
@@ -3938,6 +3973,7 @@ test_housekeeping_seeds_pause_marker_from_status
 test_housekeeping_persistent_stale_escalates
 test_housekeeping_resumed_stale_cleared
 test_housekeeping_safeguard_clears_stale_marker
+test_queued_wedge_surfaces_later_native_decision
 test_housekeeping_paused_resurfaces_and_resets
 test_housekeeping_captain_held_resurfaces_and_resets
 test_housekeeping_captain_held_silenced_only_by_an_away_record
