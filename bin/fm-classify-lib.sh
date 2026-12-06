@@ -2717,9 +2717,9 @@ _fm_status_open_decision_origins() {  # <status-file> [<kind>]
   printf '%s' "$origins"
 }
 
-status_span_first_actionable_record() {  # <status-file> <start-offset> [record-var] [needs-decision-var] [ignored-blocked-key]
-  local f=$1 start=${2:-0} output_var=${3-} needs_var=${4-} ignored_blocked_key=${5-} size ident cur_ident scratch chunk_file result
-  local line verb key origins='' folded=0 rc=1 failed=0 line_number=0 live_line='' events='' _line _key _fm_span_needs_decision=0
+status_span_first_actionable_record() {  # <status-file> <start-offset> [record-var] [needs-decision-var] [ignored-blocked-key] [actionable-decision-var]
+  local f=$1 start=${2:-0} output_var=${3-} needs_var=${4-} ignored_blocked_key=${5-} actionable_var=${6-} size ident cur_ident scratch chunk_file result
+  local line verb key origins='' folded=0 rc=1 failed=0 line_number=0 live_line='' events='' _line _key _fm_span_needs_decision=0 actionable_decision=0
   [ -e "$f" ] || { [ -L "$f" ] && return 2; return 1; }
   [ -f "$f" ] && [ -r "$f" ] && [ ! -L "$f" ] || return 2
   ident=$(_fm_open_decisions_file_ident "$f") || return 2
@@ -2733,6 +2733,7 @@ status_span_first_actionable_record() {  # <status-file> <start-offset> [record-
     if [ -n "$output_var" ]; then
       printf -v "$output_var" '%s' "$result"
       [ -z "$needs_var" ] || printf -v "$needs_var" '%s' 0
+      [ -z "$actionable_var" ] || printf -v "$actionable_var" '%s' 0
     else
       printf '%s' "$result"
     fi
@@ -2764,7 +2765,7 @@ status_span_first_actionable_record() {  # <status-file> <start-offset> [record-
         key=$(_fm_decision_key "$line") || {
           [ -n "$events" ] && events="${events} ; "
           events="${events}${line}"
-          [ "$verb" = needs-decision ] && _fm_span_needs_decision=1
+          [ "$verb" = needs-decision ] && actionable_decision=1
           rc=0
           continue
         }
@@ -2773,7 +2774,7 @@ status_span_first_actionable_record() {  # <status-file> <start-offset> [record-
         _fm_decision_key_transition_allowed "$key" "$(status_line_note "$line")" || {
           [ -n "$events" ] && events="${events} ; "
           events="${events}reconciliation-required: ${line}"
-          [ "$verb" = needs-decision ] && _fm_span_needs_decision=1
+          [ "$verb" = needs-decision ] && actionable_decision=1
           rc=0
           continue
         }
@@ -2790,8 +2791,9 @@ EOF
         [ -n "$live_line" ] && [ "$line_number" -eq "$live_line" ] || continue
         [ -n "$events" ] && events="${events} ; "
         events="${events}${line}"
-        if [ "$verb" = needs-decision ] || { [ "$verb" = blocked ] &&
-          _fm_is_pending_reply_escalation "$key" "$(status_line_note "$line")"; }; then
+        if [ "$verb" = needs-decision ]; then
+          actionable_decision=1
+        elif _fm_is_pending_reply_escalation "$key" "$(status_line_note "$line")"; then
           _fm_span_needs_decision=1
         fi
         rc=0
@@ -2808,7 +2810,9 @@ EOF
   if [ "$rc" -eq 0 ]; then result="${size}"$'\t'"${ident}"$'\t'"${events}"; else result="${size}"$'\t'"${ident}"; fi
   if [ -n "$output_var" ]; then
     printf -v "$output_var" '%s' "$result"
+    [ "$actionable_decision" -eq 0 ] || _fm_span_needs_decision=1
     [ -z "$needs_var" ] || printf -v "$needs_var" '%s' "$_fm_span_needs_decision"
+    [ -z "$actionable_var" ] || printf -v "$actionable_var" '%s' "$actionable_decision"
   else
     printf '%s' "$result"
   fi
