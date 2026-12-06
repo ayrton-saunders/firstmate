@@ -320,7 +320,7 @@ It owns task endpoint creation, bounded capture, text/key sends, current-path re
 Unknown backend names fail loudly.
 For compatibility, default tmux tasks do not write `backend=tmux`; every reader treats a missing `backend=` field as `tmux`.
 `fm-watch.sh` decides each window's busy state through the semantic contract above, including its captured-text backstops.
-The script's header owns stable model-refusal decision notification; [runtime backend verification](verification/runtime-backends.md#model-safeguard-stops) records its verified harness scope.
+The [busy-event writer](../bin/fm-busy-event.sh) owns Claude safeguard decision publication; see [Claude worker safeguard stops](watcher-continuity.md#claude-worker-safeguard-stops) for the operator contract.
 Herdr's native `agent.get` verdict still participates, but only as evidence of activity: a native `busy` is accepted when the task has no record of its own, while a native `idle` is not, because `agent.get` reports generation state and reads idle while a worker blocks on its own long-running foreground tool call.
 Rex's OSC 7501 program status participates the same way, as positive activity evidence only, and only while the process that reported it is still in the block's foreground chain.
 tern can supply native busy/idle/blocked vocabulary from `tern ctl` agent state when a window control endpoint is available (`working`→busy, `idle`→idle, `waiting_input`→blocked); Herdr's own busy_state folds blocked into idle, while tern keeps the extra distinction, and shared consumers still key only on the exact word `busy` so blocked is not-busy like herdr idle; when `ctl` is unavailable tern degrades to `unknown` rather than failing hard.

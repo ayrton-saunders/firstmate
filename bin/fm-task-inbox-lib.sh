@@ -62,6 +62,12 @@
 # Fire-and-forget retries remain outside escalation. A positively
 # dead or missing endpoint skips delivery and the ladder and escalates directly.
 # This library owns the schedule, durable budgets, and escalation marker.
+# A Claude safeguard deferral is not a spent ring attempt and does not clear
+# the fire-and-forget retry mark or escalate for an unread instruction.
+# Automatic submit checks before typing and before each Enter, or once before
+# hc's combined paste-and-submit command and again before any separate retry.
+# Those checks are not atomic with input: a refusal can arrive between them,
+# including inside hc's combined command.
 # If delivery-attempt or busy-deferral bookkeeping fails while the record remains unhandled,
 # the caller surfaces that failure instead of retrying silently; a concurrently
 # removed inbox is a quiet no-op. Escalation deliberately queues the wake before
@@ -74,10 +80,10 @@
 # fm-send's ring at enqueue did not land
 # (fm_task_inbox_ring returned 1 or 2) it marks the record, and one grace later
 # the due action is `retry`: once the worker has no open decision of its own,
-# the watcher rings once more and spends the mark
-# whatever the result, so the record never rings a third time and never
-# escalates. A waiting worker does not poll its inbox (bin/fm-brief.sh), so
-# without this retry the record could sit unread until a checkpoint. A pending ordinary record's
+# the watcher rings once more and spends the mark unless held for a safeguard
+# stop, so the record never rings a third time and never escalates.
+# A waiting worker does not poll its inbox (bin/fm-brief.sh), so without this
+# retry the record could sit unread until a checkpoint. A pending ordinary record's
 # ladder rings the same inbox, so the retry waits behind it, and an
 # acknowledged record drops its mark. The remote steer leg has no watcher
 # ladder and owes no retry.
@@ -401,7 +407,8 @@ _fm_task_inbox_submit_held() {
 
 # Ring the doorbell, best-effort: one endpoint-liveness pre-check, one advisory
 # composer pre-check, then the backend's submit machinery with a minimal retry
-# budget, verdict discarded.
+# budget. Only an explicit ring can report a verified start, and that is not
+# acknowledgement of the inbox record.
 # Returns 0 rang, 1 skipped because the composer PROVENLY holds pending text
 # other than our own doorbell (the watcher re-rings later), 2 the backend send
 # failed, 3 skipped because the endpoint is positively dead or missing (nothing
@@ -455,8 +462,8 @@ fm_task_inbox_ring() {  # <backend> <target> <record-path> [expected-label] [exp
   verdict=$(fm_backend_send_text_submit "$backend" "$target" "$line" 2 0.4 0.3 "$label" 2>/dev/null) || rc=$?
   [ "$rc" != 4 ] || return 4
   [ "$rc" = 0 ] || return 2
-  # The verdict is read only to report a failed keystroke; every other value
-  # (empty, pending, unknown, ...) is deliberately ignored, never proof.
+  # Report failed input or an explicit verified start. Neither a start nor
+  # another submit verdict acknowledges the inbox record.
   [ "$verdict" != send-failed ] || return 2
   [ "$delivery:$verdict" != explicit:started ] || printf 'started'
   return 0

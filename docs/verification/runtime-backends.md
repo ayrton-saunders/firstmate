@@ -23,24 +23,14 @@ ok - Claude Code 2.1.327 (Claude Code): interactive none refusal is recognized f
 
 The observed interactive cyber error starts with `⏺ API Error: Sonnet 4.6's safeguards flagged this message.` and includes the vendor recovery URL `https://support.claude.com/en/articles/14604842-real-time-cyber-safeguards-on-claude`.
 The uncategorized refusal instead says `Sonnet 4.6 can't help with this. Start a new session to continue.` and includes `https://www.anthropic.com/legal/aup`.
-`tests/fm-busy-state.test.sh`, `tests/fm-crew-state.test.sh`, and `tests/fm-watch-triage.test.sh` exercise plain pane captures and offline replay of turn-identified `StopFailure` fixtures, not live refusal hook delivery.
-The pane classifier rejects a URL ending at a row break if the next row could extend the token.
-A bare fence at the capture boundary may be an opener or the close of unseen output; without a proven transcript boundary, the pane alone cannot establish a new hold.
-Only matched native Claude `StopFailure` evidence establishes a lasting hold and opens a keyed decision.
-
-### Known limits
-
-Pane-only detection is stateless: without a matched native refusal, automatic delivery can resume when the banner is no longer visible.
-Automatic pane delivery checks before typing and each Enter; hc is checked once before its combined paste-and-submit command and again before any separate retry Enter.
-A refusal can still arrive between a check and input, including within hc's combined command.
-A verified start from an explicit text send can release the previous native hold; a bare key receipt or an empty composer alone cannot.
-If the native hook is interrupted after writing the hold but before appending its decision, or if decision formatting fails, automatic delivery remains held without a decision for that refusal.
-A later refusal can open its own decision, and a verified explicit send can release the hold; neither backfills the missing decision.
-Truncated fences and ambiguous wrapped links can make the stateless pane check miss or briefly defer, without creating a durable hold.
-The offline native refusal fixtures model the documented hook contract; the payload shape has not been checked against a recorded native refusal.
-T3 Code and other harnesses have no verified R07 stop detector.
-Only Claude-family rendered refusals are verified; Codex, OpenCode, Pi/Pi-signed, Grok, Kimi, Cursor, omp, agy, Muse, Gemini, Rovo, Devin, Command Code, Polytoken, Cortex, Kiro, and Hermes have no verified equivalent signature and are deliberately not inferred from prose.
-The model-stop response policy belongs to [`stuck-crewmate-recovery`](../../.agents/skills/stuck-crewmate-recovery/SKILL.md#model-safeguard-stops).
+This is a historical rendering observation, not a live check of the current classifier.
+[`fm-busy-state.test.sh`](../../tests/fm-busy-state.test.sh) and [`fm-crew-state.test.sh`](../../tests/fm-crew-state.test.sh) exercise pane-only parking, including the captured composer and transcript boundaries.
+[`fm-task-inbox.test.sh`](../../tests/fm-task-inbox.test.sh) and [`fm-procevent.test.sh`](../../tests/fm-procevent.test.sh) cover automatic delivery deferral and the Lavish enqueue path.
+[`fm-watch-triage.test.sh`](../../tests/fm-watch-triage.test.sh) exercises turn correlation and attended heartbeat deduplication using synthetic hook payloads, and [`fm-daemon.test.sh`](../../tests/fm-daemon.test.sh) covers distinct and revised decisions in away mode.
+The offline native refusal fixtures model the hook contract; the payload shape has not been checked against a recorded native refusal.
+The [recorded authentication failure](supervision.md#stopfailure-auto-arm) is evidence for `StopFailure` delivery, not for a safeguard refusal payload.
+No T3 Code or non-Claude equivalent safeguard detector is verified here.
+See [Claude worker safeguard stops](../watcher-continuity.md#claude-worker-safeguard-stops) for operator behavior and [`stuck-crewmate-recovery`](../../.agents/skills/stuck-crewmate-recovery/SKILL.md#model-safeguard-stops) for response policy.
 
 ## Polytoken worker lifecycle
 

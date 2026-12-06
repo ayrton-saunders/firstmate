@@ -68,8 +68,9 @@
 # Classification (fm_busy_classify): busy | idle | unknown | dead, always
 # with the producing source as the second token. Precedence:
 #   1. dead endpoint (fm_busy_classify_live only) -> dead endpoint-gone;
-#      otherwise a verified terminal model refusal in the supplied capture
-#      outranks every busy source below -> unknown safeguard-pause
+#      otherwise fm_busy_safeguard_stopped outranks every busy source below
+#      -> unknown safeguard-pause. Secondmate drain keeps its legacy pane
+#      matcher rather than consuming the worker safeguard verdict.
 #   2. a t3code task: the T3 server's busy, idle, or unknown verdict
 #      (the provider reports it for claude and codex alike, and no
 #      shell sits in front of the agent)
@@ -1133,7 +1134,10 @@ fm_busy_launch_prompt_parked() {  # <harness>
 
 # Claude Code stop evidence. Only a native, generation-bound StopFailure can
 # open a keyed decision. The pane fallback can park a worker and protect its
-# inbox, but cannot assign the error to a turn or open a decision.
+# inbox, but cannot assign the error to a turn or open a decision. Truncated
+# fences and ambiguous wrapped URL boundaries can cause missed or brief holds:
+# don't treat a bare fence as a proven close or a row break as a URL terminator
+# when the next row could extend the link.
 fm_busy_safeguard_pause() {  # <harness> <pane-tail>
   case "$1" in claude|claude-*) ;; *) return 1 ;; esac
   local boundary=

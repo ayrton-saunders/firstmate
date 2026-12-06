@@ -16,10 +16,15 @@
 #   apply <state-dir> <id> <busy|idle|unknown> (--gen G | --current-gen)
 #         --source S --event E [--turn-ended] [--expected-seq N] [--claude-turn-hook]
 #       --claude-turn-hook reads owned worker hook JSON from stdin. A main
-#       UserPromptSubmit binds the current session/prompt; a matching terminal
-#       safeguard StopFailure parks it and appends one keyed status event.
-#       Missing identity or message leaves the pane fallback as the only stop
-#       evidence. Do not pass this switch for a secondmate or T3 Code.
+#       UserPromptSubmit records a pending session/prompt without clearing a
+#       previous hold. Only a matching terminal event settles the candidate;
+#       a matching safeguard StopFailure replaces the hold and appends a
+#       decision under a deterministic digest of generation and turn, not raw
+#       vendor IDs. Do not pass this switch for a secondmate or T3 Code.
+#       Persist the hold first so an interrupted or failed decision append
+#       cannot re-enable automatic input. Duplicate matching failure events
+#       can retry publication while the turn remains held; a later turn does
+#       not backfill a missing decision.
 #       Append one lifecycle event: validate the gen against the armed
 #       sidecar, advance seq under the lock, atomically replace the record.
 #       --expected-seq rejects the event under that same lock unless the
@@ -37,6 +42,11 @@
 #       Claude fm-send --key Escape path (fm-interrupt) and firstmate recovery
 #       paths (fm-recovery) may pass --current-gen to bind to the incarnation
 #       armed right now.
+#
+#   release-claude-hold <state-dir> <id> --gen G
+#       After a verified explicit text submit, clear only the expected hold
+#       supplied on stdin, under the busy lock. A stale hold identity is a
+#       no-op so the send cannot release a newer refusal; a stale gen is rejected.
 #
 #   progress <state-dir> <id> --gen G
 #       Refresh state/<id>.progress for observed native-harness activity under

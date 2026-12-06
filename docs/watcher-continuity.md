@@ -217,6 +217,22 @@ Any row left for main then becomes a recoverable downtime episode, including one
 The successor closes once with the recovery wake only while that row is still queued; this is how a captain inbox note reaches main during handling-successor startup or while the host is parked on the handled wake's successor.
 When the host instead hands the accepted close back to main and leaves that successor running, it republishes the episode as announced downtime, because the close it hands back is that episode's delivery; the successor therefore does not announce it again, while a later durable append still opens a pending episode it recovers.
 
+### Claude worker safeguard stops
+
+A recognized safeguard refusal parks a pane-backed Claude Code worker, and the watcher does not escalate that refusal as a wedge.
+Automatic steering-inbox delivery, including watcher retries and Lavish result doorbells, defers while the stop is recognized; pending instructions stay in the inbox.
+The check and the input are separate operations, so a refusal can still arrive between them (see the [inbox delivery contract](../bin/fm-task-inbox-lib.sh)).
+
+When a native `StopFailure` matches the refused turn, Firstmate holds automatic delivery even after the banner disappears and publishes a decision keyed to that turn through the normal status path, both attended and away.
+A repeat of the same stop does not reopen its decision; a later stop has its own key.
+Without matching native evidence, a recognized banner can still park the worker but opens no decision, and automatic delivery can resume once the banner is no longer recognized.
+Inspect the worker if it is parked with no matching decision rather than relying on a wake: [decision publication can fail without lifting a native hold](../bin/fm-busy-event.sh).
+
+A prompt submission alone does not clear the native hold: a matching end event confirms the successor turn, clearing the previous hold or replacing it if the successor is also refused.
+An explicit captain text send can still submit and release the prior hold if the backend verifies that a turn started; a key receipt or empty composer alone is not enough.
+This stop handling does not apply to T3 Code or change the secondmate wake drain.
+See [safeguard verification](verification/runtime-backends.md#model-safeguard-stops) for the distinction between recorded rendering and offline hook replay.
+
 ### Wake queue crash durability
 
 Only newline-terminated rows are eligible for presentation, routing, or acknowledgement.
