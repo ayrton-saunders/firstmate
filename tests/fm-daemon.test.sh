@@ -2205,8 +2205,8 @@ test_handle_wake_routes_self_and_escalate() {
 # (queued-row and catch-all alike), and re-escalate when the status log grows.
 # https://github.com/kunchenguid/firstmate/issues/4096
 test_needs_decision_queued_row_escalates_once_as_the_decision() {
-  local dir state fakebin status_file payload out
-  dir=$(make_supercase needs-decision-queued-row)
+  local dir state fakebin status_file payload out next_key=${1:-release}
+  dir=$(make_supercase "needs-decision-queued-row-$next_key")
   state="$dir/state"
   fakebin="$dir/daemon-bin"
   mkdir -p "$fakebin"
@@ -2247,7 +2247,7 @@ EOF
   [ ! -s "$state/.subsuper-escalations" ] \
     || fail "the catch-all scan re-escalated an already-surfaced open decision: $(cat "$state/.subsuper-escalations")"
 
-  printf 'needs-decision [key=second-release]: pick A, C, or D\n' >> "$status_file"
+  printf 'needs-decision [key=%s]: pick A, C, or D\n' "$next_key" >> "$status_file"
   : > "$state/.subsuper-escalations"
   FM_DAEMON_DIR="$fakebin" FM_STATE_OVERRIDE="$state" FM_ESCALATE_BATCH_SECS=999 \
     handle_durable_wakes fallback "$state" \
@@ -2257,12 +2257,11 @@ EOF
     *"unknown wake:"*) fail "a changed decision-owned wake was labelled unknown: $out" ;;
   esac
   case "$out" in
-    *"needs-decision [key=second-release]: pick A, C, or D"*) ;;
-    *) fail "a distinct decision was absorbed while an earlier one remained open: $out" ;;
+    *"needs-decision [key=$next_key]: pick A, C, or D"*) ;;
+    *) fail "the latest decision choices were not presented for key $next_key: $out" ;;
   esac
-
   case "$out" in
-    *"needs-decision [key=release]"*) fail "the earlier open decision was presented again: $out" ;;
+    *"needs-decision [key=release]: pick A or B"*) fail "the earlier choices were presented again: $out" ;;
   esac
   : > "$state/.subsuper-escalations"
   printf 'working: still going\n' > "$state/ordinary-routine.status"
@@ -2280,7 +2279,11 @@ EOF
     *"unknown wake:"*) fail "an ordinary signal was labelled unknown: $out" ;;
   esac
 
-  pass "a decision-owned queued row escalates once as the decision, then suppresses until the status changes"
+  pass "a decision-owned queued row suppresses repeats and surfaces new choices for key $next_key"
+}
+
+test_distinct_decision_queued_row_escalates_while_first_is_open() {
+  test_needs_decision_queued_row_escalates_once_as_the_decision second-release
 }
 
 # The watcher also marks a row decision-owned when its only new line is a
@@ -3938,6 +3941,7 @@ test_escalate_batch_age_uses_first_append
 test_heartbeat_scan_dedup
 test_handle_wake_routes_self_and_escalate
 test_needs_decision_queued_row_escalates_once_as_the_decision
+test_distinct_decision_queued_row_escalates_while_first_is_open
 test_captain_held_decision_owned_row_is_self_handled
 test_inject_skip_forces_self
 test_is_wake_reason_distinguishes_status_stdout

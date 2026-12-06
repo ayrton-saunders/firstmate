@@ -50,10 +50,6 @@ test_safeguard_pause_beats_retained_busy() {
     "⏺ $banner"$'\n⏺ Continuing the review now.' \
     "⏺ $banner"$'\nSonnet 4.6\047s safeguards stopped the response above · continuing once with that noted' \
     "⏺ $banner"$'\n❯ Continue the review' \
-    "⏺ $banner"$'\n┌───────────────────────────┐\n│ ❯                         │\n└───────────────────────────┘' \
-    "⏺ $banner"$'\n┏━━━━━━━━━━━━━━━━━━━━━━━━━━━┓\n┃ ❯                         ┃\n┗━━━━━━━━━━━━━━━━━━━━━━━━━━━┛' \
-    "⏺ $banner"$'\n╔═══════════════════════════╗\n║ ❯                         ║\n╚═══════════════════════════╝' \
-    "⏺ $banner"$'\n+---------------------------+\n| ❯                         |\n+---------------------------+' \
     $'❯ Explain this quote\n'"$banner" \
     $'❯ Explain this fenced quote\n```text\n⏺ '"$banner" \
     $'❯ Explain this multiline quote\n```\n  ❯ Example\n  ⏺ '"$banner" \
@@ -122,6 +118,22 @@ test_safeguard_pause_beats_retained_busy() {
   [ ! -e "$state/t1.claude-turn" ] && [ ! -e "$state/t1.status" ] || fail 'pane samples wrote durable stop evidence'
   pass 'only current verified Claude refusal banners override retained busy evidence across backends'
 }
+
+test_claude_composer_box_family_boundary() (
+  . "$ROOT/bin/fm-composer-lib.sh"
+  local_tail=$'transcript\n╭───────────────────────────╮\n│ ❯                         │\n╰───────────────────────────╯'
+  [ "$(fm_composer_claude_top_row "$local_tail")" = 2 ] || fail 'rounded composer did not report its opening row'
+  for local_tail in \
+    $'transcript\n┌───────────────────────────┐\n│ ❯                         │\n└───────────────────────────┘' \
+    $'transcript\n┏━━━━━━━━━━━━━━━━━━━━━━━━━━━┓\n┃ ❯                         ┃\n┗━━━━━━━━━━━━━━━━━━━━━━━━━━━┛' \
+    $'transcript\n╔═══════════════════════════╗\n║ ❯                         ║\n╚═══════════════════════════╝' \
+    $'transcript\n+---------------------------+\n| ❯                         |\n+---------------------------+'; do
+    if fm_composer_claude_top_row "$local_tail"; then
+      fail "unsupported box reported a Claude composer boundary: $local_tail"
+    fi
+  done
+  pass 'only the rounded box family can bound the Claude composer scan'
+)
 
 test_native_safeguard_hold_survives_digest_failure() {
   local state gen fakebin identity message out
@@ -1007,6 +1019,7 @@ test_progress_is_generation_bound_and_not_semantic_state
 test_turn_ended_notification_is_generation_bound
 
 test_safeguard_pause_beats_retained_busy
+test_claude_composer_box_family_boundary
 test_native_safeguard_hold_survives_digest_failure
 test_arm_seeds_busy_spawn
 test_apply_advances_seq_and_source
