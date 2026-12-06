@@ -1143,6 +1143,8 @@ fm_busy_safeguard_pause() {  # <harness> <pane-tail>
   local boundary=
   _fm_busy_claude_refusal heading "$2" || return 1
   if ! declare -F fm_composer_claude_top_row >/dev/null; then
+    # The composer library is linted as its own root.
+    # shellcheck source=/dev/null
     . "${BASH_SOURCE[0]%/*}/fm-composer-lib.sh"
   fi
   boundary=$(fm_composer_claude_top_row "$2") || boundary=

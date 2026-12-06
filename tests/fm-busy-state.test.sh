@@ -120,6 +120,7 @@ test_safeguard_pause_beats_retained_busy() {
 }
 
 test_claude_composer_box_family_boundary() (
+  # shellcheck source=/dev/null
   . "$ROOT/bin/fm-composer-lib.sh"
   local_tail=$'transcript\n╭───────────────────────────╮\n│ ❯                         │\n╰───────────────────────────╯'
   [ "$(fm_composer_claude_top_row "$local_tail")" = 2 ] || fail 'rounded composer did not report its opening row'

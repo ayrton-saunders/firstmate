@@ -2363,7 +2363,9 @@ test_safeguard_pause_surfaces_once() {
   replay_safeguard_hook "$state" "$gen" "$auth_prompt" StopFailure "$error" authentication_failed || fail 'replay auth failure'
   [ ! -e "$state/refused.status" ] || fail 'authentication failure opened a safeguard decision'
   (
+    # shellcheck source=/dev/null
     . "$ROOT/bin/fm-backend.sh"
+    # shellcheck source=/dev/null
     . "$ROOT/bin/fm-busy-lib.sh"
     fm_busy_classify tmux "$window" claude refused "$state" ''
   ) | grep -Fxq 'idle claude-hook' || fail 'authentication failure left a safeguard hold'
@@ -2383,7 +2385,9 @@ test_safeguard_pause_surfaces_once() {
   [ ! -e "$state/refused.inbox/.ring-state" ] || fail 'stopped steer spent a ring attempt'
   : > "$capture"
   (
+    # shellcheck source=/dev/null
     . "$ROOT/bin/fm-backend.sh"
+    # shellcheck source=/dev/null
     . "$ROOT/bin/fm-busy-lib.sh"
     fm_busy_classify tmux "$window" claude refused "$state" ''
   ) | grep -Fxq 'busy claude-hook' || fail 'pane-only refusal survived redraw'
@@ -2412,12 +2416,15 @@ test_safeguard_pause_surfaces_once() {
   (
     # shellcheck source=/dev/null
     . "$ROOT/bin/fm-backend.sh"
+    # shellcheck source=/dev/null
     . "$ROOT/bin/fm-busy-lib.sh"
     fm_busy_classify tmux "$window" claude refused "$state" ''
   ) | grep -Fxq 'unknown safeguard-pause' || fail 'submission lifted the stopped-worker hold'
   replay_safeguard_hook "$state" "$gen" "$prompt_b" Stop '' || fail 'settle B'
   (
+    # shellcheck source=/dev/null
     . "$ROOT/bin/fm-backend.sh"
+    # shellcheck source=/dev/null
     . "$ROOT/bin/fm-busy-lib.sh"
     fm_busy_classify tmux "$window" claude refused "$state" "⏺ $error"
     printf '\n'
@@ -2463,7 +2470,9 @@ test_safeguard_pause_surfaces_once() {
   "$ROOT/bin/fm-busy-event.sh" release-claude-hold "$state" refused --gen "$gen" \
     <<< "fecb5854-1922-4a66-ab21-cf24cd4552ca.$prompt_a" || fail 'stale release failed'
   (
+    # shellcheck source=/dev/null
     . "$ROOT/bin/fm-backend.sh"
+    # shellcheck source=/dev/null
     . "$ROOT/bin/fm-busy-lib.sh"
     fm_busy_classify tmux "$window" claude refused "$state" ''
     printf '\n'

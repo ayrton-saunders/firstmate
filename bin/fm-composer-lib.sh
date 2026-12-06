@@ -2030,7 +2030,7 @@ _fm_composer_bare_rule_sandwich() {  # <plain-screen> <row> [allow-blank]
 }
 
 fm_composer_claude_top_row() (
-  local plain row glyph close max top=-1 bottom=-1
+  local plain row candidate_line close max top=-1 bottom=-1
   plain=$(printf '%s\n' "$1" | fm_composer_strip_ansi)
   _fm_composer_scan_screen "$plain" '' 1
   if [ "$FM_COMPOSER_SCAN_BOX_FAMILY:$FM_COMPOSER_SCAN_BOX_GLYPH:$FM_COMPOSER_SCAN_BOX_AMBIG" = 'rounded:❯:0' ]; then
@@ -2046,9 +2046,9 @@ fm_composer_claude_top_row() (
     max=$(_fm_composer_rule_max_lines)
     for ((row=close-1; row>top && row>=1; row--)); do
       [ "$((close - row))" -le "$max" ] || break
-      glyph=$(_fm_composer_screen_row "$row" "$plain")
-      fm_composer_normalize_trim_var glyph
-      case "$glyph" in '❯'|'❯ '*) ;; *) continue ;; esac
+      candidate_line=$(_fm_composer_screen_row "$row" "$plain")
+      fm_composer_normalize_trim_var candidate_line
+      case "$candidate_line" in '❯'|'❯ '*) ;; *) continue ;; esac
       if _fm_composer_bare_rule_sandwich "$plain" "$row" 1; then
         top=$((row - 1))
         break

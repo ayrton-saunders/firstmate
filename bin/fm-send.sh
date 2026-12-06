@@ -1297,9 +1297,10 @@ else
     # bounded re-ring ladder or direct unavailable-endpoint recovery.
     ring_rc=0
     prior_hold=$(fm_send_native_hold "$INBOX_TASK_ID") || prior_hold=
-    FM_COMPOSER_REPORT_START=0
-    [ -z "$prior_hold" ] || FM_COMPOSER_REPORT_START=1
-    ring_verdict=$(fm_task_inbox_ring "$TARGET_BACKEND" "$T" "$INBOX_RECORD" "$EXPECTED_LABEL" explicit) || ring_rc=$?
+    report_start=0
+    [ -z "$prior_hold" ] || report_start=1
+    ring_verdict=$(FM_COMPOSER_REPORT_START="$report_start" \
+      fm_task_inbox_ring "$TARGET_BACKEND" "$T" "$INBOX_RECORD" "$EXPECTED_LABEL" explicit) || ring_rc=$?
     if [ "$ring_rc:$ring_verdict" = 0:started ]; then
       fm_send_release_native_hold "$INBOX_TASK_ID" "$prior_hold"
     fi
@@ -1360,9 +1361,10 @@ else
   # earlier.
   send_rc=0
   prior_hold=$(fm_send_native_hold "${LEASE_GUARD_TASK:-}") || prior_hold=
-  FM_COMPOSER_REPORT_START=0
-  [ -z "$prior_hold" ] || FM_COMPOSER_REPORT_START=1
-  if verdict=$(fm_backend_send_text_submit "$TARGET_BACKEND" "$T" "$MESSAGE" "$retries" "$sleep_s" "$settle" "$EXPECTED_LABEL"); then
+  report_start=0
+  [ -z "$prior_hold" ] || report_start=1
+  if verdict=$(FM_COMPOSER_REPORT_START="$report_start" \
+    fm_backend_send_text_submit "$TARGET_BACKEND" "$T" "$MESSAGE" "$retries" "$sleep_s" "$settle" "$EXPECTED_LABEL"); then
     :
   else
     send_rc=$?

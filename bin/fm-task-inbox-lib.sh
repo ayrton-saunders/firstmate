@@ -438,6 +438,8 @@ fm_task_inbox_ring() {  # <backend> <target> <record-path> [expected-label] [exp
   fi
   cstate=$(fm_backend_composer_state "$backend" "$target" "$label" 2>/dev/null) || cstate=unknown
   if [ -z "$delivery" ] && _fm_task_inbox_safeguard_context "$backend" "$rec" >/dev/null; then
+    # Dynamically scoped to fm_composer_submit_held across the backend callbacks.
+    # shellcheck disable=SC2034
     FM_COMPOSER_SUBMIT_HOLD=1
     _fm_task_inbox_submit_held && return 4
   fi
