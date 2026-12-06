@@ -109,10 +109,37 @@ test_safeguard_pause_beats_retained_busy() {
       fail "unverified $harness rendering was classified as a Claude refusal"
     fi
   done
+  tail="⏺ $banner"$'\n──────── Named session ─\n❯ First paragraph\n\n  Second paragraph\n────────────────────────'
+  out=$(fm_busy_classify tmux w1 claude t1 "$state" "$tail")
+  [ "$out" = 'unknown safeguard-pause' ] || fail 'a blank paragraph in a titled draft hid the refusal'
   out=$(fm_busy_classify tmux w1 claude t1 "$state" '● Continuing the review now.')
   [ "$out" = 'busy claude-hook' ] || fail 'a pane-only refusal survived redraw'
   [ ! -e "$state/t1.claude-turn" ] && [ ! -e "$state/t1.status" ] || fail 'pane samples wrote durable stop evidence'
   pass 'only current verified Claude refusal banners override retained busy evidence across backends'
+}
+
+test_native_safeguard_hold_survives_digest_failure() {
+  local state gen fakebin identity message out
+  state=$(new_state_dir failed-safeguard-digest)
+  gen=$("$EV" arm "$state" t1) || fail 'arm failed'
+  fakebin=${state%/*}/bin
+  mkdir -p "$fakebin"
+  printf '#!/bin/sh\nexit 1\n' > "$fakebin/shasum"
+  chmod +x "$fakebin/shasum"
+  identity='{"session_id":"fecb5854-1922-4a66-ab21-cf24cd4552ca","prompt_id":"ff3efde5-3ae4-4890-994e-7a317de3af61"}'
+  jq -c '. + {hook_event_name:"UserPromptSubmit"}' <<< "$identity" | \
+    "$EV" apply "$state" t1 busy --gen "$gen" --source claude-hook --event user-prompt-submit --claude-turn-hook \
+    || fail 'submit replay failed'
+  message="API Error: Claude can't help with this. Start a new session to continue. https://www.anthropic.com/legal/aup"
+  if out=$(jq -c --arg message "$message" '. + {hook_event_name:"StopFailure",last_assistant_message:$message}' <<< "$identity" | \
+      PATH="$fakebin:$PATH" "$EV" apply "$state" t1 idle --gen "$gen" --source claude-hook --event stop-failure --claude-turn-hook 2>&1); then
+    fail 'formatting failure was not reported'
+  fi
+  case "$out" in *'could not format safeguard decision'*) ;; *) fail "missing formatting diagnostic: $out" ;; esac
+  out=$(fm_busy_classify tmux w1 claude t1 "$state" '')
+  [ "$out" = 'unknown safeguard-pause' ] && [ ! -e "$state/t1.status" ] \
+    || fail 'formatting failure lost the native hold or published a decision'
+  pass 'a refusal retains its native hold when decision formatting fails'
 }
 
 test_arm_seeds_busy_spawn() {
@@ -975,6 +1002,7 @@ test_progress_is_generation_bound_and_not_semantic_state
 test_turn_ended_notification_is_generation_bound
 
 test_safeguard_pause_beats_retained_busy
+test_native_safeguard_hold_survives_digest_failure
 test_arm_seeds_busy_spawn
 test_apply_advances_seq_and_source
 test_conditional_apply_checks_sequence_under_writer_lock

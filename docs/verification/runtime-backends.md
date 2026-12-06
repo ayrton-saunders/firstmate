@@ -34,6 +34,8 @@ Pane-only detection is stateless: without a matched native refusal, automatic de
 Automatic pane delivery checks before typing and each Enter; hc is checked once before its combined paste-and-submit command and again before any separate retry Enter.
 A refusal can still arrive between a check and input, including within hc's combined command.
 A verified start from an explicit text send can release the previous native hold; a bare key receipt or an empty composer alone cannot.
+If the native hook is interrupted after writing the hold but before appending its decision, or if decision formatting fails, automatic delivery remains held without a decision for that refusal.
+A later refusal can open its own decision, and a verified explicit send can release the hold; neither backfills the missing decision.
 Truncated fences and ambiguous wrapped links can make the stateless pane check miss or briefly defer, without creating a durable hold.
 The offline native refusal fixtures model the documented hook contract; the payload shape has not been checked against a recorded native refusal.
 T3 Code and other harnesses have no verified R07 stop detector.

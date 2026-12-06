@@ -2003,8 +2003,8 @@ _fm_composer_rule_max_lines() {
 # directly above and an unbroken wrap region down to the rule keep the
 # staleness rule intact everywhere else: a glyph stranded in scrollback has
 # transcript rows, not its own rules, around it.
-_fm_composer_bare_rule_sandwich() {  # <plain-screen> <row>
-  local plain=$1 row=$2 above below close next max
+_fm_composer_bare_rule_sandwich() {  # <plain-screen> <row> [allow-blank]
+  local plain=$1 row=$2 allow_blank=${3:-0} above below close next max
   [ "$row" -ge 1 ] || return 1
   close=$FM_COMPOSER_SCAN_PI_LAST_SEPARATOR
   max=$(_fm_composer_rule_max_lines)
@@ -2013,7 +2013,7 @@ _fm_composer_bare_rule_sandwich() {  # <plain-screen> <row>
   while [ "$next" -lt "$close" ]; do
     below=$(_fm_composer_screen_row "$next" "$plain")
     fm_composer_normalize_trim_var below
-    [ -n "$below" ] || return 1
+    [ -n "$below" ] || [ "$allow_blank" = 1 ] || return 1
     fm_composer_row_has_edge "$below" && return 1
     next=$((next + 1))
   done
@@ -2036,7 +2036,7 @@ fm_composer_titled_envelope_start() (
     glyph=$(_fm_composer_screen_row "$row" "$plain")
     fm_composer_normalize_trim_var glyph
     case "$glyph" in '❯'|'❯ '*) ;; *) continue ;; esac
-    if _fm_composer_bare_rule_sandwich "$plain" "$row"; then
+    if _fm_composer_bare_rule_sandwich "$plain" "$row" 1; then
       printf '%s\n' "$row"
       return 0
     fi

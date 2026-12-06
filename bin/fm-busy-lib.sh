@@ -1138,6 +1138,7 @@ fm_busy_safeguard_pause() {  # <harness> <pane-tail>
   case "$1" in claude|claude-*) ;; *) return 1 ;; esac
   local boundary=
   case "$2" in *'────────'*)
+    _fm_busy_claude_refusal heading "$2" || return 1
     if ! declare -F fm_composer_titled_envelope_start >/dev/null; then
       . "${BASH_SOURCE[0]%/*}/fm-composer-lib.sh"
     fi
@@ -1202,6 +1203,9 @@ _fm_busy_claude_refusal() {  # <pane|hook> <text>
       }
       return "(^|[[:space:]<(\042])" re
     }
+    function pane_heading(row) {
+      return row ~ /^ ? ?⏺[[:space:]]+API Error: /
+    }
     function exact_url(text, re,    rest, boundary) {
       if (!match(text, re)) return 0
       boundary = substr(text, RSTART, 1)
@@ -1226,9 +1230,12 @@ _fm_busy_claude_refusal() {  # <pane|hook> <text>
     {
       gsub(esc "\\[[0-?]*[ -/]*[@-~]", "")
       sub(/\r$/, "")
-      rows[NR] = $0
+      if (mode == "heading") {
+        if (pane_heading($0)) { found = 1; exit }
+      } else rows[NR] = $0
     }
     END {
+      if (mode == "heading") exit !found
       if (mode == "hook") {
         if (rows[1] !~ /^API Error: /) exit 1
         for (i = 1; i <= NR; i++) banner = banner (i == 1 ? "" : "\n") rows[i]
@@ -1264,7 +1271,7 @@ _fm_busy_claude_refusal() {  # <pane|hook> <text>
           banner = ""
           refused = 0
         }
-        if (row ~ /^ ? ?⏺[[:space:]]+API Error: /) {
+        if (pane_heading(row)) {
           sub(/^ ? ?⏺[[:space:]]+/, "", row)
           banner = row
         } else if (row ~ /^[[:space:]]*$/ || row ~ /^[[:space:]]*───/ ||

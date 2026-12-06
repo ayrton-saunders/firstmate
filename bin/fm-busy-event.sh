@@ -264,7 +264,7 @@ write_claude_turn() {
 }
 
 apply_claude_turn() {
-  local current candidate phase hold key log rc=0
+  local current candidate phase hold key at log rc=0
   current=$(fm_busy_claude_turn_read "$STATE" "$ID") || current='- settled -'
   read -r candidate phase hold <<< "$current"
   case "$EVENT" in
@@ -285,10 +285,13 @@ apply_claude_turn() {
         return $?
       fi
       [ "$phase" = pending ] || [ "$hold" = "$candidate" ] || return 3
-      key=$(printf '%s\n' "$GEN" "$HOOK_TURN" | fm_role_sha256_stdin) || return 1
-      [[ "$key" =~ ^[0-9a-f]{64}$ ]] || return 1
       if [ "$phase" = pending ]; then
         write_claude_turn "$candidate" settled "$candidate" || return 1
+      fi
+      if ! key=$(printf '%s\n' "$GEN" "$HOOK_TURN" | fm_role_sha256_stdin) ||
+          ! [[ "$key" =~ ^[0-9a-f]{64}$ ]] || ! at=$(date +%s); then
+        printf 'error: could not format safeguard decision for %s; native hold retained\n' "$ID" >&2
+        return 1
       fi
       key="model-safeguard-$key"
       log="$STATE/$ID.status"
@@ -300,7 +303,7 @@ apply_claude_turn() {
         case "$rc" in 0) return 0 ;; 1) ;; *) return 1 ;; esac
       fi
       printf 'needs-decision [at=%s] [key=%s]: model safeguard stopped worker; decision required\n' \
-        "$(date +%s)" "$key" >> "$log"
+        "$at" "$key" >> "$log"
       ;;
   esac
 }
