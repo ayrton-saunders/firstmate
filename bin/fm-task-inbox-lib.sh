@@ -388,13 +388,12 @@ _fm_task_inbox_safeguard_context() {  # <backend> <record-path>
 }
 
 fm_task_inbox_safeguard_held() {  # <backend> <target> <record-path> [expected-label]
-  local context harness task state tail snapshot
+  local context harness task state tail
   context=$(_fm_task_inbox_safeguard_context "$1" "$3") || return 1
   { read -r harness; read -r task; IFS= read -r state; } <<< "$context"
   if fm_busy_safeguard_stopped "$1" "$harness" "$task" "$state" ''; then return 0; fi
-  snapshot=$(fm_busy_safeguard_snapshot "$state" "$task") || snapshot=
-  tail=$(fm_backend_capture "$1" "$2" 40 "${4:-}" 2>/dev/null) || return 1
-  fm_busy_safeguard_stopped "$1" "$harness" "$task" "$state" "$tail" "$snapshot"
+  tail=$(fm_backend_capture "$1" "$2" 40 "${4:-}" 2>/dev/null) || tail=
+  fm_busy_safeguard_stopped "$1" "$harness" "$task" "$state" "$tail"
 }
 
 _fm_task_inbox_submit_held() {
@@ -423,7 +422,6 @@ _fm_task_inbox_submit_held() {
 fm_task_inbox_ring() {  # <backend> <target> <record-path> [expected-label] [automatic|explicit]
   local backend=$1 target=$2 rec=$3 label=${4:-} delivery=${5:-automatic} line cstate verdict rc=0
   local inbox_backend=$1 inbox_target=$2 inbox_rec=$3 inbox_label=${4:-} FM_COMPOSER_SUBMIT_HOLD=
-  local context task state snapshot=
   case "$delivery" in automatic|explicit) ;; *) return 2 ;; esac
   case "$(fm_backend_agent_state "$backend" "$target" 2>/dev/null || true)" in
     dead|missing) return 3 ;;
@@ -432,15 +430,9 @@ fm_task_inbox_ring() {  # <backend> <target> <record-path> [expected-label] [aut
     return 2
   fi
   cstate=$(fm_backend_composer_state "$backend" "$target" "$label" 2>/dev/null) || cstate=unknown
-  if context=$(_fm_task_inbox_safeguard_context "$backend" "$rec"); then
-    if [ "$delivery" = automatic ]; then
-      FM_COMPOSER_SUBMIT_HOLD=1
-      _fm_task_inbox_submit_held && return 4
-    else
-      { read -r _; read -r task; IFS= read -r state; } <<< "$context"
-      snapshot=$(fm_busy_safeguard_snapshot "$state" "$task") || snapshot=
-      fm_task_inbox_safeguard_held "$backend" "$target" "$rec" "$label" || snapshot=
-    fi
+  if [ "$delivery" = automatic ] && _fm_task_inbox_safeguard_context "$backend" "$rec" >/dev/null; then
+    FM_COMPOSER_SUBMIT_HOLD=1
+    _fm_task_inbox_submit_held && return 4
   fi
   case "$cstate" in
     pending)
@@ -449,9 +441,6 @@ fm_task_inbox_ring() {  # <backend> <target> <record-path> [expected-label] [aut
         || return 1
       fm_composer_submit_held && return 4
       fm_backend_send_key "$backend" "$target" Enter "$label" >/dev/null 2>&1 || return 2
-      if [ -n "$snapshot" ]; then
-        fm_busy_safeguard_write claude-clear-hold "$state" "$task" "$snapshot" || true
-      fi
       sleep 0.3
       fm_task_inbox_composer_holds "$backend" "$target" "$line" "$label" || return 0
       fm_composer_submit_held && return 4
@@ -466,9 +455,6 @@ fm_task_inbox_ring() {  # <backend> <target> <record-path> [expected-label] [aut
   verdict=$(fm_backend_send_text_submit "$backend" "$target" "$line" 2 0.4 0.3 "$label" 2>/dev/null) || rc=$?
   [ "$rc" != 4 ] || return 4
   [ "$rc" = 0 ] || return 2
-  if [ "$verdict" = empty ] && [ -n "$snapshot" ]; then
-    fm_busy_safeguard_write claude-clear-hold "$state" "$task" "$snapshot" || true
-  fi
   # The verdict is read only to report a failed keystroke; every other value
   # (empty, pending, unknown, ...) is deliberately ignored, never proof.
   [ "$verdict" != send-failed ] || return 2

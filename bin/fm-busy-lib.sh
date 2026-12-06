@@ -1237,16 +1237,14 @@ _fm_busy_claude_refusal() {  # <pane|hook> <text>
       for (i = 1; i <= end; i++) {
         row = rows[i]
         prompt = (row ~ /^ ? ?❯[[:space:]]+[^[:space:]]/)
-        if (row ~ /^❯[[:space:]]+[^[:space:]]/ && orphan_fence) fence = orphan_fence = 0
-        if (!fence && row ~ /^ ? ?(●|⏺|❯)[[:space:]]+[^[:space:]]/) transcript = 1
         fence_row = row
         if (prompt && !fence) sub(/^ ? ?❯[[:space:]]+/, "", fence_row)
         sub(/^[[:space:]]*/, "", fence_row)
         if (match(fence_row, /^(```+|~~~+)/)) {
           ch = substr(fence_row, 1, 1)
           bare = (substr(fence_row, RLENGTH + 1) ~ /^[[:space:]]*$/)
-          if (!fence) { fence = RLENGTH; fence_char = ch; orphan_fence = bare && !prompt && !transcript }
-          else if (ch == fence_char && RLENGTH >= fence && bare) fence = orphan_fence = 0
+          if (!fence) { fence = RLENGTH; fence_char = ch }
+          else if (ch == fence_char && RLENGTH >= fence && bare) fence = 0
           banner = ""
           refused = 0
           continue
@@ -1281,7 +1279,7 @@ fm_busy_claude_turn_read() {  # <state-dir> <id>
   read -r version gen turn phase hold extra < "$file" || return 1
   [ "$version" = v2 ] && [ -n "$hold" ] && [ -z "$extra" ] && [ "$gen" = "$(fm_busy_current_gen "$1" "$2")" ] || return 1
   case "$phase" in pending|settled) ;; *) return 1 ;; esac
-  [ "$hold" != pane ] || hold="pane:$turn"
+  [ "$hold" = - ] || [[ "$hold" =~ ^[0-9a-f-]{36}\.[0-9a-f-]{36}$ ]] || hold=-
   printf '%s %s %s\n' "$turn" "$phase" "$hold"
 }
 
@@ -1291,33 +1289,11 @@ fm_busy_safeguard_adapter() {  # <backend> <harness> <id> <state-dir>
   [ ! -f "$4/$3.meta" ] || [ "$(fm_meta_get "$4/$3.meta" kind)" != secondmate ]
 }
 
-fm_busy_safeguard_snapshot() {  # <state-dir> <id>
-  local gen record
-  gen=$(fm_busy_current_gen "$1" "$2") || return 1
-  record=$(fm_busy_record_read "$1" "$2") || return 1
-  printf '%s %s\n' "$gen" "${record##* }"
-}
-
-fm_busy_safeguard_write() {  # <claude-pane-hold|claude-clear-hold> <state-dir> <id> <snapshot>
-  local gen seq
-  [ -n "$4" ] || return 0
-  read -r gen seq <<< "$4"
-  "${BASH_SOURCE[0]%/*}/fm-busy-event.sh" "$1" "$2" "$3" --gen "$gen" --expected-seq "$seq" >/dev/null 2>&1
-}
-
-fm_busy_safeguard_stopped() {  # <backend> <harness> <id> <state-dir> <pane-tail> [pre-capture-snapshot]
-  local turn snapshot=${6:-}
+fm_busy_safeguard_stopped() {  # <backend> <harness> <id> <state-dir> <pane-tail>
+  local turn
   fm_busy_safeguard_adapter "$1" "$2" "$3" "$4" || return 1
-  turn=$(fm_busy_claude_turn_read "$4" "$3") || turn='- settled -'
-  [ "${turn##* }" = - ] || return 0
-  [ -n "$5" ] && fm_busy_safeguard_pause "$2" "$5" || return 1
-  if [ -z "$snapshot" ]; then
-    ! fm_busy_current_gen "$4" "$3" >/dev/null
-    return $?
-  fi
-  fm_busy_safeguard_write claude-pane-hold "$4" "$3" "$snapshot" && return 0
-  turn=$(fm_busy_claude_turn_read "$4" "$3") || return 1
-  [ "${turn##* }" != - ]
+  if turn=$(fm_busy_claude_turn_read "$4" "$3") && [ "${turn##* }" != - ]; then return 0; fi
+  [ -n "$5" ] && fm_busy_safeguard_pause "$2" "$5"
 }
 
 # fm_busy_classify: semantic classification for a task whose endpoint the
@@ -1333,7 +1309,7 @@ fm_busy_classify() {  # <backend> <target> <harness> <id> <state-dir> [tail40]
   local out rc r_state r_source native log
   # A native or visible refusal outranks even a retained busy lifecycle record.
   if { [ "${7:-}" = secondmate-drain ] && fm_busy_secondmate_safeguard_pause "$harness" "$tail40"; } ||
-      { [ "${7:-}" != secondmate-drain ] && fm_busy_safeguard_stopped "$backend" "$harness" "$id" "$state" "$tail40" "${7:-}"; }; then
+      { [ "${7:-}" != secondmate-drain ] && fm_busy_safeguard_stopped "$backend" "$harness" "$id" "$state" "$tail40"; }; then
     printf 'unknown safeguard-pause'
     return 0
   fi

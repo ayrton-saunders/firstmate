@@ -26,8 +26,14 @@ The uncategorized refusal instead says `Sonnet 4.6 can't help with this. Start a
 `tests/fm-busy-state.test.sh`, `tests/fm-crew-state.test.sh`, and `tests/fm-watch-triage.test.sh` exercise plain pane captures and offline replay of turn-identified `StopFailure` fixtures, not live refusal hook delivery.
 The pane classifier rejects a URL ending at a row break if the next row could extend the token.
 A bare fence at the capture boundary may be an opener or the close of unseen output; without a proven transcript boundary, the pane alone cannot establish a new hold.
-A pane-only hold survives redraw but cannot open a decision.
-Automatic delivery checks before typing and each submit attempt, but a refusal can still arrive between a check and its keystroke.
+Only matched native Claude `StopFailure` evidence establishes a lasting hold and opens a keyed decision.
+
+### Known limits
+
+Pane-only detection is stateless: without a matched native refusal, automatic delivery can resume when the banner is no longer visible.
+Automatic pane delivery checks before typing and each Enter; hc is checked once before its combined paste-and-submit command and again before any separate retry Enter.
+A refusal can still arrive between a check and input, including within hc's combined command.
+Explicit input can bypass the guard, but a key receipt or an empty composer does not establish that another turn ran.
 T3 Code and other harnesses have no verified R07 stop detector.
 Only Claude-family rendered refusals are verified; Codex, OpenCode, Pi/Pi-signed, Grok, Kimi, Cursor, omp, agy, Muse, Gemini, Rovo, Devin, Command Code, Polytoken, Cortex, Kiro, and Hermes have no verified equivalent signature and are deliberately not inferred from prose.
 The model-stop response policy belongs to [`stuck-crewmate-recovery`](../../.agents/skills/stuck-crewmate-recovery/SKILL.md#model-safeguard-stops).

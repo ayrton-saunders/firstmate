@@ -2372,19 +2372,18 @@ test_safeguard_pause_surfaces_once() {
   [ ! -e "$state/refused.status" ] || fail 'pane-only evidence opened a decision'
   [ ! -e "$state/refused.inbox/.ring-state" ] || fail 'stopped steer spent a ring attempt'
   : > "$capture"
-  replay_safeguard_hook "$state" "$gen" "$prompt_a" StopFailure '' || fail 'replay A without refusal text'
-  replay_safeguard_hook "$state" "$gen" "$prompt_a" Stop '' || fail 'replay Stop for held A'
-  [ ! -e "$state/refused.status" ] || fail 'unconfirmed failure opened a decision'
   (
     . "$ROOT/bin/fm-backend.sh"
     . "$ROOT/bin/fm-busy-lib.sh"
     fm_busy_classify tmux "$window" claude refused "$state" ''
-  ) | grep -Fxq 'unknown safeguard-pause' || fail 'redraw lost the pane-only hold'
+  ) | grep -Fxq 'busy claude-hook' || fail 'pane-only refusal survived redraw'
   reap "$pid"
   ack_stopped_cycle "$state" || fail 'cannot acknowledge stopped unbound cycle'
 
   [ "$away" != away ] || printf 'away\n' > "$state/.afk"
   replay_safeguard_hook "$state" "$gen" "$prompt_a" StopFailure "$error" || fail 'refuse A'
+  replay_safeguard_hook "$state" "$gen" "$prompt_a" StopFailure '' || fail 'replay A without refusal text'
+  replay_safeguard_hook "$state" "$gen" "$prompt_a" Stop '' || fail 'replay Stop for held A'
   PATH="$fakebin:$PATH" FM_FAKE_TMUX_WINDOW="$window" FM_FAKE_TMUX_CAPTURE="$capture" \
     watch_bg "$state" "$fakebin" "$out"
   pid=$!
@@ -2410,8 +2409,10 @@ test_safeguard_pause_surfaces_once() {
   (
     . "$ROOT/bin/fm-backend.sh"
     . "$ROOT/bin/fm-busy-lib.sh"
+    fm_busy_classify tmux "$window" claude refused "$state" "⏺ $error"
+    printf '\n'
     fm_busy_classify tmux "$window" claude refused "$state" ''
-  ) | grep -Fxq 'idle claude-hook' || fail 'successor Stop did not release the hold'
+  ) | diff - <(printf 'unknown safeguard-pause\nidle claude-hook') || fail 'successor release and stateless pane verdict disagreed'
   [ "$(status_open_decisions "$state/refused.status" | cut -f1)" = "$key_a" ] || fail 'succeeded B gained a decision'
   replay_safeguard_hook "$state" "$gen" "$prompt_c" UserPromptSubmit '' || fail 'submit C'
   replay_safeguard_hook "$state" "$gen" "$prompt_c" StopFailure "$error" || fail 'refuse C'

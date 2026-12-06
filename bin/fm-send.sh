@@ -526,7 +526,6 @@ shift
 # untouched (contract: bin/fm-lease-lib.sh).
 # shellcheck source=bin/fm-lease-lib.sh
 . "$SCRIPT_DIR/fm-lease-lib.sh"
-LEASE_GUARD_TASK=
 if [ -n "$TARGET_META" ]; then
   LEASE_GUARD_TASK=$(fm_send_id_from_meta "$TARGET_META")
   if [ -n "$LEASE_GUARD_TASK" ]; then
@@ -914,14 +913,6 @@ fm_send_feed_resolved_holds() { # <answer-text>
 # send implementation. A failed backend send is still surfaced below as a hard
 # error with the attempted resolution attached.
 
-fm_send_safeguard_snapshot() {
-  local snapshot
-  [ -n "$LEASE_GUARD_TASK" ] || return 1
-  snapshot=$(fm_busy_safeguard_snapshot "$STATE" "$LEASE_GUARD_TASK") || return 1
-  fm_busy_safeguard_stopped "$TARGET_BACKEND" "$TARGET_HARNESS" "$LEASE_GUARD_TASK" "$STATE" '' || return 1
-  printf '%s\n' "$snapshot"
-}
-
 if [ "${1:-}" = "--key" ]; then
   [ -z "$FIRE_AND_FORGET_ID" ] ||
     {
@@ -936,8 +927,6 @@ if [ "${1:-}" = "--key" ]; then
   esac
   key=$2
   semantic_key=$(fm_send_normalize_key "$key")
-  safeguard_snapshot=
-  case "$semantic_key" in Enter|enter) safeguard_snapshot=$(fm_send_safeguard_snapshot) || safeguard_snapshot= ;; esac
   if [ "$TARGET_BACKEND" = remote ]; then
     FM_SEND_REMOTE_BUDGET=${FM_SEND_REMOTE_BUDGET:-30}
     case "$FM_SEND_REMOTE_BUDGET" in
@@ -956,7 +945,6 @@ if [ "${1:-}" = "--key" ]; then
     echo "error: key '$key' not sent to $T ($TARGET_BACKEND send failed; tried $RESOLUTION_TRIED)" >&2
     exit 1
   fi
-  fm_busy_safeguard_write claude-clear-hold "$STATE" "$LEASE_GUARD_TASK" "$safeguard_snapshot" || true
   fm_send_clear_after_interrupt "$semantic_key" || exit 1
   fm_send_record_interrupt "$semantic_key" || exit 1
 else
@@ -1349,7 +1337,6 @@ else
   # block: remote text rides the inbox leg above, and remote --key exits
   # earlier.
   send_rc=0
-  safeguard_snapshot=$(fm_send_safeguard_snapshot) || safeguard_snapshot=
   if verdict=$(fm_backend_send_text_submit "$TARGET_BACKEND" "$T" "$MESSAGE" "$retries" "$sleep_s" "$settle" "$EXPECTED_LABEL"); then
     :
   else
@@ -1363,7 +1350,6 @@ else
   fi
   case "$verdict" in
   empty)
-    fm_busy_safeguard_write claude-clear-hold "$STATE" "$LEASE_GUARD_TASK" "$safeguard_snapshot" || true
     ;;
   send-failed)
     fm_send_known_undelivered_cleanup ||

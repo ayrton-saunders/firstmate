@@ -70,7 +70,6 @@ usage:
   fm-busy-event.sh progress <state-dir> <id> --gen G
   fm-busy-event.sh stream <state-dir> <id> <open|progress|close> --gen G --request N
   fm-busy-event.sh retire <state-dir> <id> (--gen G | --current-gen)
-  fm-busy-event.sh <claude-pane-hold|claude-clear-hold> <state-dir> <id> --gen G --expected-seq N
 See the header comment for the full contract.
 EOF
   exit 2
@@ -82,7 +81,7 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
 CMD=${1:-}
 case "$CMD" in
-  arm|apply|progress|stream|retire|claude-pane-hold|claude-clear-hold) shift ;;
+  arm|apply|progress|stream|retire) shift ;;
   *) usage ;;
 esac
 
@@ -124,7 +123,7 @@ while [ $# -gt 0 ]; do
     --turn-ended) [ "$CMD" = apply ] || usage; TURN_ENDED=1; shift ;;
     --claude-turn-hook) CLAUDE_TURN_HOOK=1; shift ;;
     --expected-seq)
-      case "$CMD" in apply|claude-clear-hold|claude-pane-hold) ;; *) usage ;; esac
+      [ "$CMD" = apply ] || usage
       EXPECTED_SEQ=${2:-}
       case "$EXPECTED_SEQ" in ''|*[!0-9]*) usage ;; esac
       shift 2 || usage
@@ -261,15 +260,13 @@ apply_claude_turn() {
   local current candidate phase hold key log rc=0
   current=$(fm_busy_claude_turn_read "$STATE" "$ID") || current='- settled -'
   read -r candidate phase hold <<< "$current"
-  case "$CMD:$EVENT" in
-    claude-pane-hold:) [ "$hold" != - ] || write_claude_turn "$candidate" "$phase" "pane:$candidate" ;;
-    claude-clear-hold:) [ "$hold" = - ] || write_claude_turn "$candidate" "$phase" - ;;
-    apply:user-prompt-submit)
+  case "$EVENT" in
+    user-prompt-submit)
       [ -n "$HOOK_TURN" ] || return 0
-      if [ "$candidate" = "$HOOK_TURN" ] || [ "${hold#pane:}" = "$HOOK_TURN" ]; then return 3; fi
+      if [ "$candidate" = "$HOOK_TURN" ] || [ "$hold" = "$HOOK_TURN" ]; then return 3; fi
       write_claude_turn "$HOOK_TURN" pending "$hold"
       ;;
-    apply:stop|apply:stop-failure)
+    stop|stop-failure)
       [ -n "$HOOK_TURN" ] || return 0
       if [ "$candidate" != "$HOOK_TURN" ]; then
         [ "$candidate" != - ] && return 3
@@ -277,7 +274,6 @@ apply_claude_turn() {
       fi
       if [ "$HOOK_REFUSAL" != 1 ]; then
         [ "$phase" = pending ] || return 3
-        [ "$hold" != "pane:$candidate" ] || return 3
         write_claude_turn "$candidate" settled -
         return $?
       fi
@@ -437,21 +433,6 @@ if [ -n "$EXPECTED_SEQ" ] && [ "$OLD_SEQ" != "$EXPECTED_SEQ" ]; then
   echo "error: busy-state sequence changed for $ID (event rejected)" >&2
   exit 1
 fi
-case "$CMD" in
-  claude-pane-hold|claude-clear-hold)
-    rc=0
-    if [ -z "$EXPECTED_SEQ" ]; then
-      rc=1
-    elif [ "$CMD" = claude-pane-hold ]; then
-      apply_claude_turn || rc=$?
-    else
-      printf '%s\n' "${old_line/ seq=$OLD_SEQ / seq=$((OLD_SEQ + 1)) }" > "$REC.tmp.$$" &&
-        apply_claude_turn && mv -f "$REC.tmp.$$" "$REC" || rc=1
-    fi
-    lock_release
-    exit "$rc"
-    ;;
-esac
 if [ "$CLAUDE_TURN_HOOK" = 1 ]; then
   turn_rc=0
   apply_claude_turn || turn_rc=$?
