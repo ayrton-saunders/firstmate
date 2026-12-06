@@ -91,6 +91,7 @@ test_safeguard_pause_beats_retained_busy() {
       fm_busy_safeguard_pause claude "$tail" || fail "refusal lost at wrap column $split: $tail"
     done
     for tail in \
+      "⏺ $refusal"$'\n╭───────────────────────────╮\n│ ❯                         │\n╰───────────────────────────╯' \
       "⏺ $refusal"$'\n────────────────────────\n❯ Unsent wording\n────────────────────────' \
       "⏺ $refusal"$'\n──────── Named session ─\n❯ Unsent wording\n────────────────────────' \
       "⏺ $refusal"$'\n──────── Named session ─\n❯ /\n────────────────────────\n  ❯ /exit   Exit Claude' \

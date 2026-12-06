@@ -2022,26 +2022,37 @@ _fm_composer_bare_rule_sandwich() {  # <plain-screen> <row> [allow-blank]
   _fm_composer_pi_separator_row "$below" || return 1
   above=$(_fm_composer_screen_row "$((row - 1))" "$plain")
   fm_composer_normalize_trim_var above
+  if [ "$allow_blank" = 1 ] && _fm_composer_pi_separator_row "$above"; then return 1; fi
   _fm_composer_titled_rule_row "$above" "${below//─/ }"
 }
 
-fm_composer_titled_envelope_start() (
-  local plain row glyph close max
+fm_composer_claude_top_row() (
+  local plain row glyph close max top=-1 bottom=-1
   plain=$(printf '%s\n' "$1" | fm_composer_strip_ansi)
   _fm_composer_scan_screen "$plain" '' 1
+  if [ "$FM_COMPOSER_SCAN_BOX_GLYPH" = '❯' ] && [ "$FM_COMPOSER_SCAN_BOX_AMBIG" = 0 ]; then
+    top=$FM_COMPOSER_SCAN_BOX_TOP
+    bottom=$FM_COMPOSER_SCAN_BOX_BOTTOM
+  fi
   close=$FM_COMPOSER_SCAN_PI_LAST_SEPARATOR
-  max=$(_fm_composer_rule_max_lines)
-  for ((row=close-1; row>=1; row--)); do
-    [ "$((close - row))" -le "$max" ] || break
-    glyph=$(_fm_composer_screen_row "$row" "$plain")
-    fm_composer_normalize_trim_var glyph
-    case "$glyph" in '❯'|'❯ '*) ;; *) continue ;; esac
-    if _fm_composer_bare_rule_sandwich "$plain" "$row" 1; then
-      printf '%s\n' "$row"
-      return 0
+  if [ "$close" -gt "$bottom" ]; then
+    if [ "$FM_COMPOSER_SCAN_PI_GLYPH" = '❯' ] &&
+        [ "$FM_COMPOSER_SCAN_PI_GLYPH_ROW" -eq "$((FM_COMPOSER_SCAN_PI_OPEN + 1))" ]; then
+      top=$FM_COMPOSER_SCAN_PI_OPEN
     fi
-  done
-  return 1
+    max=$(_fm_composer_rule_max_lines)
+    for ((row=close-1; row>top && row>=1; row--)); do
+      [ "$((close - row))" -le "$max" ] || break
+      glyph=$(_fm_composer_screen_row "$row" "$plain")
+      fm_composer_normalize_trim_var glyph
+      case "$glyph" in '❯'|'❯ '*) ;; *) continue ;; esac
+      if _fm_composer_bare_rule_sandwich "$plain" "$row" 1; then
+        top=$((row - 1))
+        break
+      fi
+    done
+  fi
+  [ "$top" -ge 0 ] && printf '%s\n' "$((top + 1))"
 )
 
 _fm_composer_select_cursorless() {  # <plain-screen> <screen> <styled>

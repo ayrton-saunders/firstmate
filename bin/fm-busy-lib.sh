@@ -1137,14 +1137,11 @@ fm_busy_launch_prompt_parked() {  # <harness>
 fm_busy_safeguard_pause() {  # <harness> <pane-tail>
   case "$1" in claude|claude-*) ;; *) return 1 ;; esac
   local boundary=
-  case "$2" in *'────────'*)
-    _fm_busy_claude_refusal heading "$2" || return 1
-    if ! declare -F fm_composer_titled_envelope_start >/dev/null; then
-      . "${BASH_SOURCE[0]%/*}/fm-composer-lib.sh"
-    fi
-    boundary=$(fm_composer_titled_envelope_start "$2") || boundary=
-    ;;
-  esac
+  _fm_busy_claude_refusal heading "$2" || return 1
+  if ! declare -F fm_composer_claude_top_row >/dev/null; then
+    . "${BASH_SOURCE[0]%/*}/fm-composer-lib.sh"
+  fi
+  boundary=$(fm_composer_claude_top_row "$2") || boundary=
   _fm_busy_claude_refusal pane "$2" "$boundary"
 }
 
@@ -1241,15 +1238,7 @@ _fm_busy_claude_refusal() {  # <pane|hook> <text>
         for (i = 1; i <= NR; i++) banner = banner (i == 1 ? "" : "\n") rows[i]
         exit !refusal(banner)
       }
-      # The last divider pair enclosing a composer glyph bounds the draft
-      # and its slash popup. A non-empty transcript prompt above it is a turn.
-      composer = boundary + 0
-      for (i = 1; i <= NR; i++) {
-        if (rows[i] !~ /^[ \t]*───(─)*[ \t]*$/) continue
-        if (rule > composer && rows[rule + 1] ~ /^[ \t]*❯([[:space:]]|$)/) composer = rule
-        rule = i
-      }
-      end = composer ? composer - 1 : NR
+      end = boundary ? boundary - 1 : NR
       for (i = 1; i <= end; i++) {
         row = rows[i]
         prompt = (row ~ /^ ? ?❯[[:space:]]+[^[:space:]]/)
