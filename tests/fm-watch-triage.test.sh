@@ -2333,16 +2333,17 @@ test_terminal_stale_surfaced() {
 }
 
 # --- model safeguard stop: offline replay of the owned Claude worker hooks ---
-replay_safeguard_hook() {  # <state> <gen> <prompt-id> <hook> <message>
+replay_safeguard_hook() {  # <state> <gen> <prompt-id> <hook> <message> [error]
   local event verb
   case "$4" in
     UserPromptSubmit) event=user-prompt-submit; verb=busy ;;
     StopFailure) event=stop-failure; verb=idle ;;
     Stop) event=stop; verb=idle ;;
   esac
-  jq -n --arg hook "$4" --arg prompt "$3" --arg message "$5" \
+  jq -n --arg hook "$4" --arg prompt "$3" --arg message "$5" --arg cause "${6:-}" \
     '{session_id:"fecb5854-1922-4a66-ab21-cf24cd4552ca", prompt_id:$prompt,
-      hook_event_name:$hook,last_assistant_message:$message}' | \
+      hook_event_name:$hook,last_assistant_message:$message}
+      | if $cause == "" then . else . + {error:$cause} end' | \
     "$ROOT/bin/fm-busy-event.sh" apply "$1" refused "$verb" --gen "$2" \
       --source claude-hook --event "$event" --claude-turn-hook
 }
@@ -2357,6 +2358,15 @@ test_safeguard_pause_surfaces_once() {
   printf '⏺ %s\n' "$error" > "$capture"
   printf 'window=%s\nkind=ship\nharness=claude\n' "$window" > "$state/refused.meta"
   gen=$("$ROOT/bin/fm-busy-event.sh" arm "$state" refused) || fail 'cannot arm Claude worker'
+  local auth_prompt=25b140c7-c75e-4bae-903c-9e1a9571bbc7
+  replay_safeguard_hook "$state" "$gen" "$auth_prompt" UserPromptSubmit '' || fail 'submit auth-failed turn'
+  replay_safeguard_hook "$state" "$gen" "$auth_prompt" StopFailure "$error" authentication_failed || fail 'replay auth failure'
+  [ ! -e "$state/refused.status" ] || fail 'authentication failure opened a safeguard decision'
+  (
+    . "$ROOT/bin/fm-backend.sh"
+    . "$ROOT/bin/fm-busy-lib.sh"
+    fm_busy_classify tmux "$window" claude refused "$state" ''
+  ) | grep -Fxq 'idle claude-hook' || fail 'authentication failure left a safeguard hold'
   replay_safeguard_hook "$state" "$gen" "$prompt_a" UserPromptSubmit '' || fail 'submit A'
   # This due steer predates the refusal. Before the native failure arrives,
   # the pane alone must stop its retry but must not create a decision.
@@ -2446,6 +2456,10 @@ test_safeguard_pause_surfaces_once() {
   printf 'resolved [key=%s]: reviewed\n' "$key_c" >> "$state/refused.status"
   replay_safeguard_hook "$state" "$gen" "$prompt_c" StopFailure "$error" || fail 'replay resolved C'
   [ "$(status_open_decisions "$state/refused.status" | cut -f1)" = "$key_a" ] || fail 'replay reopened C'
+  if "$ROOT/bin/fm-busy-event.sh" release-claude-hold "$state" refused --current-gen \
+      <<< "fecb5854-1922-4a66-ab21-cf24cd4552ca.$prompt_c" >/dev/null 2>&1; then
+    fail 'explicit release accepted an unbound generation'
+  fi
   "$ROOT/bin/fm-busy-event.sh" release-claude-hold "$state" refused --gen "$gen" \
     <<< "fecb5854-1922-4a66-ab21-cf24cd4552ca.$prompt_a" || fail 'stale release failed'
   (

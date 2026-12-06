@@ -1317,9 +1317,11 @@ case "${1:-}" in
   capture-pane)
     if [ -n "${FM_REFUSED_PANE:-}" ]; then
       printf '%s\n' "$FM_REFUSED_PANE"
+      printf '────────────────────────\n❯ \n────────────────────────\n'
       printf 'captured\n' >> "$FM_CAPTURE_LOG"
+    else
+      printf '╭────╮\n│    │\n╰────╯\n'
     fi
-    printf '╭────╮\n│    │\n╰────╯\n'
     exit 0 ;;
   list-windows) printf 'fm-worker-6\n'; exit 0 ;;
 esac

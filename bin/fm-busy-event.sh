@@ -118,7 +118,7 @@ while [ $# -gt 0 ]; do
   case "$1" in
     --state) NEW_STATE=${2:-}; shift 2 || usage ;;
     --gen) GEN=${2:-}; shift 2 || usage ;;
-    --current-gen) USE_CURRENT_GEN=1; shift ;;
+    --current-gen) [ "$CMD" != release-claude-hold ] || usage; USE_CURRENT_GEN=1; shift ;;
     --source) SOURCE=${2:-}; shift 2 || usage ;;
     --event) EVENT=${2:-}; shift 2 || usage ;;
     --turn-ended) [ "$CMD" = apply ] || usage; TURN_ENDED=1; shift ;;
@@ -165,7 +165,12 @@ if [ "$CLAUDE_TURN_HOOK" = 1 ]; then
     | (.session_id + "." + .prompt_id | ascii_downcase)
   ' <<< "$payload" 2>/dev/null) || HOOK_TURN=
   if [ "$EVENT" = stop-failure ] && [ -n "$HOOK_TURN" ] &&
-      message=$(jq -er '.last_assistant_message | strings' <<< "$payload" 2>/dev/null) &&
+      message=$(jq -er '
+        select(.error as $cause | ["authentication_failed", "billing_error", "connection_failed",
+          "invalid_request", "max_output_tokens", "overloaded", "rate_limit", "server_error"]
+          | index($cause) == null)
+        | .last_assistant_message | strings
+      ' <<< "$payload" 2>/dev/null) &&
       fm_busy_claude_failure_refusal "$message"; then
     HOOK_REFUSAL=1
   fi

@@ -93,6 +93,7 @@ test_safeguard_pause_beats_retained_busy() {
     for tail in \
       "⏺ $refusal"$'\n────────────────────────\n❯ Unsent wording\n────────────────────────' \
       "⏺ $refusal"$'\n──────── Named session ─\n❯ Unsent wording\n────────────────────────' \
+      "⏺ $refusal"$'\n──────── Named session ─\n❯ /\n────────────────────────\n  ❯ /exit   Exit Claude' \
       "⏺ $refusal"$'\n────────────────────────\n❯ /\n────────────────────────\n  ❯ /exit   Exit Claude'; do
       fm_busy_safeguard_pause claude "$tail" || fail 'composer hid refusal'
     done

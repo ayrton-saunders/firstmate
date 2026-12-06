@@ -2024,13 +2024,16 @@ fm_composer_titled_envelope_start() (
   local plain row glyph
   plain=$(printf '%s\n' "$1" | fm_composer_strip_ansi)
   _fm_composer_scan_screen "$plain" '' 1
-  row=$FM_COMPOSER_SCAN_BARE_ROW
-  [ "$row" -ge 1 ] || return 1
-  glyph=$(_fm_composer_screen_row "$row" "$plain")
-  fm_composer_normalize_trim_var glyph
-  case "$glyph" in '❯'|'❯ '*) ;; *) return 1 ;; esac
-  _fm_composer_bare_rule_sandwich "$plain" "$row" || return 1
-  printf '%s\n' "$row"
+  for ((row=FM_COMPOSER_SCAN_PI_LAST_SEPARATOR-1; row>=1; row--)); do
+    glyph=$(_fm_composer_screen_row "$row" "$plain")
+    fm_composer_normalize_trim_var glyph
+    case "$glyph" in '❯'|'❯ '*) ;; *) continue ;; esac
+    if _fm_composer_bare_rule_sandwich "$plain" "$row"; then
+      printf '%s\n' "$row"
+      return 0
+    fi
+  done
+  return 1
 )
 
 _fm_composer_select_cursorless() {  # <plain-screen> <screen> <styled>

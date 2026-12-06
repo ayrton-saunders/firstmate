@@ -395,12 +395,8 @@ fm_backend_hc_send_text_submit() {  # <target> <text> <retries> <enter-sleep> <s
   esac
   started=$(printf '%s' "$out" | jq -r '.started // empty' 2>/dev/null)
   wait_status=$(printf '%s' "$out" | jq -r '.wait.status // empty' 2>/dev/null)
-  if [ "$started" = true ]; then
+  if [ "$started" = true ] || [ "$wait_status" = working ]; then
     fm_composer_submit_started
-    return 0
-  fi
-  if [ "$wait_status" = working ]; then
-    printf 'empty'
     return 0
   fi
   [ "$settle" = 0 ] || sleep "$settle"
