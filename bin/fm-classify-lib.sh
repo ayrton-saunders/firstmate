@@ -160,15 +160,15 @@ FM_CLASSIFY_EVENT_WINDOW_LINES=200
 # was appended, so a consumer can name the head it is superseding; asking for it
 # always reads the whole file, since a bounded window cannot bound two events.
 # This is an event read; status_current_line below reconciles open decisions.
-last_status_line() {  # <status-file> [<previous-event-var>]
-  local f=$1 scan=''
+last_status_line() {  # <status-file> [<previous-event-var>] [<exclude-predicate>]
+  local f=$1 scan='' previous_var=${2:-} exclude=${3:-}
   [ -f "$f" ] && [ -r "$f" ] || return 0
-  if [ "$#" -gt 1 ]; then
-    scan=$(_fm_status_event_scan < "$f") || :
-  elif ! scan=$(tail -n "$FM_CLASSIFY_EVENT_WINDOW_LINES" "$f" 2>/dev/null | _fm_status_event_scan); then
-    scan=$(_fm_status_event_scan < "$f") || :
+  if [ -n "$previous_var" ]; then
+    scan=$(_fm_status_event_scan "$exclude" < "$f") || :
+  elif ! scan=$(tail -n "$FM_CLASSIFY_EVENT_WINDOW_LINES" "$f" 2>/dev/null | _fm_status_event_scan "$exclude"); then
+    scan=$(_fm_status_event_scan "$exclude" < "$f") || :
   fi
-  [ "$#" -lt 2 ] || printf -v "$2" '%s' "${scan%%$'\n'*}"
+  [ -z "$previous_var" ] || printf -v "$previous_var" '%s' "${scan%%$'\n'*}"
   printf '%s\n' "${scan##*$'\n'}"
 }
 
@@ -258,9 +258,10 @@ status_prefix_unrecognized() {  # <status-line>
 # An unrecognized status prefix is an event too, so that declaration is the
 # latest line instead of disappearing behind an earlier recognized one.
 _fm_status_event_scan() {
-  local line last='' prev='' fallback='' legacy_re
+  local exclude=${1:-} line last='' prev='' fallback='' legacy_re
   legacy_re="^[[:space:]]*(${FM_CAPTAIN_RE:-$FM_CLASSIFY_CAPTAIN_RE_DEFAULT})"
   while IFS= read -r line || [ -n "$line" ]; do
+    if [ -n "$exclude" ] && "$exclude" "$line"; then continue; fi
     case "$line" in *[![:space:]]*) fallback=$line ;; *) continue ;; esac
     _fm_status_line_is_event "$line" "$legacy_re" && { prev=$last; last=$line; }
   done
@@ -395,9 +396,9 @@ status_is_paused_or_captain_held() {  # <status-line>
 # does any other later event. A captain-held line counts only while it is the
 # latest event. Bounded like last_status_line: only a tail window made wholly of
 # resolved events widens the read to the whole file.
-status_declared_wait_line() {  # <status-file>
-  local f=$1 last verb resolve legacy_re
-  last=$(last_status_line "$f")
+status_declared_wait_line() {  # <status-file> [<exclude-predicate>]
+  local f=$1 exclude=${2:-} last verb resolve legacy_re
+  last=$(last_status_line "$f" '' "$exclude")
   if status_is_paused_or_captain_held "$last"; then
     printf '%s\n' "$last"
     return 0
@@ -407,16 +408,16 @@ status_declared_wait_line() {  # <status-file>
   [ "$verb" = "$resolve" ] || return 0
   legacy_re="^[[:space:]]*(${FM_CAPTAIN_RE:-$FM_CLASSIFY_CAPTAIN_RE_DEFAULT})"
   tail -n "$FM_CLASSIFY_EVENT_WINDOW_LINES" "$f" 2>/dev/null \
-    | _fm_status_declared_wait_scan "$resolve" "$legacy_re" \
-    || _fm_status_declared_wait_scan "$resolve" "$legacy_re" < "$f" || :
+    | _fm_status_declared_wait_scan "$resolve" "$legacy_re" "$exclude" \
+    || _fm_status_declared_wait_scan "$resolve" "$legacy_re" "$exclude" < "$f" || :
 }
 
 # Walk the status lines on stdin back from the newest event past resolved lines
 # to the first other event, and print it when it is a pause none of those
 # resolved lines share a phase key with. Returns 1 when every event is a
 # resolved line, so a caller reading a bounded window knows to widen it.
-_fm_status_declared_wait_scan() {  # <resolve-verb> <legacy-captain-re>
-  local resolve=$1 legacy_re=$2 line verb key keys=$'\n' i=0
+_fm_status_declared_wait_scan() {  # <resolve-verb> <legacy-captain-re> [<exclude-predicate>]
+  local resolve=$1 legacy_re=$2 exclude=${3:-} line verb key keys=$'\n' i=0
   local -a lines=()
   while IFS= read -r line || [ -n "$line" ]; do
     lines[i]=$line
@@ -425,6 +426,7 @@ _fm_status_declared_wait_scan() {  # <resolve-verb> <legacy-captain-re>
   while [ "$i" -gt 0 ]; do
     i=$((i - 1))
     line=${lines[i]}
+    if [ -n "$exclude" ] && "$exclude" "$line"; then continue; fi
     case "$line" in *[![:space:]]*) ;; *) continue ;; esac
     _fm_status_line_is_event "$line" "$legacy_re" || continue
     status_line_verb "$line" verb
@@ -1117,16 +1119,19 @@ status_open_decisions() {  # <status-file> [<kind>]
 # fold's most recently opened record supplies it; a standing declared wait, then
 # the latest recognized event, stands when nothing is open.
 # Actual run/pane evidence is still reconciled by fm-crew-state.sh.
-status_current_line() {  # <status-file> <kind>
-  local open key verb note current=''
+status_current_line() {  # <status-file> <kind> [<exclude-predicate>]
+  local exclude=${3:-} open key verb note line current=''
   open=$(status_open_decisions "$1" "$2")
   while IFS=$'\t' read -r key verb note; do
-    case "$verb" in ?*) current="$verb [key=$key]: $note" ;; esac
+    [ -n "$verb" ] || continue
+    line="$verb [key=$key]: $note"
+    if [ -n "$exclude" ] && "$exclude" "$line"; then continue; fi
+    current=$line
   done <<EOF
 $open
 EOF
-  [ -n "$current" ] || current=$(status_declared_wait_line "$1")
-  [ -n "$current" ] || current=$(last_status_line "$1")
+  [ -n "$current" ] || current=$(status_declared_wait_line "$1" "$exclude")
+  [ -n "$current" ] || current=$(last_status_line "$1" '' "$exclude")
   printf '%s\n' "$current"
 }
 

@@ -380,12 +380,13 @@ map_log_state() {  # <line>
   esac
 }
 
-LOG_LINE=$(status_current_line "$LOG" "$KIND")
+crew_status_is_safeguard() {
+  case "$1" in *model-safeguard-*) ;; *) return 1 ;; esac
+  [[ "$(_fm_decision_key "$1" '')" =~ ^model-safeguard-[0-9a-f]{64}$ ]]
+}
+
+LOG_LINE=$(status_current_line "$LOG" "$KIND" crew_status_is_safeguard)
 LOG_VERB=$(status_line_verb "$LOG_LINE")
-if [ "$LOG_VERB" = needs-decision ] && [[ "$(_fm_decision_key "$LOG_LINE" '')" =~ ^model-safeguard-[0-9a-f]{64}$ ]]; then
-  LOG_LINE=
-  LOG_VERB=
-fi
 
 # --- remote secondmate: the true source is the remote endpoint ---------------
 # A remote mate's recorded worktree and backend target live on its own host, so
@@ -1499,7 +1500,7 @@ if [ "$HAVE_RUN" = 1 ]; then
   # without touching the shared daemon.
   case "$LOG_VERB" in
     needs-decision|blocked)
-      LOG_LATEST=$(last_status_line "$LOG")
+      LOG_LATEST=$(last_status_line "$LOG" '' crew_status_is_safeguard)
       if [ "$LOG_VERB" = blocked ] \
         && [ "$(status_line_verb "$LOG_LATEST")" = blocked ] \
         && log_reports_daemon_socket_down "$LOG_LATEST"; then

@@ -62,8 +62,8 @@
 # Fire-and-forget retries remain outside escalation. A positively
 # dead or missing endpoint skips delivery and the ladder and escalates directly.
 # This library owns the schedule, durable budgets, and escalation marker.
-# A Claude safeguard deferral is not a spent ring attempt and does not clear
-# the fire-and-forget retry mark or escalate for an unread instruction.
+# A Claude safeguard deferral is not a spent ring attempt and does not escalate
+# for an unread instruction.
 # Automatic submit checks before typing and before each Enter, or once before
 # hc's combined paste-and-submit command and again before any separate retry.
 # Those checks are not atomic with input: a refusal can arrive between them,
@@ -80,8 +80,8 @@
 # fm-send's ring at enqueue did not land
 # (fm_task_inbox_ring returned 1 or 2) it marks the record, and one grace later
 # the due action is `retry`: once the worker has no open decision of its own,
-# the watcher rings once more and spends the mark unless held for a safeguard
-# stop, so the record never rings a third time and never escalates.
+# the watcher rings once more and spends the mark, so the record never rings
+# a third time and never escalates.
 # A waiting worker does not poll its inbox (bin/fm-brief.sh), so without this
 # retry the record could sit unread until a checkpoint. A pending ordinary record's
 # ladder rings the same inbox, so the retry waits behind it, and an
@@ -101,7 +101,7 @@
 #   FM_TASK_INBOX_BUSY_MAX     default 2; consecutive busy-deferred due polls before escalation
 
 _FM_TASK_INBOX_LIB_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-# Both dependencies are canonical lint roots in their own right. Keep them as
+# These dependencies are canonical lint roots in their own right. Keep them as
 # analysis boundaries here so ShellCheck's external-source traversal does not
 # recursively duplicate the full backend graph for every inbox consumer.
 # shellcheck source=/dev/null
@@ -110,6 +110,8 @@ _FM_TASK_INBOX_LIB_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 . "$_FM_TASK_INBOX_LIB_DIR/fm-backend.sh"
 # shellcheck source=/dev/null
 . "$_FM_TASK_INBOX_LIB_DIR/fm-busy-lib.sh"
+# shellcheck source=/dev/null
+. "$_FM_TASK_INBOX_LIB_DIR/fm-composer-lib.sh"
 
 FM_TASK_INBOX_SCHEMA='fm-task-inbox.v1'
 FM_TASK_INBOX_GRACE_DEFAULT=90
@@ -447,13 +449,15 @@ fm_task_inbox_ring() {  # <backend> <target> <record-path> [expected-label] [exp
     pending)
       fm_task_inbox_composer_holds "$backend" "$target" "$line" "$label" \
         && [ "$(fm_backend_busy_state "$backend" "$target" 2>/dev/null)" != busy ] \
-        || return 1
+        || { fm_composer_submit_held && return 4; return 1; }
       fm_composer_submit_held && return 4
-      fm_backend_send_key "$backend" "$target" Enter "$label" >/dev/null 2>&1 || return 2
+      fm_backend_send_key "$backend" "$target" Enter "$label" >/dev/null 2>&1 \
+        || { fm_composer_submit_held && return 4; return 2; }
       sleep 0.3
       fm_task_inbox_composer_holds "$backend" "$target" "$line" "$label" || return 0
       fm_composer_submit_held && return 4
-      fm_backend_send_key "$backend" "$target" Enter "$label" >/dev/null 2>&1 || return 2
+      fm_backend_send_key "$backend" "$target" Enter "$label" >/dev/null 2>&1 \
+        || { fm_composer_submit_held && return 4; return 2; }
       return 0
       ;;
   esac
@@ -463,10 +467,9 @@ fm_task_inbox_ring() {  # <backend> <target> <record-path> [expected-label] [exp
   # add process-bound atomic delivery here unless an incident reopens this.
   verdict=$(fm_backend_send_text_submit "$backend" "$target" "$line" 2 0.4 0.3 "$label" 2>/dev/null) || rc=$?
   [ "$rc" != 4 ] || return 4
-  [ "$rc" = 0 ] || return 2
-  # Report failed input or an explicit verified start. Neither a start nor
-  # another submit verdict acknowledges the inbox record.
-  [ "$verdict" != send-failed ] || return 2
+  [ "$rc" = 0 ] && [ "$verdict" != send-failed ] \
+    || { fm_composer_submit_held && return 4; return 2; }
+  # Report an explicit verified start, which does not acknowledge the inbox record.
   [ "$delivery:$verdict" != explicit:started ] || printf 'started'
   return 0
 }

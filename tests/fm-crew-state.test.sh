@@ -2747,12 +2747,26 @@ test_no_run_safeguard_pause() {
   FM_FAKE_BUSY=0
   "$ROOT/bin/fm-busy-event.sh" apply "$d/state" refused idle --gen "$gen" --source claude-hook --event stop \
     || fail 'could not record idle worker after redraw'
-  printf 'needs-decision [key=model-safeguard-%064d]: model safeguard stopped worker; decision required\n' 0 >> "$d/state/refused.status"
+  local safeguard_key
+  printf -v safeguard_key 'model-safeguard-%064d' 0
+  {
+    printf 'needs-decision [key=review-choice]: choose a review option\n'
+    printf 'needs-decision [key=%s]: model safeguard stopped worker; decision required\n' "$safeguard_key"
+  } > "$d/state/refused.status"
+  out=$(run_crew_state "$d" refused)
+  assert_contains "$out" 'state: parked' 'the earlier ordinary decision still parks an idle worker'
+  assert_contains "$out" 'choose a review option' 'the historical safeguard cannot shadow the ordinary decision'
+  assert_not_contains "$out" 'safeguard stopped' 'the old safeguard is not current stop evidence'
+  printf 'resolved [key=review-choice]: option chosen\n' >> "$d/state/refused.status"
   out=$(run_crew_state "$d" refused)
   assert_contains "$out" 'state: unknown' 'an old safeguard decision alone does not park a resumed idle worker'
-  printf 'needs-decision [key=review-choice]: choose a review option\n' >> "$d/state/refused.status"
+  {
+    printf 'working: reviewing the follow-up\n'
+    printf 'needs-decision [key=%s]: model safeguard stopped worker; decision required\n' "$safeguard_key"
+  } > "$d/state/refused.status"
   out=$(run_crew_state "$d" refused)
-  assert_contains "$out" 'state: parked' 'ordinary decision declarations still park an idle worker'
+  assert_contains "$out" 'state: working' 'the historical safeguard cannot shadow a normal declaration'
+  assert_contains "$out" 'reviewing the follow-up' 'the status fallback exposes the applicable declaration'
   unset FM_FAKE_BUSY_TEXT
   pass 'crew-state reports a safeguard-stopped worker as parked despite retained busy evidence'
 }
