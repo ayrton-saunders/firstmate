@@ -466,12 +466,26 @@ crew_busy_verdict() {  # <target>
   fm_busy_classify "$TASK_BACKEND" "$1" "$HARNESS" "$ID" "$STATE" "$tail40"
 }
 
+crew_native_safeguard_state() {
+  [ -n "$BACKEND_TARGET" ] || return 0
+  fm_busy_safeguard_stopped "$TASK_BACKEND" "$HARNESS" "$ID" "$STATE" '' || return 0
+  case "$(fm_backend_agent_state "$TASK_BACKEND" "$BACKEND_TARGET")" in
+    missing) printf 'missing' ;;
+    dead) printf 'dead' ;;
+    *) printf 'held' ;;
+  esac
+}
+
 crew_pane_safeguard_pause() {
   local tail40
   fm_busy_safeguard_adapter "$TASK_BACKEND" "$HARNESS" "$ID" "$STATE" || return 1
   [ -n "$BACKEND_TARGET" ] || return 1
-  tail40=$(fm_backend_capture "$TASK_BACKEND" "$BACKEND_TARGET" 40 "$EXPECTED_LABEL" 2>/dev/null) || tail40=''
-  fm_busy_safeguard_stopped "$TASK_BACKEND" "$HARNESS" "$ID" "$STATE" "$tail40"
+  case "$(crew_native_safeguard_state)" in
+    held) return 0 ;;
+    dead|missing) return 1 ;;
+  esac
+  tail40=$(fm_backend_capture "$TASK_BACKEND" "$BACKEND_TARGET" 40 "$EXPECTED_LABEL" 2>/dev/null) || return 1
+  fm_busy_safeguard_pause "$HARNESS" "$tail40"
 }
 
 crew_safeguard_note() {
@@ -1580,7 +1594,14 @@ fi
 # verdict reports unknown rather than trusting a possibly-stale status log as
 # the current state.
 [ -n "$BACKEND_TARGET" ] || emit unknown none "no backend target recorded"
-if ! pane_readable "$BACKEND_TARGET"; then
+PANE_READABLE=0
+pane_readable "$BACKEND_TARGET" && PANE_READABLE=1
+case "$(crew_native_safeguard_state)" in
+  held) emit parked pane "$(crew_safeguard_note)" ;;
+  missing) emit unknown none "backend target gone: $BACKEND_TARGET" ;;
+  dead) emit unknown none "backend target gone: $BACKEND_TARGET (agent gone, pane shell remains)" ;;
+esac
+if [ "$PANE_READABLE" = 0 ]; then
   # A failed probe is not itself evidence the pane is gone: the herdr CLI can
   # error or stall under load, and tmux can fail to be executed at all (a
   # trimmed PATH) or answer non-definitively, while the pane is alive - a busy
@@ -1612,21 +1633,12 @@ if ! pane_readable "$BACKEND_TARGET"; then
   # keep their historical capture-failure-means-gone reading. The
   # state-verified capability (fm_backend_capability) names the classifier-backed
   # backends.
-  if [ "$TASK_BACKEND" = hc ] || [ "$TASK_BACKEND" = tern ] || fm_backend_capable "$TASK_BACKEND" state-verified; then
-    AGENT_STATE=$(fm_backend_agent_state "$TASK_BACKEND" "$BACKEND_TARGET")
-  else
-    AGENT_STATE=capture-failed
-  fi
-  case "$AGENT_STATE" in
-    missing) emit unknown none "backend target gone: $BACKEND_TARGET" ;;
-    dead) emit unknown none "backend target gone: $BACKEND_TARGET (agent gone, pane shell remains)" ;;
-  esac
-  if fm_busy_safeguard_stopped "$TASK_BACKEND" "$HARNESS" "$ID" "$STATE" ''; then
-    emit parked pane "$(crew_safeguard_note)"
-  fi
+  fm_backend_capable "$TASK_BACKEND" state-verified || emit unknown none "backend target gone: $BACKEND_TARGET"
+  AGENT_STATE=$(fm_backend_agent_state "$TASK_BACKEND" "$BACKEND_TARGET")
   case "$AGENT_STATE" in
     alive) ;;
-    capture-failed) emit unknown none "backend target gone: $BACKEND_TARGET" ;;
+    missing) emit unknown none "backend target gone: $BACKEND_TARGET" ;;
+    dead) emit unknown none "backend target gone: $BACKEND_TARGET (agent gone, pane shell remains)" ;;
     *) emit unknown none "backend unreachable ($TASK_BACKEND endpoint state: $AGENT_STATE)" ;;
   esac
 fi

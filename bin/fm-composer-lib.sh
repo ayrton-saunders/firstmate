@@ -2501,6 +2501,10 @@ EOF
   esac
 }
 
+fm_composer_submit_input_owned() {
+  [ -z "${FM_COMPOSER_PENDING_CHECK:-}" ] || "$FM_COMPOSER_PENDING_CHECK"
+}
+
 fm_composer_submit_started() {
   if [ "${FM_COMPOSER_REPORT_START:-0}" = 1 ]; then printf 'started'; else printf 'empty'; fi
 }
@@ -2524,6 +2528,7 @@ fm_composer_submit_retry_core() {  # <send-key-fn> <state-fn> <target> <retries>
   local send_key_fn=$1 state_fn=$2 target=$3 retries=$4 sleep_s=$5 expected_label=${6:-} i=0 state
   while :; do
     fm_composer_submit_held && return 4
+    fm_composer_submit_input_owned || { printf 'unknown'; return 0; }
     "$send_key_fn" "$target" Enter "$expected_label" || true
     sleep "$sleep_s"
     state=$("$state_fn" "$target" "$expected_label")

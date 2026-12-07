@@ -1578,6 +1578,11 @@ fm_backend_send_text_submit() {  # <backend> <target> <text> <retries> <enter-sl
   shift
   target=$1
   label=${6:-}
+  local FM_COMPOSER_PENDING_CHECK=${7:-}
+  case "$backend:$FM_COMPOSER_PENDING_CHECK" in
+    *:|tmux:*|herdr:*|rex:*|tern:*) ;;
+    *) return 1 ;;
+  esac
   fm_backend_source "$backend" || return 1
   # Every Enter loop below reads the dialog sink, so it must exist before
   # any adapter types: a sink that fails here leaves the composer untouched.

@@ -322,7 +322,11 @@ fm_tmux_submit_enter_core() {  # <target> <retries> <enter-sleep> [baseline-idle
   local target=$1 retries=$2 sleep_s=$3 baseline_idle=${4:-} busy_harness=${5:-} i=0 j state busy_state
   while :; do
     fm_composer_submit_held && return 4
-    tmux send-keys -t "$target" Enter 2>/dev/null || true
+    fm_composer_submit_input_owned || { printf 'unknown'; return 0; }
+    if ! tmux send-keys -t "$target" Enter 2>/dev/null && [ -n "${FM_COMPOSER_PENDING_CHECK:-}" ]; then
+      printf 'send-failed'
+      return 0
+    fi
     sleep "$sleep_s"
     state=$(fm_tmux_composer_state "$target")
     # The first Enter can open a picker. A later Enter would confirm it.
@@ -383,11 +387,13 @@ fm_tmux_submit_core() {  # <target> <text> <retries> <enter-sleep> <settle>
   # A failed literal send replays tmux's stderr (for example "command too
   # long") so the caller can log why nothing was typed.
   fm_composer_submit_held && return 4
-  if ! err=$(tmux send-keys -t "$target" -l "$text" 2>&1 >/dev/null); then
-    [ -z "$err" ] || printf '%s\n' "$err" >&2
-    printf 'send-failed'
-    return 0
+  if [ -z "${FM_COMPOSER_PENDING_CHECK:-}" ]; then
+    if ! err=$(tmux send-keys -t "$target" -l "$text" 2>&1 >/dev/null); then
+      [ -z "$err" ] || printf '%s\n' "$err" >&2
+      printf 'send-failed'
+      return 0
+    fi
+    sleep "$settle"
   fi
-  sleep "$settle"
   fm_tmux_submit_enter_core "$target" "$retries" "$sleep_s" "$baseline_idle" "$busy_harness"
 }

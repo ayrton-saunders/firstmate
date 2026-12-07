@@ -1186,6 +1186,23 @@ test_send_text_submit_counts_waiting_input_as_landed() {
   pass "fm_backend_tern_send_text_submit: waiting_input after Enter counts as a landed submit"
 }
 
+test_pending_submit_waits_for_native_waiting_input() {
+  local dir out
+  dir=$(new_case submit-pending-native-waiting)
+  ls_with_block "$dir" 1
+  capture_ok "$dir" 2 "$screen_pending"
+  ctl_pair "$dir" 3 idle
+  ls_with_block "$dir" 5
+  ctl_pair "$dir" 7 idle
+  ctl_pair "$dir" 9 waiting_input
+  out=$(FM_BACKEND_TERN_SUBMIT_POLLS=2 FM_BACKEND_TERN_SUBMIT_MIN_SLEEP=0 \
+    run_tern "$dir" '. "$0/bin/fm-backend.sh"; FM_COMPOSER_REPORT_START=1 fm_backend_send_text_submit tern "$1" "hello captain" 2 0.01 0 "" true' "$TARGET")
+  [ "$out" = started ] || fail "an owned pending turn that reached waiting_input within the confirmation window must report started, got '$out'"
+  assert_not_contains "$(<"$dir/log")" "${US}text${US}hello captain" 'the pending text must not be retyped'
+  assert_equals 1 "$(grep -c "${US}keys${US}enter" "$dir/log")" 'native confirmation needs only one Enter'
+  pass 'tern confirms a pending submit through the same bounded native proof as a fresh submit'
+}
+
 test_send_text_submit_idle_agent_falls_through_to_composer_and_retries_enter_only() {
   local dir out
   dir=$(new_case submit-native-idle-pending)
@@ -1746,6 +1763,7 @@ test_dispatch_target_exists_routes_tern
 test_dispatch_send_key_capture_and_kill_route_tern
 test_send_text_submit_confirms_idle_to_working_transition
 test_send_text_submit_counts_waiting_input_as_landed
+test_pending_submit_waits_for_native_waiting_input
 test_send_text_submit_idle_agent_falls_through_to_composer_and_retries_enter_only
 test_send_text_submit_busy_agent_queued_enter_is_delivered
 test_send_text_submit_without_native_state_uses_the_composer_loop

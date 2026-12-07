@@ -2818,12 +2818,24 @@ SH
     out=$(FM_HC_BIN="$d/fakebin/hc" FM_FAKE_ENDPOINT_ABSENT=1 run_crew_state "$d" held)
     assert_contains "$out" 'backend target gone' "$backend: a removed endpoint takes precedence over the hold"
     assert_not_contains "$out" 'state: parked' "$backend: a missing endpoint is not parked"
+    FM_FAKE_AXI_STATUS=$(run_running fm/held-unreadable)
+    out=$(FM_HC_BIN="$d/fakebin/hc" FM_FAKE_ENDPOINT_ABSENT=1 run_crew_state "$d" held)
+    assert_contains "$out" 'state: working' "$backend: a missing endpoint cannot let a stale hold override a running run"
+    assert_contains "$out" 'source: run-step' "$backend: the attributed run stays authoritative"
+    FM_FAKE_AXI_STATUS=''
   done
   fm_write_meta "$d/state/held.meta" 'window=fm:fm-held' "worktree=$d/wt" 'kind=ship' 'backend=tmux' 'harness=claude'
   FM_FAKE_TMUX_MISSING=1
   out=$(run_crew_state "$d" held)
   assert_contains "$out" 'backend target gone' 'positive endpoint death still takes precedence over a native hold'
   assert_not_contains "$out" 'state: parked' 'a missing endpoint is not parked'
+  "$ROOT/bin/fm-busy-event.sh" arm "$d/state" held >/dev/null || fail 'rearm failed'
+  for backend in hc tern; do
+    case "$backend" in hc) target=fm:t1 ;; tern) target=1:7 ;; esac
+    fm_write_meta "$d/state/held.meta" "window=$target" "worktree=$d/wt" 'kind=ship' "backend=$backend" 'harness=codex'
+    out=$(FM_HC_BIN="$d/fakebin/hc" run_crew_state "$d" held)
+    assert_contains "$out" 'backend target gone' "$backend: workers without a hold retain their ordinary failed-capture fallback"
+  done
   pass 'crew-state retains a native hold after capture failure but not after positive endpoint death'
 }
 
