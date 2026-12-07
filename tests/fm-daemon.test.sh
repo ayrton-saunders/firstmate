@@ -2063,6 +2063,23 @@ test_queued_wedge_skips_ineligible_safeguard_probes() (
   pass 'queued wedges skip safeguard probes for ineligible workers'
 )
 
+test_queued_wedge_preserves_unread_ordinary_decision() {
+  local dir state win status buffer reason
+  dir=$(make_supercase queued-wedge-ordinary-decision)
+  state="$dir/state"; win=sess:fm-wedge; status="$state/wedge.status"
+  buffer="$state/.subsuper-escalations"
+  reason="stale: $win (idle 250s, possible wedge, escalation 2, demand-deep-inspection: inspect the repeated wedge)"
+  fm_write_meta "$state/wedge.meta" "window=$win" "kind=ship" "harness=codex"
+  printf 'needs-decision [key=review]: choose review scope\n' > "$status"
+  FM_STATE_OVERRIDE="$state" FM_CONFIG_OVERRIDE="$dir/config" FM_ESCALATE_BATCH_SECS=999 \
+    handle_wake "$reason" "$state" || fail 'queued wedge replay failed'
+  assert_contains "$(<"$buffer")" 'demand-deep-inspection: inspect the repeated wedge' 'ordinary decision must not suppress the wedge diagnostic'
+  [ "$(status_seen_offset "$state" wedge)" = 0 ] || fail 'wedge consumed the unread ordinary decision'
+  FM_STATE_OVERRIDE="$state" FM_ESCALATE_BATCH_SECS=999 handle_wake "needs-decision: $status" "$state" || fail 'decision signal failed'
+  assert_contains "$(<"$buffer")" 'choose review scope' 'ordinary decision must surface on its own signal'
+  pass 'ordinary decisions retain their signal without suppressing queued wedge diagnostics'
+}
+
 test_queued_wedge_ignores_historical_transfer_for_precedence() {
   local dir state win reason status buffer
   dir=$(make_supercase queued-wedge-historical-transfer)
@@ -4048,6 +4065,7 @@ test_queued_wedge_surfaces_later_native_decision
 test_queued_wedge_yields_to_visible_safeguard
 test_queued_wedge_skips_ineligible_safeguard_probes
 test_queued_wedge_ignores_historical_transfer_for_precedence
+test_queued_wedge_preserves_unread_ordinary_decision
 test_housekeeping_paused_resurfaces_and_resets
 test_housekeeping_captain_held_resurfaces_and_resets
 test_housekeeping_captain_held_silenced_only_by_an_away_record

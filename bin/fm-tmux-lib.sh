@@ -327,7 +327,14 @@ fm_tmux_submit_enter_core() {  # <target> <retries> <enter-sleep> [baseline-idle
       enter_sent=1
     else
       i=$((i + 1))
-      [ "$i" -lt "$retries" ] || { fm_composer_submit_interrupted "$enter_sent"; return 0; }
+      if [ "$i" -ge "$retries" ]; then
+        if [ "${FM_COMPOSER_SUBMIT_MODE:-}" = pending-doorbell ]; then
+          fm_composer_submit_interrupted "$enter_sent"
+        else
+          printf 'pending'
+        fi
+        return 0
+      fi
       sleep "$sleep_s"
       continue
     fi

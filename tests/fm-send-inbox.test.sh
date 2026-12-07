@@ -65,10 +65,16 @@ case "${1:-}" in
     done
     if [ "${1:-}" = Enter ] && [ "$literal" = 0 ] && [ -n "${FM_FAKE_ENTER_LOG:-}" ]; then
       printf '%s\n' "$target" >> "$FM_FAKE_ENTER_LOG"
-      [ "$target" != %7 ] || [ "${FM_FAKE_PANE_GONE:-0}" = 0 ] || exit 1
+      case "$target:${FM_FAKE_PANE_GONE:-0}" in
+        %7:1) exit 1 ;;
+        %8:*|sess:fm-t1:1) : > "$FM_FAKE_NEIGHBOR_DRAFT"; exit 0 ;;
+      esac
       if [ "${FM_FAKE_REJECT_FIRST_ENTER:-0}" = 1 ] && [ "$(wc -l < "$FM_FAKE_ENTER_LOG")" -eq 1 ]; then exit 1; fi
     fi
     if [ "$literal" = 1 ]; then
+      case "$target" in
+        %8) printf '%s\n' "$1" >> "$FM_FAKE_NEIGHBOR_DRAFT"; exit 0 ;;
+      esac
       printf '%s\n' "${1:-}" >> "$FM_SEND_LOG"
     elif [ "${1:-}" = Enter ] && [ -n "${FM_FAKE_DRAFT:-}" ] && [ -s "$FM_FAKE_DRAFT" ]; then
       : > "$FM_FAKE_DRAFT"
@@ -78,14 +84,22 @@ case "${1:-}" in
     fi
     exit 0 ;;
   display-message)
-    for a in "$@"; do case "$a" in *cursor_y*) printf '1\n'; exit 0 ;; '#{pane_id}') printf '%%7\n'; exit 0 ;; esac; done
+    case "$*" in
+      *cursor_y*) printf '1\n'; exit 0 ;;
+      *'-t @4 #{pane_id}'*) printf '%%7\n'; exit 0 ;;
+      *'-t @5 #{pane_id}'*) printf '%%8\n'; exit 0 ;;
+    esac
     printf 'fakepane\n'; exit 0 ;;
   capture-pane)
+    draft=${FM_FAKE_DRAFT:-}
+    case " $* " in
+      *' -t %8 '*) draft=${FM_FAKE_NEIGHBOR_DRAFT:-} ;;
+    esac
     if [ -n "${FM_FAKE_START_MARKER:-}" ] && [ -f "$FM_FAKE_START_MARKER" ]; then
       printf 'work in progress\nesc to interrupt\n'
-    elif [ -n "${FM_FAKE_DRAFT:-}" ] && [ -s "$FM_FAKE_DRAFT" ]; then
+    elif [ -n "$draft" ] && [ -s "$draft" ]; then
       printf '────────────────────────\n'
-      fold -w 60 "$FM_FAKE_DRAFT" | awk 'NR == 1 { print "❯ " $0; next } { print "  " $0 }'
+      fold -w 60 "$draft" | awk 'NR == 1 { print "❯ " $0; next } { print "  " $0 }'
       printf '────────────────────────\n'
     elif [ "${FM_FAKE_TMUX_COMPOSER:-}" = pending ]; then
       printf '╭──────────────╮\n│ leftover txt │\n╰──────────────╯\n'
@@ -93,6 +107,7 @@ case "${1:-}" in
       printf '╭────╮\n│    │\n╰────╯\n'
     fi
     exit 0 ;;
+  list-panes) printf '%%7\n%%8\n'; exit 0 ;;
   list-windows)
     case "$*" in
       *'#{window_id}|#{window_index}|#{window_name}'*) printf '@4|1|fm-t1\n@5|2|fm-t1-neighbor\n' ;;
@@ -167,10 +182,12 @@ test_explicit_send_releases_only_on_verified_start() {
       out=$(claude_busy_verdict "$state")
       [ "$out" = 'unknown safeguard-pause' ] || fail "vanished pending doorbell released the hold: $out"
       cp "$dir/doorbell" "$dir/draft"
+      cp "$dir/doorbell" "$dir/neighbor-draft"
       run_send "$dir" "$err" FM_FAKE_DRAFT="$dir/draft" FM_FAKE_ENTER_LOG="$dir/gone-enters" \
-        FM_FAKE_PANE_GONE=1 FM_FAKE_START_MARKER="$dir/started" -- t1 "$text" || fail 'durable enqueue failed'
+        FM_FAKE_NEIGHBOR_DRAFT="$dir/neighbor-draft" FM_FAKE_PANE_GONE=1 FM_FAKE_START_MARKER="$dir/started" -- t1 "$text" || fail 'durable enqueue failed'
       [ "$(<"$dir/gone-enters")" = $'%7\n%7' ] || fail 'a departing pane must not redirect either Enter to the neighboring window'
-      [ ! -e "$dir/started" ] && [ -s "$dir/draft" ] || fail 'the wrong window received Enter'
+      [ ! -e "$dir/started" ] && [ -s "$dir/draft" ] && cmp -s "$dir/doorbell" "$dir/neighbor-draft" \
+        || fail 'the wrong window received Enter'
       assert_contains "$(<"$err")" 'doorbell did not reach' 'no accepted Enter must report a failed ring'
       out=$(claude_busy_verdict "$state")
       [ "$out" = 'unknown safeguard-pause' ] || fail "rejected Enter released the native hold: $out"
@@ -182,6 +199,14 @@ test_explicit_send_releases_only_on_verified_start() {
       out=$(claude_busy_verdict "$state")
       [ "$out" = 'idle claude-hook' ] || fail "verified pending doorbell start did not release the hold: $out"
       continue
+    fi
+    if [ "$mode" = typed ]; then
+      local rc=0
+      run_send "$dir" "$err" FM_FAKE_PANE_GONE=1 FM_FAKE_ENTER_LOG="$dir/fresh-enters" \
+        FM_FAKE_NEIGHBOR_DRAFT="$dir/unused" -- t1 "$text" || rc=$?
+      [ "$rc" = 3 ] && [ -s "$dir/send.log" ] || fail 'a fresh paste with rejected Enters must remain unconfirmed'
+      out=$(claude_busy_verdict "$state")
+      [ "$out" = 'unknown safeguard-pause' ] || fail 'rejected Enters released the hold on the fresh route'
     fi
     run_send "$dir" "$err" FM_FAKE_START_MARKER="$dir/started" -- t1 "$text" \
       || fail "verified explicit send failed: $(<"$err")"

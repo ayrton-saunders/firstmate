@@ -435,6 +435,11 @@ fm_task_inbox_ring() {  # <backend> <target> <record-path> [expected-label] [exp
   case "$(fm_backend_agent_state "$backend" "$target" 2>/dev/null || true)" in
     dead|missing) return 3 ;;
   esac
+  if [ "$backend" = tmux ]; then
+    fm_backend_source tmux || return 2
+    target=$(fm_backend_tmux_submit_pane "$target") || return 2
+    inbox_target=$target
+  fi
   if ! line=$(fm_task_inbox_doorbell_line "$rec"); then
     return 2
   fi

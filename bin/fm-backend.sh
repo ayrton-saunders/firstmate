@@ -1584,7 +1584,8 @@ fm_backend_send_text_submit() {  # <backend> <target> <text> <retries> <enter-sl
     *) return 1 ;;
   esac
   fm_backend_source "$backend" || return 1
-  if [ "$backend" = tmux ] && { [ "$FM_COMPOSER_SUBMIT_MODE" = pending-doorbell ] || [ "${FM_COMPOSER_REPORT_START:-0}" = 1 ]; }; then
+  if [ "$backend" = tmux ] && ! [[ "$target" =~ ^%[0-9]+$ ]] \
+    && { [ "$FM_COMPOSER_SUBMIT_MODE" = pending-doorbell ] || [ "${FM_COMPOSER_REPORT_START:-0}" = 1 ]; }; then
     target=$(fm_backend_tmux_submit_pane "$target") || { printf 'send-failed'; return 0; }
     shift
     set -- "$target" "$@"
