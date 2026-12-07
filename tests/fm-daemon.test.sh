@@ -1979,6 +1979,7 @@ test_queued_wedge_surfaces_later_native_decision() (
   dir=$(make_supercase queued-wedge-safeguard)
   state="$dir/state"; win="sess:fm-$task"; status="$state/$task.status"
   buffer="$state/.subsuper-escalations"
+  # shellcheck disable=SC2030 # This override is private to the fixture subshell.
   export FM_HOME="$dir" FM_STATE_OVERRIDE="$state" FM_CONFIG_OVERRIDE="$dir/config"
   export FM_WAKE_QUEUE="$state/.wake-queue" FM_WAKE_QUEUE_LOCK="$state/.wake-queue.lock"
   export FM_ESCALATE_BATCH_SECS=999
@@ -3780,6 +3781,7 @@ test_discover_supervisor_t3code_after_env_tmux_and_herdr() {
   (
     t3_discovery_stub
     export FM_FAKE_T3_CALLS="$dir/calls" FM_FAKE_T3_THREAD=thread-captain
+    # shellcheck disable=SC2031 # This independent fixture sets its own home.
     export FM_HOME="$dir" FM_BACKEND_CONFIG_DIR="$dir/config" FM_T3CODE_ORIGIN=http://127.0.0.1:9 FM_BACKEND=
     local out
     if out=$(FM_SUPERVISOR_TARGET='' FM_SUPERVISOR_BACKEND='' TMUX_PANE='' HERDR_ENV='' HERDR_PANE_ID='' discover_supervisor_target); then

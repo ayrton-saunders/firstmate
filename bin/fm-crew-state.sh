@@ -380,6 +380,7 @@ map_log_state() {  # <line>
   esac
 }
 
+# shellcheck disable=SC2329 # Predicate invoked by status_current_line and last_status_line.
 crew_status_is_safeguard() {
   local key
   case "$1" in *model-safeguard-*) ;; *) return 1 ;; esac

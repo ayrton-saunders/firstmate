@@ -2823,7 +2823,9 @@ SH
     assert_contains "$out" 'decision transferred to captain' 'the parked report includes the current decision transfer'
   done
   FM_FAKE_AXI_STATUS=''
+  # shellcheck disable=SC2016 # The generated stub expands its own environment.
   printf '%s\n' '#!/usr/bin/env bash' '[ "${FM_FAKE_ENDPOINT_ABSENT:-0}" = 1 ] && exit 3' 'exit 1' > "$d/fakebin/hc"
+  # shellcheck disable=SC2016 # The generated stub expands its own environment.
   printf '%s\n' '#!/usr/bin/env bash' '[ "${FM_FAKE_ENDPOINT_ABSENT:-0}" = 1 ] || exit 1' \
     'case "$*" in "ls --json") printf "{\"sessions\":[]}\n" ;; *) exit 1 ;; esac' > "$d/fakebin/tern"
   chmod +x "$d/fakebin/hc" "$d/fakebin/tern"

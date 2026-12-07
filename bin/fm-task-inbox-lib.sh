@@ -410,7 +410,7 @@ fm_task_inbox_safeguard_held() {  # <backend> <target> <record-path> [expected-l
 }
 
 _fm_task_inbox_submit_held() {
-  fm_task_inbox_safeguard_held "$inbox_backend" "$inbox_target" "$inbox_rec" "$inbox_label" "$@"
+  fm_task_inbox_safeguard_held "$inbox_backend" "$inbox_target" "$inbox_rec" "$inbox_label"
 }
 
 # Ring the doorbell, best-effort: one endpoint-liveness pre-check, one advisory
@@ -497,7 +497,10 @@ _fm_task_inbox_pending_owned() {
   [ "${FM_COMPOSER_SUBMIT_HOLD:-0}" != 1 ] || lines=$_FM_TASK_INBOX_SAFEGUARD_CAPTURE_LINES
   fm_backend_source "$inbox_backend" || return 1
   cap=$(fm_backend_capture "$inbox_backend" "$inbox_target" "$lines" "$inbox_label" 2>/dev/null) || return 1
-  fm_composer_submit_held "$cap" && return 4
+  if [ "${FM_COMPOSER_SUBMIT_HOLD:-0}" = 1 ] &&
+     fm_task_inbox_safeguard_held "$inbox_backend" "$inbox_target" "$inbox_rec" "$inbox_label" "$cap"; then
+    return 4
+  fi
   held=$(fm_composer_extract_selected_content styled=0 "$cap") || return 1
   [ -n "$held" ] && [ "$(printf '%s' "$held" | tr -d '[:space:]')" = "$(printf '%s' "$line" | tr -d '[:space:]')" ]
 }
