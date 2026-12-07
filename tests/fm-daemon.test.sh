@@ -1989,6 +1989,7 @@ test_queued_wedge_surfaces_later_native_decision() (
   printf 'working: reviewing\n' > "$status"
   reason="stale: $win (idle 250s, possible wedge, escalation 2)"
   fm_wake_append stale "$win" "$reason" || fail 'could not queue the older wedge'
+  fm_wake_append stale "$win" "stale: $win (idle 280s, possible wedge, escalation 3)" || fail 'could not queue the second older wedge'
   gen=$("$ROOT/bin/fm-busy-event.sh" arm "$state" "$task") || fail 'arm failed'
   hook='{"session_id":"fecb5854-1922-4a66-ab21-cf24cd4552ca","prompt_id":"ff3efde5-3ae4-4890-994e-7a317de3af61"}'
   jq -c '. + {hook_event_name:"UserPromptSubmit"}' <<< "$hook" | \
@@ -2000,7 +2001,9 @@ test_queued_wedge_surfaces_later_native_decision() (
     || fail 'refusal replay failed'
   key=$(status_open_decisions "$status" | cut -f1)
   [ -n "$key" ] || fail 'native refusal did not produce a decision'
-  handle_durable_wakes 'heartbeat' "$state" || fail 'could not drain the older wedge'
+  fm_backend_capture() { printf 'capture\n' >> "$dir/probes"; return 1; }
+  handle_durable_wakes 'heartbeat' "$state" || fail 'could not drain the older wedges'
+  [ ! -e "$dir/probes" ] || fail 'the already-presented native hold should not require pane capture'
   assert_contains "$(<"$buffer")" "[key=$key]: model safeguard stopped worker; decision required" 'queued wedge must present the later native decision'
   assert_not_contains "$(<"$buffer")" 'possible wedge' 'the older wedge must not replace the decision'
   [ "$(status_seen_offset "$state" "$task")" = "$(log_size "$status")" ] || fail 'the presented decision did not advance its cursor'
@@ -2032,6 +2035,29 @@ test_queued_wedge_yields_to_visible_safeguard() {
   assert_not_contains "$(<"$buffer")" 'possible wedge' 'a visible stop must not be escalated as a wedge'
   pass 'queued wedges yield to visible safeguards without manufacturing a decision or losing unread status'
 }
+
+test_queued_wedge_skips_ineligible_safeguard_probes() (
+  local dir state backend harness kind task=outside-safeguard win
+  for backend in tmux t3code; do
+    for harness in claude codex; do
+      for kind in ship secondmate; do
+        [ "$backend:$harness:$kind" != tmux:claude:ship ] || continue
+        dir=$(make_supercase "queued-wedge-$backend-$harness-$kind")
+        state="$dir/state"; win=sess:fm-outside-safeguard
+        [ "$backend" != t3code ] || win=t3code:outside-safeguard
+        fm_write_meta "$state/$task.meta" "window=$win" "backend=$backend" "kind=$kind" "harness=$harness"
+        printf 'working: reviewing\n' > "$state/$task.status"
+        fm_backend_capture() { printf 'capture\n' >> "$dir/probes"; return 1; }
+        fm_backend_agent_state() { printf 'agent state\n' >> "$dir/probes"; printf 'alive'; }
+        FM_STATE_OVERRIDE="$state" FM_CONFIG_OVERRIDE="$dir/config" FM_ESCALATE_BATCH_SECS=999 \
+          handle_wake "stale: $win (idle 250s, possible wedge, escalation 2)" "$state" || fail 'queued wedge replay failed'
+        [ ! -e "$dir/probes" ] || fail "queued wedge probed ineligible $backend/$harness/$kind"
+        assert_contains "$(<"$state/.subsuper-escalations")" 'possible wedge, escalation 2' 'ineligible workers retain ordinary wedge escalation'
+      done
+    done
+  done
+  pass 'queued wedges skip safeguard probes for ineligible workers'
+)
 
 test_queued_wedge_ignores_historical_transfer_for_precedence() {
   local dir state win reason status buffer
@@ -4016,6 +4042,7 @@ test_housekeeping_resumed_stale_cleared
 test_housekeeping_safeguard_clears_stale_marker
 test_queued_wedge_surfaces_later_native_decision
 test_queued_wedge_yields_to_visible_safeguard
+test_queued_wedge_skips_ineligible_safeguard_probes
 test_queued_wedge_ignores_historical_transfer_for_precedence
 test_housekeeping_paused_resurfaces_and_resets
 test_housekeeping_captain_held_resurfaces_and_resets

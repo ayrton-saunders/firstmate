@@ -825,6 +825,16 @@ stale_window_is_busy() {  # <window> <state>
   esac
 }
 
+stale_window_has_safeguard() {  # <window> <state> <task>
+  local win=$1 state=$2 task=$3 backend harness tail40
+  backend=$(fm_backend_of_meta "$state/$task.meta")
+  harness=$(fm_meta_get "$state/$task.meta" harness)
+  fm_busy_safeguard_adapter "$backend" "$harness" "$task" "$state" || return 1
+  fm_busy_safeguard_stopped "$backend" "$harness" "$task" "$state" '' && return 0
+  tail40=$(fm_backend_capture "$backend" "$win" 40 "fm-$task" 2>/dev/null) || return 1
+  fm_busy_safeguard_stopped "$backend" "$harness" "$task" "$state" "$tail40"
+}
+
 idle_handoff_silences_window() {  # <window> <state>
   local win=$1 state=$2 task dialog tail40
   task=$(window_to_task "$win" "$state")
@@ -1875,7 +1885,7 @@ is_wake_reason() {  # <reason>
 handle_wake() {  # <reason> <state>
   local reason=$1 state=$2 decision action distilled task last stale_detail dialog_name=''
   local capture="$state/.subsuper-classified-end.$$" span_record='' span_rc='' endpoint ident rest sig marker
-  local kind="" arg="" classification_failed=0 span_failure_repeat=0 span_actionable_decision=0 stale_probe_rc=0
+  local kind="" arg="" classification_failed=0 span_failure_repeat=0 span_actionable_decision=0 safeguard_stop=0
   : > "$capture" || return 1
   if should_force_self "$reason"; then
     log "wake force-self (FM_INJECT_SKIP): $reason"
@@ -1947,8 +1957,9 @@ handle_wake() {  # <reason> <state>
                          && ! status_is_paused_or_captain_held "$last" \
                          && ! { [ -e "${FM_CONFIG_OVERRIDE:-$FM_HOME/config}/wedge-defer-worker-wait" ] \
                                 && status_worker_wait_verb "$state/$task.status" >/dev/null; }; then
-                         stale_window_is_busy "$arg" "$state" || stale_probe_rc=$?
-                         if [ "$stale_probe_rc" -ne 4 ]; then
+                         if stale_window_has_safeguard "$arg" "$state" "$task"; then
+                           safeguard_stop=1
+                         else
                            decision="escalate|${reason#stale: }"
                            : > "$capture" || return 1
                          fi
@@ -2023,7 +2034,7 @@ handle_wake() {  # <reason> <state>
             esac
           fi
         fi
-        if [ "$_clear_wedge" = 1 ] || [ "$stale_probe_rc" -eq 4 ]; then
+        if [ "$_clear_wedge" = 1 ] || [ "$safeguard_stop" -eq 1 ]; then
           stale_marker_remove "$arg" "$state"
         else
           pause_marker_remove "$arg" "$state"
