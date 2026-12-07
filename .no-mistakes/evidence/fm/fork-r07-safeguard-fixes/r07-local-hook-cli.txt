@@ -1,0 +1,26 @@
+Firstmate local hook CLI and persisted status log (synthetic JSON; Claude not launched)
+
+Unbound StopFailure: no status row
+
+Submit A; report matching StopFailure twice:
+needs-decision [at=1796610076] [key=model-safeguard-7c90d87558fbcae0f8a19562182586c2e4a822e023357ffb572fa3a218283436]: model safeguard stopped worker; decision required
+unknown safeguard-pause
+
+Submit B, replay A, then report authentication failure for B:
+unknown safeguard-pause
+unknown safeguard-pause
+
+Report Stop for B, then a late refusal for B:
+idle claude-hook
+
+Submit C; same refusal text, distinct decision:
+needs-decision [at=1796610076] [key=model-safeguard-7c90d87558fbcae0f8a19562182586c2e4a822e023357ffb572fa3a218283436]: model safeguard stopped worker; decision required
+needs-decision [at=1796610077] [key=model-safeguard-f680f3239b9cc1af848a8aea90b05f19ed826888cefb3c9a8a2915e621d7eb84]: model safeguard stopped worker; decision required
+unknown safeguard-pause
+
+Arm replacement worker; old generation cannot write:
+error: stale busy-state gen for offline-worker (event rejected)
+
+Recorded-input boundary check (not a live pane): same bare heading follows a prompt
+Secondmate route: unknown safeguard-pause
+Worker route: busy fm-spawn
