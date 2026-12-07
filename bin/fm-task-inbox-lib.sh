@@ -394,6 +394,8 @@ _fm_task_inbox_safeguard_context() {  # <backend> <record-path>
   printf '%s\n%s\n%s' "$harness" "$task" "$state"
 }
 
+_FM_TASK_INBOX_SAFEGUARD_CAPTURE_LINES=40
+
 fm_task_inbox_safeguard_held() {  # <backend> <target> <record-path> [expected-label] [pane-tail]
   local context harness task state tail
   context=$(_fm_task_inbox_safeguard_context "$1" "$3") || return 1
@@ -402,7 +404,7 @@ fm_task_inbox_safeguard_held() {  # <backend> <target> <record-path> [expected-l
     tail=$5
   else
     if fm_busy_safeguard_stopped "$1" "$harness" "$task" "$state" ''; then return 0; fi
-    tail=$(fm_backend_capture "$1" "$2" 40 "${4:-}" 2>/dev/null) || tail=
+    tail=$(fm_backend_capture "$1" "$2" "$_FM_TASK_INBOX_SAFEGUARD_CAPTURE_LINES" "${4:-}" 2>/dev/null) || tail=
   fi
   fm_busy_safeguard_stopped "$1" "$harness" "$task" "$state" "$tail"
 }
@@ -493,9 +495,10 @@ fm_task_inbox_ring() {  # <backend> <target> <record-path> [expected-label] [exp
 }
 
 _fm_task_inbox_pending_owned() {
-  local cap held
+  local cap held lines=$FM_COMPOSER_CAPTURE_LINES
+  [ "${FM_COMPOSER_SUBMIT_HOLD:-0}" != 1 ] || lines=$_FM_TASK_INBOX_SAFEGUARD_CAPTURE_LINES
   fm_backend_source "$inbox_backend" || return 1
-  cap=$(fm_backend_capture "$inbox_backend" "$inbox_target" "$FM_COMPOSER_CAPTURE_LINES" "$inbox_label" 2>/dev/null) || return 1
+  cap=$(fm_backend_capture "$inbox_backend" "$inbox_target" "$lines" "$inbox_label" 2>/dev/null) || return 1
   fm_composer_submit_held "$cap" && return 4
   held=$(fm_composer_extract_selected_content styled=0 "$cap") || return 1
   [ -n "$held" ] && [ "$(printf '%s' "$held" | tr -d '[:space:]')" = "$(printf '%s' "$line" | tr -d '[:space:]')" ]

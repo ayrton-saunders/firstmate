@@ -1290,6 +1290,13 @@ fm_busy_claude_turn_read() {  # <state-dir> <id>
   printf '%s %s %s\n' "$turn" "$phase" "$hold"
 }
 
+fm_busy_claude_safeguard_key() {  # <generation> <turn>
+  local digest
+  digest=$(printf '%s\n' "$1" "$2" | fm_role_sha256_stdin) || return 1
+  [[ "$digest" =~ ^[0-9a-f]{64}$ ]] || return 1
+  printf 'model-safeguard-%s' "$digest"
+}
+
 fm_busy_safeguard_adapter() {  # <backend> <harness> <id> <state-dir>
   [ "$1" != t3code ] || return 1
   case "$2" in claude|claude-*) ;; *) return 1 ;; esac

@@ -301,12 +301,10 @@ apply_claude_turn() {
       if [ "$phase" = pending ]; then
         write_claude_turn "$candidate" settled "$candidate" || return 1
       fi
-      if ! key=$(printf '%s\n' "$GEN" "$HOOK_TURN" | fm_role_sha256_stdin) ||
-          ! [[ "$key" =~ ^[0-9a-f]{64}$ ]] || ! at=$(date +%s); then
+      if ! key=$(fm_busy_claude_safeguard_key "$GEN" "$HOOK_TURN") || ! at=$(date +%s); then
         printf 'error: could not format safeguard decision for %s; native hold retained\n' "$ID" >&2
         return 1
       fi
-      key="model-safeguard-$key"
       log="$STATE/$ID.status"
       [ ! -L "$log" ] || return 1
       if [ -e "$log" ]; then

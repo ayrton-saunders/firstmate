@@ -366,7 +366,7 @@ emit_ship_status_done() {  # [extra-detail]
 }
 
 map_log_state() {  # <line>
-  if status_is_paused_or_captain_held "$1"; then
+  if status_is_paused "$1"; then
     echo paused
     return
   fi
@@ -490,8 +490,15 @@ crew_pane_safeguard_pause() {
 }
 
 crew_safeguard_note() {
-  if fm_busy_safeguard_stopped "$TASK_BACKEND" "$HARNESS" "$ID" "$STATE" ''; then
+  local turn gen key
+  if fm_busy_safeguard_adapter "$TASK_BACKEND" "$HARNESS" "$ID" "$STATE" &&
+    turn=$(fm_busy_claude_turn_read "$STATE" "$ID") && [ "${turn##* }" != - ]; then
     printf 'model safeguard stopped worker; automatic delivery held'
+    if gen=$(fm_busy_current_gen "$STATE" "$ID") &&
+      key=$(fm_busy_claude_safeguard_key "$gen" "${turn##* }") &&
+      [ "$(status_key_closing_verb "$LOG" "$key")" = "${FM_CLASSIFY_CAPTAIN_HELD_VERB:-$FM_CLASSIFY_CAPTAIN_HELD_VERB_DEFAULT}" ]; then
+      printf '%sdecision transferred to captain' "$SEP"
+    fi
   else
     printf 'model safeguard stopped worker; no keyed decision without native turn evidence'
   fi

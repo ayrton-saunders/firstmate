@@ -2770,8 +2770,8 @@ test_no_run_safeguard_pause() {
     assert_contains "$out" 'reviewing the follow-up' 'the status fallback exposes the applicable declaration'
     printf 'captain-held [key=%s]: tracked by captain-call-1\n' "$safeguard_key" >> "$d/state/refused.status"
     out=$(run_crew_state "$d" refused)
-    assert_contains "$out" 'state: paused' 'a current captain transfer still declares a wait'
-    assert_contains "$out" 'tracked by captain-call-1' 'the historical decision key does not hide the transfer'
+    assert_not_contains "$out" 'state: paused' 'a transfer without an active native hold does not change general state mapping'
+    assert_not_contains "$out" 'decision transferred to captain' 'a historical decision transfer is not current hold detail'
   done
   unset FM_FAKE_BUSY_TEXT
   pass 'crew-state reports a safeguard-stopped worker as parked despite retained busy evidence'
@@ -2779,7 +2779,7 @@ test_no_run_safeguard_pause() {
 
 test_no_run_native_safeguard_survives_capture_failure() {
   reset_fakes
-  local d gen hook out backend target
+  local d gen hook out backend target key
   d=$(new_case safeguard-unreadable)
   make_repo_on_branch "$d/wt" fm/held-unreadable
   make_fakebin "$d" >/dev/null
@@ -2810,6 +2810,19 @@ SH
   [ -f "$d/capture-failed" ] || fail 'the fixture did not reach the failed pane read'
   assert_contains "$out" 'state: parked' 'a failed pane read cannot mask a native hold'
   assert_contains "$out" 'automatic delivery held' 'the hold is attributed to native evidence'
+  printf 'needs-decision [key=older]: earlier decision\ncaptain-held [key=older]: tracked by earlier-call\n' >> "$d/state/held.status"
+  out=$(run_crew_state "$d" held)
+  assert_not_contains "$out" 'decision transferred to captain' 'an unrelated transfer is not attributed to the active hold'
+  key=$(cut -f1 <<< "$(status_open_decisions "$d/state/held.status")")
+  [ -n "$key" ] || fail 'the native refusal did not open a decision'
+  printf 'captain-held [key=%s]: tracked by captain-call-1\n' "$key" >> "$d/state/held.status"
+  for FM_FAKE_AXI_STATUS in '' "$(run_running fm/held-unreadable)"; do
+    out=$(run_crew_state "$d" held)
+    assert_contains "$out" 'state: parked' 'a transfer does not release the native hold'
+    assert_contains "$out" 'automatic delivery held' 'the transferred stop still holds delivery'
+    assert_contains "$out" 'decision transferred to captain' 'the parked report includes the current decision transfer'
+  done
+  FM_FAKE_AXI_STATUS=''
   printf '%s\n' '#!/usr/bin/env bash' '[ "${FM_FAKE_ENDPOINT_ABSENT:-0}" = 1 ] && exit 3' 'exit 1' > "$d/fakebin/hc"
   printf '%s\n' '#!/usr/bin/env bash' '[ "${FM_FAKE_ENDPOINT_ABSENT:-0}" = 1 ] || exit 1' \
     'case "$*" in "ls --json") printf "{\"sessions\":[]}\n" ;; *) exit 1 ;; esac' > "$d/fakebin/tern"

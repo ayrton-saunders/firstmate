@@ -345,40 +345,37 @@ case "${1:-}" in
     case "$*" in *cursor_y*) printf '2\n'; exit 0 ;; esac
     printf 'fakepane\n'; exit 0 ;;
   capture-pane)
-    case " $* " in
-      *' -S -40 '*)
-        if [ -n "${FM_FAKE_GUARD_COUNT:-}" ]; then
-          count=$(cat "$FM_FAKE_GUARD_COUNT" 2>/dev/null || echo 0)
-          count=$((count + 1))
-          printf '%s\n' "$count" > "$FM_FAKE_GUARD_COUNT"
-          [ "$count" != "${FM_FAKE_REPLACE_ON_GUARD:-}" ] || printf 'operator draft' > "$FM_FAKE_COMPOSER"
-        fi ;;
-      *' -S -20 '*)
-        if [ -n "${FM_FAKE_REFUSAL_ON_RETRY_READ:-}" ] && [ "$(<"$FM_FAKE_DROP_ENTERS")" = 0 ]; then
-          printf 'operator draft' > "$FM_FAKE_COMPOSER"
-        fi ;;
-    esac
+    depth=40 count=0
+    case " $* " in *' -S -20 '*) depth=20 ;; esac
+    if [ -n "${FM_FAKE_GUARD_COUNT:-}" ] && { [[ " $* " == *' -S -40 '* ]] || { [ "$depth" = 20 ] && [ -s "$FM_FAKE_GUARD_COUNT" ]; }; }; then
+      count=$(<"$FM_FAKE_GUARD_COUNT")
+      count=$((${count:-0} + 1))
+      printf '%s\n' "$count" > "$FM_FAKE_GUARD_COUNT"
+      if [ "$count" = "${FM_FAKE_REPLACE_ON_GUARD:-}" ] || { [ "$count" = 5 ] && [ -n "${FM_FAKE_REFUSAL_ON_RETRY_READ:-}" ]; }; then
+        printf 'operator draft' > "$FM_FAKE_COMPOSER"
+      fi
+    fi
     rule=$(printf '─%.0s' $(seq 64))
     transcript=${FM_FAKE_TRANSCRIPT:-● done}
-    case " $* " in
-      *' -S -20 '*)
-        if [ -n "${FM_FAKE_REFUSAL_ON_OWNERSHIP:-}" ] && [ "$(<"$FM_FAKE_GUARD_COUNT")" = "$FM_FAKE_REFUSAL_ON_OWNERSHIP" ]; then
-          transcript=$FM_FAKE_OWNERSHIP_REFUSAL
-        fi ;;
-    esac
+    if [ "$count" = "${FM_FAKE_REFUSAL_ON_OWNERSHIP:-}" ]; then
+      transcript=$FM_FAKE_OWNERSHIP_REFUSAL
+      for ((i=0; i<21; i++)); do transcript+=$'\n'; done
+    fi
     if [ -n "${FM_FAKE_REFUSAL_ON_RETRY_READ:-}" ] && [ "$(<"$FM_FAKE_COMPOSER")" = 'operator draft' ]; then
       transcript=$FM_FAKE_REFUSAL_ON_RETRY_READ
     fi
     if [ -n "${FM_FAKE_AFTER_TYPE:-}" ] && [ -s "$FM_FAKE_COMPOSER" ]; then
       transcript=$FM_FAKE_AFTER_TYPE
     fi
-    printf '%s\n%s\n' "$transcript" "${FM_FAKE_TOP_RULE:-$rule}"
-    if [ -s "$FM_FAKE_COMPOSER" ]; then
-      fold -w 60 "$FM_FAKE_COMPOSER" | awk 'NR == 1 { print "❯ " $0; next } { print "  " $0 }'
-    else
-      printf '❯ \n'
-    fi
-    printf '%s\n  ? for shortcuts\n' "$rule"
+    {
+      printf '%s\n%s\n' "$transcript" "${FM_FAKE_TOP_RULE:-$rule}"
+      if [ -s "$FM_FAKE_COMPOSER" ]; then
+        fold -w 60 "$FM_FAKE_COMPOSER" | awk 'NR == 1 { print "❯ " $0; next } { print "  " $0 }'
+      else
+        printf '❯ \n'
+      fi
+      printf '%s\n  ? for shortcuts\n' "$rule"
+    } | tail -n "$depth"
     exit 0 ;;
   list-windows) printf 'fm-t1\n'; exit 0 ;;
 esac
@@ -439,27 +436,28 @@ test_ring_submits_its_own_stuck_doorbell() {
   # omits the harness hint. An explicit send is still available to the owner.
   printf 'kind=ship\nharness=claude\n' > "$state/t1.meta"
   local guard
-  for guard in 2 3; do
+  for guard in 2 4; do
     : > "$log"; printf '%s' "$doorbell" > "$composer"
-    printf '0\n' > "$dir/guard-count"
-    printf '%s\n' "$((guard - 2))" > "$drops"
+    : > "$dir/guard-count"
+    printf '%s\n' "$((guard / 2 - 1))" > "$drops"
     rc=0
     FM_FAKE_REPLACE_ON_GUARD="$guard" FM_FAKE_GUARD_COUNT="$dir/guard-count" ring || rc=$?
-    [ "$rc" = "$((3 - guard))" ] && [ ! -s "$log" ] && [ "$(<"$composer")" = 'operator draft' ] \
-      || fail "Enter attempt $((guard - 1)) did not leave the replacement draft alone (rc=$rc)"
+    [ "$rc" = "$((2 - guard / 2))" ] && [ ! -s "$log" ] && [ "$(<"$composer")" = 'operator draft' ] \
+      || fail "Enter attempt $((guard / 2)) did not leave the replacement draft alone (rc=$rc)"
   done
   local refusal="⏺ API Error: Claude can't help with this. Start a new session to continue. https://www.anthropic.com/legal/aup"
-  for guard in 2 3; do
+  for guard in 3 5; do
     : > "$log"; printf '%s' "$doorbell" > "$composer"
-    printf '0\n' > "$dir/guard-count"
-    printf '%s\n' "$((guard - 2))" > "$drops"
+    : > "$dir/guard-count"
+    printf '%s\n' "$((guard / 2 - 1))" > "$drops"
     rc=0
     FM_FAKE_REFUSAL_ON_OWNERSHIP="$guard" FM_FAKE_OWNERSHIP_REFUSAL="$refusal" FM_FAKE_GUARD_COUNT="$dir/guard-count" ring || rc=$?
     [ "$rc" = 4 ] && [ "$(<"$drops")" = 0 ] && [ ! -s "$log" ] && [ "$(<"$composer")" = "$doorbell" ] \
-      || fail "Enter attempt $((guard - 1)) must defer when its doorbell snapshot shows a refusal (rc=$rc)"
+      || fail "Enter attempt $((guard / 2)) must defer when its deeper snapshot shows a refusal (rc=$rc)"
   done
   : > "$log"; printf '%s' "$doorbell" > "$composer"; printf '1\n' > "$drops"
-  rc=0; FM_FAKE_REFUSAL_ON_RETRY_READ="$refusal" ring || rc=$?
+  : > "$dir/guard-count"
+  rc=0; FM_FAKE_REFUSAL_ON_RETRY_READ="$refusal" FM_FAKE_GUARD_COUNT="$dir/guard-count" ring || rc=$?
   [ "$rc" = 4 ] && [ "$(<"$drops")" = 0 ] && [ ! -s "$log" ] && [ "$(<"$composer")" = 'operator draft' ] \
     || fail "a refusal during the retry ownership read must defer without submitting the draft (rc=$rc)"
   : > "$log"; : > "$composer"

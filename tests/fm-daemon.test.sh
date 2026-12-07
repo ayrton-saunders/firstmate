@@ -2354,13 +2354,20 @@ test_handle_wake_routes_self_and_escalate() {
 # (queued-row and catch-all alike), and re-escalate when the status log grows.
 # https://github.com/kunchenguid/firstmate/issues/4096
 test_needs_decision_queued_row_escalates_once_as_the_decision() {
-  local dir state fakebin status_file payload out next_key=${1:-release}
-  dir=$(make_supercase "needs-decision-queued-row-$next_key")
+  local dir state fakebin status_file payload out first_key=release next_key=release
+  local first_note='pick A or B' next_note='pick A, C, or D'
+  if [ "${1:-}" = distinct ]; then
+    printf -v first_key 'model-safeguard-%064d' 1
+    printf -v next_key 'model-safeguard-%064d' 2
+    first_note='model safeguard stopped worker; decision required'
+    next_note=$first_note
+  fi
+  dir=$(make_supercase "needs-decision-queued-row-${1:-revision}")
   state="$dir/state"
   fakebin="$dir/daemon-bin"
   mkdir -p "$fakebin"
   status_file="$state/decision-task.status"
-  printf 'working: setup\nneeds-decision [key=release]: pick A or B\n' > "$status_file"
+  printf 'working: setup\nneeds-decision [key=%s]: %s\n' "$first_key" "$first_note" > "$status_file"
   payload="needs-decision: $status_file"
   cat > "$fakebin/fm-wake-drain.sh" <<EOF
 #!/usr/bin/env bash
@@ -2378,7 +2385,7 @@ EOF
     *"unknown wake:"*) fail "a decision-owned wake was labelled unknown: $out" ;;
   esac
   case "$out" in
-    *"needs-decision [key=release]: pick A or B"*) ;;
+    *"needs-decision [key=$first_key]: $first_note"*) ;;
     *) fail "the first decision-owned wake was not presented as the decision: $out" ;;
   esac
   [ "$(wc -l < "$state/.subsuper-escalations" | tr -d ' ')" = 1 ] \
@@ -2396,7 +2403,7 @@ EOF
   [ ! -s "$state/.subsuper-escalations" ] \
     || fail "the catch-all scan re-escalated an already-surfaced open decision: $(cat "$state/.subsuper-escalations")"
 
-  printf 'needs-decision [key=%s]: pick A, C, or D\n' "$next_key" >> "$status_file"
+  printf 'needs-decision [key=%s]: %s\n' "$next_key" "$next_note" >> "$status_file"
   : > "$state/.subsuper-escalations"
   FM_DAEMON_DIR="$fakebin" FM_STATE_OVERRIDE="$state" FM_ESCALATE_BATCH_SECS=999 \
     handle_durable_wakes fallback "$state" \
@@ -2406,11 +2413,11 @@ EOF
     *"unknown wake:"*) fail "a changed decision-owned wake was labelled unknown: $out" ;;
   esac
   case "$out" in
-    *"needs-decision [key=$next_key]: pick A, C, or D"*) ;;
+    *"needs-decision [key=$next_key]: $next_note"*) ;;
     *) fail "the latest decision choices were not presented for key $next_key: $out" ;;
   esac
   case "$out" in
-    *"needs-decision [key=release]: pick A or B"*) fail "the earlier choices were presented again: $out" ;;
+    *"needs-decision [key=$first_key]: $first_note"*) fail "the earlier decision was presented again: $out" ;;
   esac
   : > "$state/.subsuper-escalations"
   printf 'working: still going\n' > "$state/ordinary-routine.status"
@@ -2432,7 +2439,7 @@ EOF
 }
 
 test_distinct_decision_queued_row_escalates_while_first_is_open() {
-  test_needs_decision_queued_row_escalates_once_as_the_decision second-release
+  test_needs_decision_queued_row_escalates_once_as_the_decision distinct
 }
 
 # The watcher also marks a row decision-owned when its only new line is a
