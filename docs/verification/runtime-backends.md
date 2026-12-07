@@ -25,7 +25,8 @@ The observed interactive cyber error starts with `⏺ API Error: Sonnet 4.6's sa
 The uncategorized refusal instead says `Sonnet 4.6 can't help with this. Start a new session to continue.` and includes `https://www.anthropic.com/legal/aup`.
 This is a historical rendering observation, not a live check of the current classifier.
 [`fm-busy-state.test.sh`](../../tests/fm-busy-state.test.sh) and [`fm-crew-state.test.sh`](../../tests/fm-crew-state.test.sh) exercise pane-only parking, including the captured composer and transcript boundaries.
-[`fm-task-inbox.test.sh`](../../tests/fm-task-inbox.test.sh) and [`fm-procevent.test.sh`](../../tests/fm-procevent.test.sh) cover automatic delivery deferral and the Lavish enqueue path.
+[`fm-task-inbox.test.sh`](../../tests/fm-task-inbox.test.sh) covers automatic deferral when the final ownership capture shows both the doorbell and the refusal, and [`fm-procevent.test.sh`](../../tests/fm-procevent.test.sh) covers the Lavish enqueue path.
+[`fm-send-inbox.test.sh`](../../tests/fm-send-inbox.test.sh) exercises explicit tmux doorbells and the distinction between submit and verified start.
 [`fm-watch-triage.test.sh`](../../tests/fm-watch-triage.test.sh) exercises turn correlation and attended heartbeat deduplication using synthetic hook payloads, and [`fm-daemon.test.sh`](../../tests/fm-daemon.test.sh) covers distinct and revised decisions in away mode.
 The offline native refusal fixtures model the hook contract; the payload shape has not been checked against a recorded native refusal.
 The [recorded authentication failure](supervision.md#stopfailure-auto-arm) is evidence for `StopFailure` delivery, not for a safeguard refusal payload.

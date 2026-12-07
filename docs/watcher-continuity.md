@@ -220,7 +220,8 @@ When the host instead hands the accepted close back to main and leaves that succ
 ### Claude worker safeguard stops
 
 A recognized safeguard refusal parks a pane-backed Claude Code worker, and the watcher does not escalate that refusal as a wedge.
-Automatic steering-inbox delivery, including watcher retries and Lavish result doorbells, defers while the stop is recognized; pending instructions stay in the inbox.
+Automatic steering-inbox delivery, including watcher retries and Lavish result doorbells, defers while the stop is recognized.
+Pending instructions stay in the inbox without spending a ring attempt or triggering an unread-instruction escalation for that deferral.
 The check and the input are separate operations, so a refusal can still arrive between them (see the [inbox delivery contract](../bin/fm-task-inbox-lib.sh)).
 
 When a native `StopFailure` matches the refused turn, Firstmate holds automatic delivery even after the banner disappears and publishes a decision keyed to that turn through the normal status path, both attended and away.
@@ -228,8 +229,10 @@ A repeat of the same stop does not reopen its decision; a later stop has its own
 Without matching native evidence, a recognized banner can still park the worker but opens no decision, and automatic delivery can resume once the banner is no longer recognized.
 Inspect the worker if it is parked with no matching decision rather than relying on a wake: [decision publication can fail without lifting a native hold](../bin/fm-busy-event.sh).
 
-Neither a prompt submission nor a non-safeguard `StopFailure` clears the native hold: a matching successful `Stop` for a successor clears it, and a matching safeguard `StopFailure` for a successor replaces it.
-An explicit captain text send can still submit and release the prior hold if the backend verifies that a turn started; a key receipt or empty composer alone is not enough.
+Neither a prompt submission nor a non-safeguard `StopFailure` clears the native hold: a matching `Stop` for a successor clears it, and a matching safeguard `StopFailure` for a successor replaces it.
+An explicit captain text send can still submit and release the prior hold if the backend verifies that a turn started; a key receipt, queued input, or empty composer alone is not enough.
+A worker restart starts a new launch generation without the prior hold.
+Transferring the decision to the captain does not lift the hold, and an old open safeguard decision does not keep a resumed worker parked.
 This stop handling does not apply to T3 Code or change the secondmate wake drain.
 See [safeguard verification](verification/runtime-backends.md#model-safeguard-stops) for the distinction between recorded rendering and offline hook replay.
 
