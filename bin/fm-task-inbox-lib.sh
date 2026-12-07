@@ -394,17 +394,21 @@ _fm_task_inbox_safeguard_context() {  # <backend> <record-path>
   printf '%s\n%s\n%s' "$harness" "$task" "$state"
 }
 
-fm_task_inbox_safeguard_held() {  # <backend> <target> <record-path> [expected-label]
+fm_task_inbox_safeguard_held() {  # <backend> <target> <record-path> [expected-label] [pane-tail]
   local context harness task state tail
   context=$(_fm_task_inbox_safeguard_context "$1" "$3") || return 1
   { read -r harness; read -r task; IFS= read -r state; } <<< "$context"
-  if fm_busy_safeguard_stopped "$1" "$harness" "$task" "$state" ''; then return 0; fi
-  tail=$(fm_backend_capture "$1" "$2" 40 "${4:-}" 2>/dev/null) || tail=
+  if [ "$#" -ge 5 ]; then
+    tail=$5
+  else
+    if fm_busy_safeguard_stopped "$1" "$harness" "$task" "$state" ''; then return 0; fi
+    tail=$(fm_backend_capture "$1" "$2" 40 "${4:-}" 2>/dev/null) || tail=
+  fi
   fm_busy_safeguard_stopped "$1" "$harness" "$task" "$state" "$tail"
 }
 
 _fm_task_inbox_submit_held() {
-  fm_task_inbox_safeguard_held "$inbox_backend" "$inbox_target" "$inbox_rec" "$inbox_label"
+  fm_task_inbox_safeguard_held "$inbox_backend" "$inbox_target" "$inbox_rec" "$inbox_label" "$@"
 }
 
 # Ring the doorbell, best-effort: one endpoint-liveness pre-check, one advisory
@@ -450,7 +454,10 @@ fm_task_inbox_ring() {  # <backend> <target> <record-path> [expected-label] [exp
       [ "$(fm_backend_busy_state "$backend" "$target" 2>/dev/null)" != busy ] \
         || { fm_composer_submit_held && return 4; return 1; }
       fm_composer_submit_held && return 4
-      _fm_task_inbox_pending_owned || { fm_composer_submit_held && return 4; return 1; }
+      _fm_task_inbox_pending_owned || {
+        { [ "$?" = 4 ] || fm_composer_submit_held; } && return 4
+        return 1
+      }
       case "$delivery:${FM_COMPOSER_REPORT_START:-0}:$backend" in
         explicit:1:tmux|explicit:1:herdr|explicit:1:rex|explicit:1:tern)
           verdict=$(fm_backend_send_text_submit "$backend" "$target" "$line" 2 0.4 0 "$label" \
@@ -463,7 +470,10 @@ fm_task_inbox_ring() {  # <backend> <target> <record-path> [expected-label] [exp
         || { fm_composer_submit_held && return 4; return 2; }
       sleep 0.3
       fm_composer_submit_held && return 4
-      _fm_task_inbox_pending_owned || { fm_composer_submit_held && return 4; return 0; }
+      _fm_task_inbox_pending_owned || {
+        { [ "$?" = 4 ] || fm_composer_submit_held; } && return 4
+        return 0
+      }
       fm_backend_send_key "$backend" "$target" Enter "$label" >/dev/null 2>&1 \
         || { fm_composer_submit_held && return 4; return 2; }
       return 0
@@ -483,16 +493,12 @@ fm_task_inbox_ring() {  # <backend> <target> <record-path> [expected-label] [exp
 }
 
 _fm_task_inbox_pending_owned() {
-  fm_task_inbox_composer_holds "$inbox_backend" "$inbox_target" "$line" "$inbox_label"
-}
-
-# Whether the composer's content, ignoring line wrapping, is exactly <line>.
-fm_task_inbox_composer_holds() {  # <backend> <target> <line> [expected-label]
   local cap held
-  fm_backend_source "$1" || return 1
-  cap=$(fm_backend_capture "$1" "$2" "$FM_COMPOSER_CAPTURE_LINES" "${4:-}" 2>/dev/null) || return 1
+  fm_backend_source "$inbox_backend" || return 1
+  cap=$(fm_backend_capture "$inbox_backend" "$inbox_target" "$FM_COMPOSER_CAPTURE_LINES" "$inbox_label" 2>/dev/null) || return 1
+  fm_composer_submit_held "$cap" && return 4
   held=$(fm_composer_extract_selected_content styled=0 "$cap") || return 1
-  [ -n "$held" ] && [ "$(printf '%s' "$held" | tr -d '[:space:]')" = "$(printf '%s' "$3" | tr -d '[:space:]')" ]
+  [ -n "$held" ] && [ "$(printf '%s' "$held" | tr -d '[:space:]')" = "$(printf '%s' "$line" | tr -d '[:space:]')" ]
 }
 
 fm_task_inbox_is_fire_and_forget() {  # <record-path>

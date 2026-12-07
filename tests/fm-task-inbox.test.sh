@@ -347,11 +347,11 @@ case "${1:-}" in
   capture-pane)
     case " $* " in
       *' -S -40 '*)
-        if [ -n "${FM_FAKE_REPLACE_ON_GUARD:-}" ]; then
+        if [ -n "${FM_FAKE_GUARD_COUNT:-}" ]; then
           count=$(cat "$FM_FAKE_GUARD_COUNT" 2>/dev/null || echo 0)
           count=$((count + 1))
           printf '%s\n' "$count" > "$FM_FAKE_GUARD_COUNT"
-          [ "$count" != "$FM_FAKE_REPLACE_ON_GUARD" ] || printf 'operator draft' > "$FM_FAKE_COMPOSER"
+          [ "$count" != "${FM_FAKE_REPLACE_ON_GUARD:-}" ] || printf 'operator draft' > "$FM_FAKE_COMPOSER"
         fi ;;
       *' -S -20 '*)
         if [ -n "${FM_FAKE_REFUSAL_ON_RETRY_READ:-}" ] && [ "$(<"$FM_FAKE_DROP_ENTERS")" = 0 ]; then
@@ -360,6 +360,12 @@ case "${1:-}" in
     esac
     rule=$(printf '─%.0s' $(seq 64))
     transcript=${FM_FAKE_TRANSCRIPT:-● done}
+    case " $* " in
+      *' -S -20 '*)
+        if [ -n "${FM_FAKE_REFUSAL_ON_OWNERSHIP:-}" ] && [ "$(<"$FM_FAKE_GUARD_COUNT")" = "$FM_FAKE_REFUSAL_ON_OWNERSHIP" ]; then
+          transcript=$FM_FAKE_OWNERSHIP_REFUSAL
+        fi ;;
+    esac
     if [ -n "${FM_FAKE_REFUSAL_ON_RETRY_READ:-}" ] && [ "$(<"$FM_FAKE_COMPOSER")" = 'operator draft' ]; then
       transcript=$FM_FAKE_REFUSAL_ON_RETRY_READ
     fi
@@ -443,6 +449,15 @@ test_ring_submits_its_own_stuck_doorbell() {
       || fail "Enter attempt $((guard - 1)) did not leave the replacement draft alone (rc=$rc)"
   done
   local refusal="⏺ API Error: Claude can't help with this. Start a new session to continue. https://www.anthropic.com/legal/aup"
+  for guard in 2 3; do
+    : > "$log"; printf '%s' "$doorbell" > "$composer"
+    printf '0\n' > "$dir/guard-count"
+    printf '%s\n' "$((guard - 2))" > "$drops"
+    rc=0
+    FM_FAKE_REFUSAL_ON_OWNERSHIP="$guard" FM_FAKE_OWNERSHIP_REFUSAL="$refusal" FM_FAKE_GUARD_COUNT="$dir/guard-count" ring || rc=$?
+    [ "$rc" = 4 ] && [ "$(<"$drops")" = 0 ] && [ ! -s "$log" ] && [ "$(<"$composer")" = "$doorbell" ] \
+      || fail "Enter attempt $((guard - 1)) must defer when its doorbell snapshot shows a refusal (rc=$rc)"
+  done
   : > "$log"; printf '%s' "$doorbell" > "$composer"; printf '1\n' > "$drops"
   rc=0; FM_FAKE_REFUSAL_ON_RETRY_READ="$refusal" ring || rc=$?
   [ "$rc" = 4 ] && [ "$(<"$drops")" = 0 ] && [ ! -s "$log" ] && [ "$(<"$composer")" = 'operator draft' ] \

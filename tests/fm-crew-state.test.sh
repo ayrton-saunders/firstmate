@@ -2768,6 +2768,10 @@ test_no_run_safeguard_pause() {
     out=$(run_crew_state "$d" refused)
     assert_contains "$out" 'state: working' "$safeguard_key cannot shadow a normal declaration"
     assert_contains "$out" 'reviewing the follow-up' 'the status fallback exposes the applicable declaration'
+    printf 'captain-held [key=%s]: tracked by captain-call-1\n' "$safeguard_key" >> "$d/state/refused.status"
+    out=$(run_crew_state "$d" refused)
+    assert_contains "$out" 'state: paused' 'a current captain transfer still declares a wait'
+    assert_contains "$out" 'tracked by captain-call-1' 'the historical decision key does not hide the transfer'
   done
   unset FM_FAKE_BUSY_TEXT
   pass 'crew-state reports a safeguard-stopped worker as parked despite retained busy evidence'

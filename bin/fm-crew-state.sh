@@ -366,7 +366,7 @@ emit_ship_status_done() {  # [extra-detail]
 }
 
 map_log_state() {  # <line>
-  if status_is_paused "$1"; then
+  if status_is_paused_or_captain_held "$1"; then
     echo paused
     return
   fi
@@ -383,6 +383,7 @@ map_log_state() {  # <line>
 crew_status_is_safeguard() {
   local key
   case "$1" in *model-safeguard-*) ;; *) return 1 ;; esac
+  [ "$(status_line_verb "$1")" = needs-decision ] || return 1
   key=$(_fm_decision_key "$1" '') || return 1
   [ "$key" = "model-safeguard-$ID" ] || [[ "$key" =~ ^model-safeguard-[0-9a-f]{64}$ ]]
 }

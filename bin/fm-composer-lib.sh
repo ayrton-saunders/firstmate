@@ -2514,7 +2514,7 @@ fm_composer_submit_started() {
 }
 
 fm_composer_submit_held() {
-  [ "${FM_COMPOSER_SUBMIT_HOLD:-0}" = 1 ] && _fm_task_inbox_submit_held
+  [ "${FM_COMPOSER_SUBMIT_HOLD:-0}" = 1 ] && _fm_task_inbox_submit_held "$@"
 }
 
 # fm_composer_submit_retry_core: the ONE verify-and-retry-Enter submit loop
