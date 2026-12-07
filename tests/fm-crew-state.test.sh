@@ -2773,6 +2773,47 @@ test_no_run_safeguard_pause() {
   pass 'crew-state reports a safeguard-stopped worker as parked despite retained busy evidence'
 }
 
+test_no_run_native_safeguard_survives_capture_failure() {
+  reset_fakes
+  local d gen hook out
+  d=$(new_case safeguard-unreadable)
+  make_repo_on_branch "$d/wt" fm/held-unreadable
+  make_fakebin "$d" >/dev/null
+  fm_write_meta "$d/state/held.meta" 'window=fm:7' "worktree=$d/wt" 'kind=ship' 'backend=zellij' 'harness=claude'
+  FM_FAKE_AXI_STATUS=''
+  FM_FAKE_RUNS_LIST=''
+  cat > "$d/fakebin/zellij" <<'SH'
+#!/usr/bin/env bash
+case "$*" in
+  list-sessions*) printf 'fm\n' ;;
+  *'action list-panes'*) printf '[{"id":7,"tab_id":3,"is_plugin":false}]\n' ;;
+  *'action list-tabs'*) printf '[{"tab_id":3,"name":"fm-held"}]\n' ;;
+  *'action dump-screen'*) : > "$FM_FAKE_CAPTURE_MARKER"; exit 1 ;;
+  *) exit 1 ;;
+esac
+SH
+  chmod +x "$d/fakebin/zellij"
+  gen=$("$ROOT/bin/fm-busy-event.sh" arm "$d/state" held) || fail 'arm failed'
+  hook='{"session_id":"fecb5854-1922-4a66-ab21-cf24cd4552ca","prompt_id":"ff3efde5-3ae4-4890-994e-7a317de3af61"}'
+  jq -c '. + {hook_event_name:"UserPromptSubmit"}' <<< "$hook" | \
+    "$ROOT/bin/fm-busy-event.sh" apply "$d/state" held busy --gen "$gen" --source claude-hook --event user-prompt-submit --claude-turn-hook \
+    || fail 'submit replay failed'
+  jq -c --arg message "API Error: Claude can't help with this. Start a new session to continue. https://www.anthropic.com/legal/aup" \
+    '. + {hook_event_name:"StopFailure",last_assistant_message:$message}' <<< "$hook" | \
+    "$ROOT/bin/fm-busy-event.sh" apply "$d/state" held idle --gen "$gen" --source claude-hook --event stop-failure --claude-turn-hook \
+    || fail 'refusal replay failed'
+  out=$(FM_FAKE_CAPTURE_MARKER="$d/capture-failed" run_crew_state "$d" held)
+  [ -f "$d/capture-failed" ] || fail 'the fixture did not reach the failed pane read'
+  assert_contains "$out" 'state: parked' 'a failed pane read cannot mask a native hold'
+  assert_contains "$out" 'automatic delivery held' 'the hold is attributed to native evidence'
+  fm_write_meta "$d/state/held.meta" 'window=fm:fm-held' "worktree=$d/wt" 'kind=ship' 'backend=tmux' 'harness=claude'
+  FM_FAKE_TMUX_MISSING=1
+  out=$(run_crew_state "$d" held)
+  assert_contains "$out" 'backend target gone' 'positive endpoint death still takes precedence over a native hold'
+  assert_not_contains "$out" 'state: parked' 'a missing endpoint is not parked'
+  pass 'crew-state retains a native hold after capture failure but not after positive endpoint death'
+}
+
 test_no_run_busy_pane() {
   reset_fakes
   local d; d=$(new_case busy)
@@ -6972,6 +7013,7 @@ test_no_mistakes_prevalidation_done_stays_done
 test_moved_remote_branch_without_named_head_is_blocked
 test_external_review_done_reads_ready
 test_no_run_safeguard_pause
+test_no_run_native_safeguard_survives_capture_failure
 test_no_run_busy_pane
 test_no_run_overview_zero_branch_falls_through
 test_no_run_launch_prompt_parked_is_not_working

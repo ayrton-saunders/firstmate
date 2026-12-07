@@ -1612,22 +1612,22 @@ if ! pane_readable "$BACKEND_TARGET"; then
   # keep their historical capture-failure-means-gone reading. The
   # state-verified capability (fm_backend_capability) names the classifier-backed
   # backends.
-  if ! fm_backend_capable "$TASK_BACKEND" state-verified; then
-    emit unknown none "backend target gone: $BACKEND_TARGET"
+  if fm_backend_capable "$TASK_BACKEND" state-verified; then
+    AGENT_STATE=$(fm_backend_agent_state "$TASK_BACKEND" "$BACKEND_TARGET")
+  else
+    AGENT_STATE=capture-failed
   fi
-  AGENT_STATE=$(fm_backend_agent_state "$TASK_BACKEND" "$BACKEND_TARGET")
   case "$AGENT_STATE" in
-    alive)
-      ;;
-    missing)
-      emit unknown none "backend target gone: $BACKEND_TARGET"
-      ;;
-    dead)
-      emit unknown none "backend target gone: $BACKEND_TARGET (agent gone, pane shell remains)"
-      ;;
-    *)
-      emit unknown none "backend unreachable ($TASK_BACKEND endpoint state: $AGENT_STATE)"
-      ;;
+    missing) emit unknown none "backend target gone: $BACKEND_TARGET" ;;
+    dead) emit unknown none "backend target gone: $BACKEND_TARGET (agent gone, pane shell remains)" ;;
+  esac
+  if fm_busy_safeguard_stopped "$TASK_BACKEND" "$HARNESS" "$ID" "$STATE" ''; then
+    emit parked pane "$(crew_safeguard_note)"
+  fi
+  case "$AGENT_STATE" in
+    alive) ;;
+    capture-failed) emit unknown none "backend target gone: $BACKEND_TARGET" ;;
+    *) emit unknown none "backend unreachable ($TASK_BACKEND endpoint state: $AGENT_STATE)" ;;
   esac
 fi
 
