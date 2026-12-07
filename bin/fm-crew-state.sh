@@ -1612,7 +1612,7 @@ if ! pane_readable "$BACKEND_TARGET"; then
   # keep their historical capture-failure-means-gone reading. The
   # state-verified capability (fm_backend_capability) names the classifier-backed
   # backends.
-  if fm_backend_capable "$TASK_BACKEND" state-verified; then
+  if [ "$TASK_BACKEND" = hc ] || [ "$TASK_BACKEND" = tern ] || fm_backend_capable "$TASK_BACKEND" state-verified; then
     AGENT_STATE=$(fm_backend_agent_state "$TASK_BACKEND" "$BACKEND_TARGET")
   else
     AGENT_STATE=capture-failed

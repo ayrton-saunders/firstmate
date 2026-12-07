@@ -428,7 +428,7 @@ _fm_task_inbox_submit_held() {
 # rather than skipped; skipping it would block every later ring. On both paths
 # a lost first Enter gets one confirmed retry.
 fm_task_inbox_ring() {  # <backend> <target> <record-path> [expected-label] [explicit]
-  local backend=$1 target=$2 rec=$3 label=${4:-} delivery=${5-} line cstate verdict rc=0
+  local backend=$1 target=$2 rec=$3 label=${4:-} delivery=${5-} line cstate verdict rc=0 baseline='' busy_harness='' attempt
   local inbox_backend=$1 inbox_target=$2 inbox_rec=$3 inbox_label=${4:-} FM_COMPOSER_SUBMIT_HOLD=
   case $#:$delivery in 3:|4:|5:explicit) ;; *) return 2 ;; esac
   case "${rec%/*}" in */*.inbox) ;; *) return 2 ;; esac
@@ -450,14 +450,23 @@ fm_task_inbox_ring() {  # <backend> <target> <record-path> [expected-label] [exp
       fm_task_inbox_composer_holds "$backend" "$target" "$line" "$label" \
         && [ "$(fm_backend_busy_state "$backend" "$target" 2>/dev/null)" != busy ] \
         || { fm_composer_submit_held && return 4; return 1; }
-      fm_composer_submit_held && return 4
-      fm_backend_send_key "$backend" "$target" Enter "$label" >/dev/null 2>&1 \
-        || { fm_composer_submit_held && return 4; return 2; }
-      sleep 0.3
-      fm_task_inbox_composer_holds "$backend" "$target" "$line" "$label" || return 0
-      fm_composer_submit_held && return 4
-      fm_backend_send_key "$backend" "$target" Enter "$label" >/dev/null 2>&1 \
-        || { fm_composer_submit_held && return 4; return 2; }
+      if [ "$delivery" = explicit ] && [ "${FM_COMPOSER_REPORT_START:-0}" = 1 ]; then
+        case "$backend" in tmux) busy_harness=$(fm_tmux_submit_busy_harness "$target") ;; esac
+        baseline=$(_fm_task_inbox_pending_busy "$backend" "$target" "$busy_harness")
+      fi
+      for attempt in 1 2; do
+        fm_composer_submit_held && return 4
+        fm_backend_send_key "$backend" "$target" Enter "$label" >/dev/null 2>&1 \
+          || { fm_composer_submit_held && return 4; return 2; }
+        [ "$attempt" = 1 ] || [ "$baseline" = idle ] || return 0
+        sleep 0.3
+        if ! fm_task_inbox_composer_holds "$backend" "$target" "$line" "$label"; then
+          if [ "$baseline" = idle ] && [ "$(_fm_task_inbox_pending_busy "$backend" "$target" "$busy_harness")" = busy ]; then
+            fm_composer_submit_started
+          fi
+          return 0
+        fi
+      done
       return 0
       ;;
   esac
@@ -472,6 +481,14 @@ fm_task_inbox_ring() {  # <backend> <target> <record-path> [expected-label] [exp
   # Report an explicit verified start, which does not acknowledge the inbox record.
   [ "$delivery:$verdict" != explicit:started ] || printf 'started'
   return 0
+}
+
+_fm_task_inbox_pending_busy() {
+  case "$1" in
+    tmux) fm_pane_busy_state "$2" "$3" ;;
+    rex) fm_backend_rex_delivery_busy "$2" "$3" ;;
+    hc|herdr|tern) fm_backend_busy_state "$1" "$2" ;;
+  esac
 }
 
 # Whether the composer's content, ignoring line wrapping, is exactly <line>.

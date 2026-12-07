@@ -65,6 +65,9 @@ case "${1:-}" in
     done
     if [ "$literal" = 1 ]; then
       printf '%s\n' "${1:-}" >> "$FM_SEND_LOG"
+    elif [ "${1:-}" = Enter ] && [ -n "${FM_FAKE_DRAFT:-}" ] && [ -s "$FM_FAKE_DRAFT" ]; then
+      : > "$FM_FAKE_DRAFT"
+      if [ -n "${FM_FAKE_START_MARKER:-}" ]; then : > "$FM_FAKE_START_MARKER"; fi
     elif [ "${1:-}" = Enter ] && [ -n "${FM_FAKE_START_MARKER:-}" ] && [ -s "$FM_SEND_LOG" ]; then
       : > "$FM_FAKE_START_MARKER"
     fi
@@ -75,6 +78,10 @@ case "${1:-}" in
   capture-pane)
     if [ -n "${FM_FAKE_START_MARKER:-}" ] && [ -f "$FM_FAKE_START_MARKER" ]; then
       printf 'work in progress\nesc to interrupt\n'
+    elif [ -n "${FM_FAKE_DRAFT:-}" ] && [ -s "$FM_FAKE_DRAFT" ]; then
+      printf '────────────────────────\n'
+      fold -w 60 "$FM_FAKE_DRAFT" | awk 'NR == 1 { print "❯ " $0; next } { print "  " $0 }'
+      printf '────────────────────────\n'
     elif [ "${FM_FAKE_TMUX_COMPOSER:-}" = pending ]; then
       printf '╭──────────────╮\n│ leftover txt │\n╰──────────────╯\n'
     else
@@ -120,9 +127,11 @@ run_send() { # <case-dir> <err-file> [env...] -- <fm-send args...>
 }
 
 test_explicit_send_releases_only_on_verified_start() {
-  local dir state err gen hook out text
-  for text in 'please continue' '/review'; do
-    dir=$(setup_case "explicit-hold-${text##*/}")
+  local dir state err gen hook out text mode
+  for mode in fresh pending typed; do
+    text='please continue'
+    [ "$mode" != typed ] || text=/review
+    dir=$(setup_case "explicit-hold-$mode")
     state="$dir/home/state"; err="$dir/send.err"
     gen=$("$ROOT/bin/fm-busy-event.sh" arm "$state" t1) || fail 'arm failed'
     hook='{"session_id":"fecb5854-1922-4a66-ab21-cf24cd4552ca","prompt_id":"ff3efde5-3ae4-4890-994e-7a317de3af61"}'
@@ -140,6 +149,21 @@ test_explicit_send_releases_only_on_verified_start() {
     [ -s "$dir/send.log" ] || fail 'explicit send did not type'
     out=$(claude_busy_verdict "$state")
     [ "$out" = 'unknown safeguard-pause' ] || fail "empty read-back released the native hold: $out"
+    if [ "$mode" = pending ]; then
+      cp "$dir/send.log" "$dir/doorbell"
+      cp "$dir/doorbell" "$dir/draft"
+      run_send "$dir" "$err" FM_FAKE_DRAFT="$dir/draft" -- t1 "$text" || fail 'pending doorbell submit failed'
+      [ ! -s "$dir/send.log" ] && [ ! -s "$dir/draft" ] || fail 'pending doorbell was retyped or not submitted'
+      out=$(claude_busy_verdict "$state")
+      [ "$out" = 'unknown safeguard-pause' ] || fail "vanished pending doorbell released the hold: $out"
+      cp "$dir/doorbell" "$dir/draft"
+      run_send "$dir" "$err" FM_FAKE_DRAFT="$dir/draft" FM_FAKE_START_MARKER="$dir/started" -- t1 "$text" \
+        || fail 'verified pending doorbell submit failed'
+      [ ! -s "$dir/send.log" ] && [ -f "$dir/started" ] || fail 'pending doorbell did not start without retyping'
+      out=$(claude_busy_verdict "$state")
+      [ "$out" = 'idle claude-hook' ] || fail "verified pending doorbell start did not release the hold: $out"
+      continue
+    fi
     run_send "$dir" "$err" FM_FAKE_START_MARKER="$dir/started" -- t1 "$text" \
       || fail "verified explicit send failed: $(<"$err")"
     [ -f "$dir/started" ] || fail 'the backend fixture did not observe a typed submit'

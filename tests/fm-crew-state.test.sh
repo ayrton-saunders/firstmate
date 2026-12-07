@@ -2775,7 +2775,7 @@ test_no_run_safeguard_pause() {
 
 test_no_run_native_safeguard_survives_capture_failure() {
   reset_fakes
-  local d gen hook out
+  local d gen hook out backend target
   d=$(new_case safeguard-unreadable)
   make_repo_on_branch "$d/wt" fm/held-unreadable
   make_fakebin "$d" >/dev/null
@@ -2806,6 +2806,19 @@ SH
   [ -f "$d/capture-failed" ] || fail 'the fixture did not reach the failed pane read'
   assert_contains "$out" 'state: parked' 'a failed pane read cannot mask a native hold'
   assert_contains "$out" 'automatic delivery held' 'the hold is attributed to native evidence'
+  printf '%s\n' '#!/usr/bin/env bash' '[ "${FM_FAKE_ENDPOINT_ABSENT:-0}" = 1 ] && exit 3' 'exit 1' > "$d/fakebin/hc"
+  printf '%s\n' '#!/usr/bin/env bash' '[ "${FM_FAKE_ENDPOINT_ABSENT:-0}" = 1 ] || exit 1' \
+    'case "$*" in "ls --json") printf "{\"sessions\":[]}\n" ;; *) exit 1 ;; esac' > "$d/fakebin/tern"
+  chmod +x "$d/fakebin/hc" "$d/fakebin/tern"
+  for backend in hc tern; do
+    case "$backend" in hc) target=fm:t1 ;; tern) target=1:7 ;; esac
+    fm_write_meta "$d/state/held.meta" "window=$target" "worktree=$d/wt" 'kind=ship' "backend=$backend" 'harness=claude'
+    out=$(FM_HC_BIN="$d/fakebin/hc" run_crew_state "$d" held)
+    assert_contains "$out" 'state: parked' "$backend: an inconclusive read must not mask the hold"
+    out=$(FM_HC_BIN="$d/fakebin/hc" FM_FAKE_ENDPOINT_ABSENT=1 run_crew_state "$d" held)
+    assert_contains "$out" 'backend target gone' "$backend: a removed endpoint takes precedence over the hold"
+    assert_not_contains "$out" 'state: parked' "$backend: a missing endpoint is not parked"
+  done
   fm_write_meta "$d/state/held.meta" 'window=fm:fm-held' "worktree=$d/wt" 'kind=ship' 'backend=tmux' 'harness=claude'
   FM_FAKE_TMUX_MISSING=1
   out=$(run_crew_state "$d" held)
