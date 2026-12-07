@@ -31,7 +31,14 @@ PROBE_OUT="$TMP_ROOT/session-members.json"
 mkdir -p "$PROJECT/.pi/extensions/lib" "$TMP_ROOT/home/config" "$TMP_ROOT/agent" "$TMP_ROOT/sessions"
 
 cleanup() {
+  local i
   tmux -L "$SOCKET" kill-server 2>/dev/null || true
+  # The tmux request can return before Pi releases its project cwd. Pi rewrites
+  # its argv, so the fixture registry's path-in-argv reaper cannot wait for it.
+  for ((i = 0; i < 20; i++)); do
+    fm_test_scratch_has_no_users "$TMP_ROOT" && break
+    sleep 0.1
+  done
   fm_test_cleanup
 }
 trap cleanup EXIT
