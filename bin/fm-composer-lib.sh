@@ -1007,6 +1007,7 @@ _fm_composer_scan_screen() {  # <plain-screen> <cursor-or-empty> [extract-wrap] 
   FM_COMPOSER_SCAN_BOX_TOP=-1
   FM_COMPOSER_SCAN_BOX_BOTTOM=-1
   FM_COMPOSER_SCAN_BOX_AMBIG=0
+  FM_COMPOSER_SCAN_BOX_FAMILY=
   # 1 when the selected (bottom-most, or cursor-holding) complete box is a
   # titled rounded box with an agent prompt glyph row that went unproven: the
   # one shape a Cortex identity would change (see the cortex=ask capability).
@@ -1037,8 +1038,7 @@ _fm_composer_scan_screen() {  # <plain-screen> <cursor-or-empty> [extract-wrap] 
   local leftbar_start=-1 pi_open=-1 pi_lines=0 pi_max
   local probe row_glyph row_glyph_row
   local box_glyph_row=-1 box_glyph='' pi_glyph_row=-1 pi_glyph=''
-  pi_max=$FM_COMPOSER_PI_MAX_LINES
-  case "$pi_max" in ''|*[!0-9]*|0) pi_max=8 ;; esac
+  pi_max=$(_fm_composer_rule_max_lines)
   while IFS= read -r line; do
     indent=${line%%[![:space:]]*}
     left_stripped="${line#"${line%%[![:space:]]*}"}"
@@ -1225,6 +1225,7 @@ _fm_composer_scan_screen() {  # <plain-screen> <cursor-or-empty> [extract-wrap] 
             FM_COMPOSER_SCAN_BOX_TOP=$top
             FM_COMPOSER_SCAN_BOX_BOTTOM=$row
             FM_COMPOSER_SCAN_BOX_AMBIG=$geometry_ambiguous
+            FM_COMPOSER_SCAN_BOX_FAMILY=$current_family
             FM_COMPOSER_SCAN_BOX_GLYPH_ROW=$box_glyph_row
             FM_COMPOSER_SCAN_BOX_GLYPH=$box_glyph
             FM_COMPOSER_SCAN_CORTEX_CANDIDATE=0
@@ -1234,6 +1235,7 @@ _fm_composer_scan_screen() {  # <plain-screen> <cursor-or-empty> [extract-wrap] 
           FM_COMPOSER_SCAN_BOX_TOP=$top
           FM_COMPOSER_SCAN_BOX_BOTTOM=$row
           FM_COMPOSER_SCAN_BOX_AMBIG=$geometry_ambiguous
+          FM_COMPOSER_SCAN_BOX_FAMILY=$current_family
           FM_COMPOSER_SCAN_BOX_GLYPH_ROW=$box_glyph_row
           FM_COMPOSER_SCAN_BOX_GLYPH=$box_glyph
           FM_COMPOSER_SCAN_CORTEX_CANDIDATE=0
@@ -1983,6 +1985,13 @@ _fm_composer_bare_is_popup_selection() {  # <plain-screen> <screen> <styled> <ro
   [[ $rest =~ ^(/|…)[^[:space:]].*[[:space:]]{2,}[^[:space:]] ]]
 }
 
+_fm_composer_rule_max_lines() {
+  case "$FM_COMPOSER_PI_MAX_LINES" in
+    ''|*[!0-9]*|0) printf '8' ;;
+    *) printf '%s' "$FM_COMPOSER_PI_MAX_LINES" ;;
+  esac
+}
+
 # _fm_composer_bare_rule_sandwich: 0 when bare agent-glyph <row> sits in its
 # own titled composer: a titled rule directly above it and the screen's only
 # unmatched separator below it, which is that composer's closing rule. Input
@@ -1997,18 +2006,17 @@ _fm_composer_bare_is_popup_selection() {  # <plain-screen> <screen> <styled> <ro
 # directly above and an unbroken wrap region down to the rule keep the
 # staleness rule intact everywhere else: a glyph stranded in scrollback has
 # transcript rows, not its own rules, around it.
-_fm_composer_bare_rule_sandwich() {  # <plain-screen> <row>
-  local plain=$1 row=$2 above below close next max
+_fm_composer_bare_rule_sandwich() {  # <plain-screen> <row> [allow-blank]
+  local plain=$1 row=$2 allow_blank=${3:-0} above below close next max
   [ "$row" -ge 1 ] || return 1
   close=$FM_COMPOSER_SCAN_PI_LAST_SEPARATOR
-  max=$FM_COMPOSER_PI_MAX_LINES
-  case "$max" in ''|*[!0-9]*|0) max=8 ;; esac
+  max=$(_fm_composer_rule_max_lines)
   [ "$close" -gt "$row" ] && [ "$((close - row))" -le "$max" ] || return 1
   next=$((row + 1))
   while [ "$next" -lt "$close" ]; do
     below=$(_fm_composer_screen_row "$next" "$plain")
     fm_composer_normalize_trim_var below
-    [ -n "$below" ] || return 1
+    [ -n "$below" ] || [ "$allow_blank" = 1 ] || return 1
     fm_composer_row_has_edge "$below" && return 1
     next=$((next + 1))
   done
@@ -2017,8 +2025,38 @@ _fm_composer_bare_rule_sandwich() {  # <plain-screen> <row>
   _fm_composer_pi_separator_row "$below" || return 1
   above=$(_fm_composer_screen_row "$((row - 1))" "$plain")
   fm_composer_normalize_trim_var above
+  if [ "$allow_blank" = 1 ] && _fm_composer_pi_separator_row "$above"; then return 1; fi
   _fm_composer_titled_rule_row "$above" "${below//─/ }"
 }
+
+fm_composer_claude_top_row() (
+  local plain row candidate_line close max top=-1 bottom=-1
+  plain=$(printf '%s\n' "$1" | fm_composer_strip_ansi)
+  _fm_composer_scan_screen "$plain" '' 1
+  if [ "$FM_COMPOSER_SCAN_BOX_FAMILY:$FM_COMPOSER_SCAN_BOX_GLYPH:$FM_COMPOSER_SCAN_BOX_AMBIG" = 'rounded:❯:0' ]; then
+    top=$FM_COMPOSER_SCAN_BOX_TOP
+    bottom=$FM_COMPOSER_SCAN_BOX_BOTTOM
+  fi
+  close=$FM_COMPOSER_SCAN_PI_LAST_SEPARATOR
+  if [ "$close" -gt "$bottom" ]; then
+    if [ "$FM_COMPOSER_SCAN_PI_GLYPH" = '❯' ] &&
+        [ "$FM_COMPOSER_SCAN_PI_GLYPH_ROW" -eq "$((FM_COMPOSER_SCAN_PI_OPEN + 1))" ]; then
+      top=$FM_COMPOSER_SCAN_PI_OPEN
+    fi
+    max=$(_fm_composer_rule_max_lines)
+    for ((row=close-1; row>top && row>=1; row--)); do
+      [ "$((close - row))" -le "$max" ] || break
+      candidate_line=$(_fm_composer_screen_row "$row" "$plain")
+      fm_composer_normalize_trim_var candidate_line
+      case "$candidate_line" in '❯'|'❯ '*) ;; *) continue ;; esac
+      if _fm_composer_bare_rule_sandwich "$plain" "$row" 1; then
+        top=$((row - 1))
+        break
+      fi
+    done
+  fi
+  [ "$top" -ge 0 ] && printf '%s\n' "$((top + 1))"
+)
 
 _fm_composer_select_cursorless() {  # <plain-screen> <screen> <styled>
   local plain=$1 screen=$2 styled=$3 generic=-1 next boundary raw trimmed glyph bare footer=0
@@ -2463,6 +2501,22 @@ EOF
   esac
 }
 
+fm_composer_submit_input_owned() {
+  [ "${FM_COMPOSER_SUBMIT_MODE:-}" != pending-doorbell ] || _fm_task_inbox_pending_owned
+}
+
+fm_composer_submit_interrupted() {
+  if [ "$1" = 0 ]; then printf 'send-failed'; else printf 'unknown'; fi
+}
+
+fm_composer_submit_started() {
+  if [ "${FM_COMPOSER_REPORT_START:-0}" = 1 ]; then printf 'started'; else printf 'empty'; fi
+}
+
+fm_composer_submit_held() {
+  [ "${FM_COMPOSER_SUBMIT_HOLD:-0}" = 1 ] && _fm_task_inbox_submit_held
+}
+
 # fm_composer_submit_retry_core: the ONE verify-and-retry-Enter submit loop
 # for the cursor-less backends (cmux, orca, zellij, tern), parameterised by the
 # adapter's send-key and composer-state functions. The caller has already
@@ -2475,9 +2529,18 @@ EOF
 # tmux and herdr keep richer cores that consume this same shared verdict plus
 # fm_composer_queued_enter_verdict; no shape knowledge lives in any loop.
 fm_composer_submit_retry_core() {  # <send-key-fn> <state-fn> <target> <retries> <enter-sleep> [expected-label]
-  local send_key_fn=$1 state_fn=$2 target=$3 retries=$4 sleep_s=$5 expected_label=${6:-} i=0 state
+  local send_key_fn=$1 state_fn=$2 target=$3 retries=$4 sleep_s=$5 expected_label=${6:-} i=0 state enter_sent=0
   while :; do
-    "$send_key_fn" "$target" Enter "$expected_label" || true
+    fm_composer_submit_held && return 4
+    fm_composer_submit_input_owned || { fm_composer_submit_interrupted "$enter_sent"; return 0; }
+    if "$send_key_fn" "$target" Enter "$expected_label"; then
+      enter_sent=1
+    elif [ "${FM_COMPOSER_SUBMIT_MODE:-}" = pending-doorbell ]; then
+      i=$((i + 1))
+      [ "$i" -lt "$retries" ] || { fm_composer_submit_interrupted "$enter_sent"; return 0; }
+      sleep "$sleep_s"
+      continue
+    fi
     sleep "$sleep_s"
     state=$("$state_fn" "$target" "$expected_label")
     # The first Enter can open a picker. A later Enter would confirm it.

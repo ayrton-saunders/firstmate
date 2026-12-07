@@ -25,7 +25,8 @@ The target window's harness is recorded as `harness=` in `state/<id>.meta`.
 
 A vendor safeguard/refusal pause is a stopped worker needing a decision, not continuing review or an expected external wait.
 Preserve the work, report the stopped task and the vendor's explanation, and await the captain's decision without retrying, relaunching, changing models, or changing permission posture.
-The rendered classifier and notification deduplication belong to `bin/fm-busy-lib.sh` and `bin/fm-watch.sh`; their verified harness scope is recorded in [`runtime backend verification`](../../../docs/verification/runtime-backends.md#model-safeguard-stops).
+A visible Claude refusal parks the worker and defers automatic steers while it is visible; only a matching native `StopFailure` establishes a lasting hold and opens a keyed decision.
+See [`runtime backend verification`](../../../docs/verification/runtime-backends.md#model-safeguard-stops) for the evidence and limits.
 A permission-approval prompt is a separate case handled below.
 
 ## Managed approval failover

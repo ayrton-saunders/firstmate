@@ -1948,6 +1948,156 @@ test_housekeeping_resumed_stale_cleared() {
   pass "resumed (busy) stale clears its marker without escalating"
 }
 
+test_housekeeping_safeguard_clears_stale_marker() {
+  local dir state win pane gen hook message marker
+  dir=$(make_supercase stale-safeguard)
+  state="$dir/state"; win=sess:fm-stopped; pane="$dir/pane.txt"
+  marker="$state/.subsuper-stale-stopped"
+  fm_write_meta "$state/stopped.meta" "window=$win" "kind=ship" "harness=claude"
+  printf 'away\n' > "$state/.afk"
+  printf 'working: reviewing\n' > "$state/stopped.status"
+  printf '%s\n' "$(( $(date +%s) - 500 ))" > "$marker"
+  printf 'idle prompt $\n' > "$pane"
+  gen=$("$ROOT/bin/fm-busy-event.sh" arm "$state" stopped) || fail 'arm failed'
+  hook='{"session_id":"fecb5854-1922-4a66-ab21-cf24cd4552ca","prompt_id":"ff3efde5-3ae4-4890-994e-7a317de3af61"}'
+  jq -c '. + {hook_event_name:"UserPromptSubmit"}' <<< "$hook" | \
+    "$ROOT/bin/fm-busy-event.sh" apply "$state" stopped busy --gen "$gen" --source claude-hook --event user-prompt-submit --claude-turn-hook \
+    || fail 'submit replay failed'
+  message="API Error: Claude can't help with this. Start a new session to continue. https://www.anthropic.com/legal/aup"
+  jq -c --arg message "$message" '. + {hook_event_name:"StopFailure",last_assistant_message:$message}' <<< "$hook" | \
+    "$ROOT/bin/fm-busy-event.sh" apply "$state" stopped idle --gen "$gen" --source claude-hook --event stop-failure --claude-turn-hook \
+    || fail 'refusal replay failed'
+  PATH="$dir/fakebin:$PATH" FM_FAKE_TMUX_WINDOW="$win" FM_FAKE_TMUX_CAPTURE="$pane" \
+    FM_STATE_OVERRIDE="$state" FM_STALE_ESCALATE_SECS=240 housekeeping "$state"
+  [ ! -e "$marker" ] || fail 'native safeguard stop left its previously armed wedge marker'
+  assert_not_contains "$(cat "$state/.subsuper-escalations" 2>/dev/null || true)" 'possible wedge' 'native safeguard stop escalated as a wedge'
+  pass 'away housekeeping clears an aged wedge marker on a native safeguard after redraw'
+}
+
+test_queued_wedge_surfaces_later_native_decision() (
+  local dir state task=queued-stop win reason gen hook message status buffer key
+  dir=$(make_supercase queued-wedge-safeguard)
+  state="$dir/state"; win="sess:fm-$task"; status="$state/$task.status"
+  buffer="$state/.subsuper-escalations"
+  # shellcheck disable=SC2030 # This override is private to the fixture subshell.
+  export FM_HOME="$dir" FM_STATE_OVERRIDE="$state" FM_CONFIG_OVERRIDE="$dir/config"
+  export FM_WAKE_QUEUE="$state/.wake-queue" FM_WAKE_QUEUE_LOCK="$state/.wake-queue.lock"
+  export FM_ESCALATE_BATCH_SECS=999
+  # shellcheck source=/dev/null
+  . "$ROOT/bin/fm-wake-lib.sh"
+  fm_write_meta "$state/$task.meta" "window=$win" "kind=ship" "harness=claude"
+  printf 'away\n' > "$state/.afk"
+  printf 'working: reviewing\n' > "$status"
+  reason="stale: $win (idle 250s, possible wedge, escalation 2)"
+  fm_wake_append stale "$win" "$reason" || fail 'could not queue the older wedge'
+  gen=$("$ROOT/bin/fm-busy-event.sh" arm "$state" "$task") || fail 'arm failed'
+  hook='{"session_id":"fecb5854-1922-4a66-ab21-cf24cd4552ca","prompt_id":"ff3efde5-3ae4-4890-994e-7a317de3af61"}'
+  jq -c '. + {hook_event_name:"UserPromptSubmit"}' <<< "$hook" | \
+    "$ROOT/bin/fm-busy-event.sh" apply "$state" "$task" busy --gen "$gen" --source claude-hook --event user-prompt-submit --claude-turn-hook \
+    || fail 'submit replay failed'
+  message="API Error: Claude can't help with this. Start a new session to continue. https://www.anthropic.com/legal/aup"
+  jq -c --arg message "$message" '. + {hook_event_name:"StopFailure",last_assistant_message:$message}' <<< "$hook" | \
+    "$ROOT/bin/fm-busy-event.sh" apply "$state" "$task" idle --gen "$gen" --source claude-hook --event stop-failure --claude-turn-hook \
+    || fail 'refusal replay failed'
+  key=$(status_open_decisions "$status" | cut -f1)
+  [ -n "$key" ] || fail 'native refusal did not produce a decision'
+  handle_durable_wakes 'heartbeat' "$state" || fail 'could not drain the decision-bearing wedge'
+  assert_contains "$(<"$buffer")" "[key=$key]: model safeguard stopped worker; decision required" 'queued wedge must present the later native decision'
+  assert_not_contains "$(<"$buffer")" 'possible wedge' 'the older wedge must not replace the decision'
+  [ "$(status_seen_offset "$state" "$task")" = "$(log_size "$status")" ] || fail 'the presented decision did not advance its cursor'
+  handle_wake "needs-decision: $status" "$state" || fail 'decision signal failed'
+  [ "$(wc -l < "$buffer" | tr -d ' ')" = 1 ] || fail 'the decision signal presented the same decision twice'
+  fm_backend_capture() { printf 'capture\n' >> "$dir/probes"; return 1; }
+  fm_wake_append stale "$win" "stale: $win (idle 280s, possible wedge, escalation 3)" || fail 'could not queue the separate stale wake'
+  handle_durable_wakes 'heartbeat' "$state" || fail 'could not drain the separate stale wake'
+  [ ! -s "$FM_WAKE_QUEUE" ] || fail 'the separate stale wake was not acknowledged'
+  [ ! -e "$dir/probes" ] || fail 'the already-presented native hold should not require pane capture'
+  assert_not_contains "$(<"$buffer")" 'possible wedge' 'the already-presented native hold must suppress a stale wedge alert'
+  [ "$(wc -l < "$buffer" | tr -d ' ')" = 1 ] || fail 'the separate stale wake presented the same decision twice'
+  pass 'a queued wedge presents a later native safeguard decision exactly once'
+)
+
+test_queued_wedge_yields_to_visible_safeguard() {
+  local dir state win pane status marker buffer reason
+  dir=$(make_supercase queued-wedge-visible-safeguard)
+  state="$dir/state"; win=sess:fm-visible-stop; pane="$dir/pane.txt"
+  status="$state/visible-stop.status"; marker="$state/.subsuper-stale-visible-stop"
+  buffer="$state/.subsuper-escalations"
+  reason="stale: $win (idle 250s, possible wedge, escalation 2)"
+  fm_write_meta "$state/visible-stop.meta" "window=$win" "kind=ship" "harness=claude"
+  printf 'away\n' > "$state/.afk"
+  printf 'working: reviewing\n' > "$status"
+  printf '1\n' > "$marker"
+  printf '%s\n' "⏺ API Error: Claude can't help with this. Start a new session to continue. https://www.anthropic.com/legal/aup" > "$pane"
+  PATH="$dir/fakebin:$PATH" FM_FAKE_TMUX_CAPTURE="$pane" FM_STATE_OVERRIDE="$state" FM_CONFIG_OVERRIDE="$dir/config" \
+    FM_ESCALATE_BATCH_SECS=999 handle_wake "$reason" "$state" || fail 'queued wedge replay failed'
+  [ ! -s "$buffer" ] && [ ! -e "$marker" ] || fail 'a visible refusal retained or escalated the old wedge'
+  [ -z "$(status_open_decisions "$status")" ] || fail 'pane-only evidence created a decision'
+  printf 'blocked [key=review]: review access unavailable\n' >> "$status"
+  PATH="$dir/fakebin:$PATH" FM_FAKE_TMUX_CAPTURE="$pane" FM_STATE_OVERRIDE="$state" FM_CONFIG_OVERRIDE="$dir/config" \
+    FM_ESCALATE_BATCH_SECS=999 handle_wake "$reason" "$state" || fail 'queued wedge replay with unread status failed'
+  assert_contains "$(<"$buffer")" 'review access unavailable' 'a visible stop must not hide unread actionable status'
+  assert_not_contains "$(<"$buffer")" 'possible wedge' 'a visible stop must not be escalated as a wedge'
+  pass 'queued wedges yield to visible safeguards without manufacturing a decision or losing unread status'
+}
+
+test_queued_wedge_skips_ineligible_safeguard_probes() (
+  local dir state backend harness kind task=outside-safeguard win
+  for backend in tmux t3code; do
+    for harness in claude codex; do
+      for kind in ship secondmate; do
+        [ "$backend:$harness:$kind" != tmux:claude:ship ] || continue
+        dir=$(make_supercase "queued-wedge-$backend-$harness-$kind")
+        state="$dir/state"; win=sess:fm-outside-safeguard
+        [ "$backend" != t3code ] || win=t3code:outside-safeguard
+        fm_write_meta "$state/$task.meta" "window=$win" "backend=$backend" "kind=$kind" "harness=$harness"
+        printf 'working: reviewing\n' > "$state/$task.status"
+        fm_backend_capture() { printf 'capture\n' >> "$dir/probes"; return 1; }
+        fm_backend_agent_state() { printf 'agent state\n' >> "$dir/probes"; printf 'alive'; }
+        FM_STATE_OVERRIDE="$state" FM_CONFIG_OVERRIDE="$dir/config" FM_ESCALATE_BATCH_SECS=999 \
+          handle_wake "stale: $win (idle 250s, possible wedge, escalation 2)" "$state" || fail 'queued wedge replay failed'
+        [ ! -e "$dir/probes" ] || fail "queued wedge probed ineligible $backend/$harness/$kind"
+        assert_contains "$(<"$state/.subsuper-escalations")" 'possible wedge, escalation 2' 'ineligible workers retain ordinary wedge escalation'
+      done
+    done
+  done
+  pass 'queued wedges skip safeguard probes for ineligible workers'
+)
+
+test_queued_wedge_preserves_unread_ordinary_decision() {
+  local dir state win status buffer reason
+  dir=$(make_supercase queued-wedge-ordinary-decision)
+  state="$dir/state"; win=sess:fm-wedge; status="$state/wedge.status"
+  buffer="$state/.subsuper-escalations"
+  reason="stale: $win (idle 250s, possible wedge, escalation 2, demand-deep-inspection: inspect the repeated wedge)"
+  fm_write_meta "$state/wedge.meta" "window=$win" "kind=ship" "harness=codex"
+  printf 'needs-decision [key=review]: choose review scope\n' > "$status"
+  FM_STATE_OVERRIDE="$state" FM_CONFIG_OVERRIDE="$dir/config" FM_ESCALATE_BATCH_SECS=999 \
+    handle_wake "$reason" "$state" || fail 'queued wedge replay failed'
+  assert_contains "$(<"$buffer")" 'demand-deep-inspection: inspect the repeated wedge' 'ordinary decision must not suppress the wedge diagnostic'
+  [ "$(status_seen_offset "$state" wedge)" = 0 ] || fail 'wedge consumed the unread ordinary decision'
+  FM_STATE_OVERRIDE="$state" FM_ESCALATE_BATCH_SECS=999 handle_wake "needs-decision: $status" "$state" || fail 'decision signal failed'
+  assert_contains "$(<"$buffer")" 'choose review scope' 'ordinary decision must surface on its own signal'
+  pass 'ordinary decisions retain their signal without suppressing queued wedge diagnostics'
+}
+
+test_queued_wedge_ignores_historical_transfer_for_precedence() {
+  local dir state win reason status buffer
+  dir=$(make_supercase queued-wedge-historical-transfer)
+  state="$dir/state"; win=sess:fm-transferred; status="$state/transferred.status"
+  buffer="$state/.subsuper-escalations"
+  reason="stale: $win (idle 250s, possible wedge, escalation 2, demand-deep-inspection: inspect the repeated wedge)"
+  fm_write_meta "$state/transferred.meta" "window=$win" "kind=ship" "harness=claude"
+  printf '%s\n' 'captain-held [key=route]: tracked by task-decision-route' 'done: ready in branch fm/transferred' > "$status"
+  PATH="$dir/fakebin:$PATH" FM_STATE_OVERRIDE="$state" FM_CONFIG_OVERRIDE="$dir/config" \
+    FM_ESCALATE_BATCH_SECS=999 handle_wake "$reason" "$state" || fail 'queued wedge replay failed'
+  assert_contains "$(<"$buffer")" 'demand-deep-inspection: inspect the repeated wedge' 'historical transfer must not suppress the queued diagnostic'
+  [ "$(status_seen_offset "$state" transferred)" = 0 ] || fail 'the wedge consumed the unpresented completion'
+  FM_STATE_OVERRIDE="$state" FM_ESCALATE_BATCH_SECS=999 handle_wake "signal: $status" "$state" || fail 'completion signal failed'
+  assert_contains "$(<"$buffer")" 'done: ready in branch fm/transferred' 'the unseen completion must still surface'
+  pass 'historical transfers neither replace queued wedge diagnostics nor consume unseen completion'
+}
+
 test_housekeeping_herdr_persistent_stale_resolves_meta() {
   local dir state key
   dir=$(make_supercase stale-herdr-persistent)
@@ -2205,13 +2355,20 @@ test_handle_wake_routes_self_and_escalate() {
 # (queued-row and catch-all alike), and re-escalate when the status log grows.
 # https://github.com/kunchenguid/firstmate/issues/4096
 test_needs_decision_queued_row_escalates_once_as_the_decision() {
-  local dir state fakebin status_file payload out
-  dir=$(make_supercase needs-decision-queued-row)
+  local dir state fakebin status_file payload out first_key=release next_key=release
+  local first_note='pick A or B' next_note='pick A, C, or D'
+  if [ "${1:-}" = distinct ]; then
+    printf -v first_key 'model-safeguard-%064d' 1
+    printf -v next_key 'model-safeguard-%064d' 2
+    first_note='model safeguard stopped worker; decision required'
+    next_note=$first_note
+  fi
+  dir=$(make_supercase "needs-decision-queued-row-${1:-revision}")
   state="$dir/state"
   fakebin="$dir/daemon-bin"
   mkdir -p "$fakebin"
   status_file="$state/decision-task.status"
-  printf 'working: setup\nneeds-decision [key=release]: pick A or B\n' > "$status_file"
+  printf 'working: setup\nneeds-decision [key=%s]: %s\n' "$first_key" "$first_note" > "$status_file"
   payload="needs-decision: $status_file"
   cat > "$fakebin/fm-wake-drain.sh" <<EOF
 #!/usr/bin/env bash
@@ -2229,7 +2386,7 @@ EOF
     *"unknown wake:"*) fail "a decision-owned wake was labelled unknown: $out" ;;
   esac
   case "$out" in
-    *"needs-decision [key=release]: pick A or B"*) ;;
+    *"needs-decision [key=$first_key]: $first_note"*) ;;
     *) fail "the first decision-owned wake was not presented as the decision: $out" ;;
   esac
   [ "$(wc -l < "$state/.subsuper-escalations" | tr -d ' ')" = 1 ] \
@@ -2247,7 +2404,7 @@ EOF
   [ ! -s "$state/.subsuper-escalations" ] \
     || fail "the catch-all scan re-escalated an already-surfaced open decision: $(cat "$state/.subsuper-escalations")"
 
-  printf 'needs-decision [key=release]: pick A, C, or D\n' >> "$status_file"
+  printf 'needs-decision [key=%s]: %s\n' "$next_key" "$next_note" >> "$status_file"
   : > "$state/.subsuper-escalations"
   FM_DAEMON_DIR="$fakebin" FM_STATE_OVERRIDE="$state" FM_ESCALATE_BATCH_SECS=999 \
     handle_durable_wakes fallback "$state" \
@@ -2257,10 +2414,12 @@ EOF
     *"unknown wake:"*) fail "a changed decision-owned wake was labelled unknown: $out" ;;
   esac
   case "$out" in
-    *"needs-decision [key=release]: pick A, C, or D"*) ;;
-    *) fail "a later status change did not re-escalate the decision: $out" ;;
+    *"needs-decision [key=$next_key]: $next_note"*) ;;
+    *) fail "the latest decision choices were not presented for key $next_key: $out" ;;
   esac
-
+  case "$out" in
+    *"needs-decision [key=$first_key]: $first_note"*) fail "the earlier decision was presented again: $out" ;;
+  esac
   : > "$state/.subsuper-escalations"
   printf 'working: still going\n' > "$state/ordinary-routine.status"
   FM_STATE_OVERRIDE="$state" handle_wake "signal: $state/ordinary-routine.status" "$state"
@@ -2277,7 +2436,11 @@ EOF
     *"unknown wake:"*) fail "an ordinary signal was labelled unknown: $out" ;;
   esac
 
-  pass "a decision-owned queued row escalates once as the decision, then suppresses until the status changes"
+  pass "a decision-owned queued row suppresses repeats and surfaces new choices for key $next_key"
+}
+
+test_distinct_decision_queued_row_escalates_while_first_is_open() {
+  test_needs_decision_queued_row_escalates_once_as_the_decision distinct
 }
 
 # The watcher also marks a row decision-owned when its only new line is a
@@ -3618,6 +3781,7 @@ test_discover_supervisor_t3code_after_env_tmux_and_herdr() {
   (
     t3_discovery_stub
     export FM_FAKE_T3_CALLS="$dir/calls" FM_FAKE_T3_THREAD=thread-captain
+    # shellcheck disable=SC2031 # This independent fixture sets its own home.
     export FM_HOME="$dir" FM_BACKEND_CONFIG_DIR="$dir/config" FM_T3CODE_ORIGIN=http://127.0.0.1:9 FM_BACKEND=
     local out
     if out=$(FM_SUPERVISOR_TARGET='' FM_SUPERVISOR_BACKEND='' TMUX_PANE='' HERDR_ENV='' HERDR_PANE_ID='' discover_supervisor_target); then
@@ -3905,6 +4069,12 @@ test_housekeeping_migrates_watcher_unpaused_marker_to_clear
 test_housekeeping_seeds_pause_marker_from_status
 test_housekeeping_persistent_stale_escalates
 test_housekeeping_resumed_stale_cleared
+test_housekeeping_safeguard_clears_stale_marker
+test_queued_wedge_surfaces_later_native_decision
+test_queued_wedge_yields_to_visible_safeguard
+test_queued_wedge_skips_ineligible_safeguard_probes
+test_queued_wedge_ignores_historical_transfer_for_precedence
+test_queued_wedge_preserves_unread_ordinary_decision
 test_housekeeping_paused_resurfaces_and_resets
 test_housekeeping_captain_held_resurfaces_and_resets
 test_housekeeping_captain_held_silenced_only_by_an_away_record
@@ -3935,6 +4105,7 @@ test_escalate_batch_age_uses_first_append
 test_heartbeat_scan_dedup
 test_handle_wake_routes_self_and_escalate
 test_needs_decision_queued_row_escalates_once_as_the_decision
+test_distinct_decision_queued_row_escalates_while_first_is_open
 test_captain_held_decision_owned_row_is_self_handled
 test_inject_skip_forces_self
 test_is_wake_reason_distinguishes_status_stdout

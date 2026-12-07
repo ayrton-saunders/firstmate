@@ -14,7 +14,17 @@
 #       the old gen are rejected as stale from then on.
 #
 #   apply <state-dir> <id> <busy|idle|unknown> (--gen G | --current-gen)
-#         --source S --event E [--turn-ended] [--expected-seq N]
+#         --source S --event E [--turn-ended] [--expected-seq N] [--claude-turn-hook]
+#       --claude-turn-hook reads owned worker hook JSON from stdin. A main
+#       UserPromptSubmit records a pending session/prompt without clearing a
+#       previous hold. Only a matching terminal event settles the candidate;
+#       a matching safeguard StopFailure replaces the hold and appends a
+#       decision under a deterministic digest of generation and turn, not raw
+#       vendor IDs. Do not pass this switch for a secondmate or T3 Code.
+#       Persist the hold first so an interrupted or failed decision append
+#       cannot re-enable automatic input. Duplicate matching failure events
+#       can retry publication while the turn remains held; a later turn does
+#       not backfill a missing decision.
 #       Append one lifecycle event: validate the gen against the armed
 #       sidecar, advance seq under the lock, atomically replace the record.
 #       --expected-seq rejects the event under that same lock unless the
@@ -32,6 +42,11 @@
 #       Claude fm-send --key Escape path (fm-interrupt) and firstmate recovery
 #       paths (fm-recovery) may pass --current-gen to bind to the incarnation
 #       armed right now.
+#
+#   release-claude-hold <state-dir> <id> --gen G
+#       After a verified explicit text submit, clear only the expected hold
+#       supplied on stdin, under the busy lock. A stale hold identity is a
+#       no-op so the send cannot release a newer refusal; a stale gen is rejected.
 #
 #   progress <state-dir> <id> --gen G
 #       Refresh state/<id>.progress for observed native-harness activity under
@@ -61,10 +76,11 @@ usage() {
   cat >&2 <<'EOF'
 usage:
   fm-busy-event.sh arm <state-dir> <id> [--state busy|idle|unknown] [--source S] [--event E]
-  fm-busy-event.sh apply <state-dir> <id> <busy|idle|unknown> (--gen G | --current-gen) --source S --event E [--turn-ended] [--expected-seq N]
+  fm-busy-event.sh apply <state-dir> <id> <busy|idle|unknown> (--gen G | --current-gen) --source S --event E [--turn-ended] [--expected-seq N] [--claude-turn-hook]
   fm-busy-event.sh progress <state-dir> <id> --gen G
   fm-busy-event.sh stream <state-dir> <id> <open|progress|close> --gen G --request N
   fm-busy-event.sh retire <state-dir> <id> (--gen G | --current-gen)
+  fm-busy-event.sh release-claude-hold <state-dir> <id> --gen G  # expected native hold on stdin
 See the header comment for the full contract.
 EOF
   exit 2
@@ -73,10 +89,12 @@ EOF
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # shellcheck source=bin/fm-busy-lib.sh
 . "$SCRIPT_DIR/fm-busy-lib.sh"
+# shellcheck source=bin/fm-role-lib.sh
+. "$SCRIPT_DIR/fm-role-lib.sh"
 
 CMD=${1:-}
 case "$CMD" in
-  arm|apply|progress|stream|retire) shift ;;
+  arm|apply|progress|stream|retire|release-claude-hold) shift ;;
   *) usage ;;
 esac
 
@@ -91,6 +109,7 @@ NEW_STATE=
 GEN=
 USE_CURRENT_GEN=0
 TURN_ENDED=0
+CLAUDE_TURN_HOOK=0
 SOURCE=
 EVENT=
 EXPECTED_SEQ=
@@ -111,10 +130,11 @@ while [ $# -gt 0 ]; do
   case "$1" in
     --state) NEW_STATE=${2:-}; shift 2 || usage ;;
     --gen) GEN=${2:-}; shift 2 || usage ;;
-    --current-gen) USE_CURRENT_GEN=1; shift ;;
+    --current-gen) [ "$CMD" != release-claude-hold ] || usage; USE_CURRENT_GEN=1; shift ;;
     --source) SOURCE=${2:-}; shift 2 || usage ;;
     --event) EVENT=${2:-}; shift 2 || usage ;;
     --turn-ended) [ "$CMD" = apply ] || usage; TURN_ENDED=1; shift ;;
+    --claude-turn-hook) CLAUDE_TURN_HOOK=1; shift ;;
     --expected-seq)
       [ "$CMD" = apply ] || usage
       EXPECTED_SEQ=${2:-}
@@ -135,6 +155,37 @@ fi
 if [ "$CMD" = stream ]; then
   [ "$USE_CURRENT_GEN" = 0 ] || usage
   fm_busy_stream_uint_valid "$REQUEST" || usage
+fi
+
+HOOK_TURN=
+HOOK_REFUSAL=0
+if [ "$CLAUDE_TURN_HOOK" = 1 ]; then
+  [ "$CMD:$SOURCE:$USE_CURRENT_GEN" = apply:claude-hook:0 ] || usage
+  case "$EVENT" in
+    user-prompt-submit) hook_name=UserPromptSubmit ;;
+    stop-failure) hook_name=StopFailure ;;
+    stop) hook_name=Stop ;;
+    *) usage ;;
+  esac
+  payload=$(cat)
+  # Bind to the top-level turn carried by the hook itself. Do not retain
+  # any prompt, transcript path, or rendered error in Firstmate state.
+  HOOK_TURN=$(jq -er --arg event "$hook_name" '
+    def uuid: type == "string" and test("^[0-9a-fA-F]{8}(-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}$");
+    select(.hook_event_name == $event and .agent_id == null and .agent_type == null)
+    | select((.session_id | uuid) and (.prompt_id | uuid))
+    | (.session_id + "." + .prompt_id | ascii_downcase)
+  ' <<< "$payload" 2>/dev/null) || HOOK_TURN=
+  if [ "$EVENT" = stop-failure ] && [ -n "$HOOK_TURN" ] &&
+      message=$(jq -er '
+        select(.error as $cause | ["authentication_failed", "billing_error", "connection_failed",
+          "invalid_request", "max_output_tokens", "overloaded", "rate_limit", "server_error"]
+          | index($cause) == null)
+        | .last_assistant_message | strings
+      ' <<< "$payload" 2>/dev/null) &&
+      fm_busy_claude_failure_refusal "$message"; then
+    HOOK_REFUSAL=1
+  fi
 fi
 
 REC=$(fm_busy_record_path "$STATE" "$ID")
@@ -214,8 +265,62 @@ clear_stream() {
   return 0
 }
 
-clear_stream_incarnation() {
-  rm -f "$STATE/$ID.model-stream" "$STATE/$ID.model-stream-order" "$STATE/$ID.model-progress"
+clear_incarnation_evidence() {
+  rm -f "$STATE/$ID.model-stream" "$STATE/$ID.model-stream-order" "$STATE/$ID.model-progress" "$STATE/$ID.claude-turn"
+}
+
+write_claude_turn() {
+  local file="$STATE/$ID.claude-turn"
+  printf 'v2 %s %s %s %s\n' "$GEN" "$1" "$2" "$3" > "$file.tmp.$$" && mv -f "$file.tmp.$$" "$file"
+}
+
+apply_claude_turn() {
+  local current candidate phase hold key at log last rc=0
+  local note='model safeguard stopped worker; decision required'
+  current=$(fm_busy_claude_turn_read "$STATE" "$ID") || current='- settled -'
+  read -r candidate phase hold <<< "$current"
+  case "$EVENT" in
+    user-prompt-submit)
+      [ -n "$HOOK_TURN" ] || return 0
+      if [ "$candidate" = "$HOOK_TURN" ] || [ "$hold" = "$HOOK_TURN" ]; then return 3; fi
+      write_claude_turn "$HOOK_TURN" pending "$hold"
+      ;;
+    stop|stop-failure)
+      [ -n "$HOOK_TURN" ] || return 0
+      if [ "$candidate" != "$HOOK_TURN" ]; then
+        [ "$candidate" != - ] && return 3
+        return 0
+      fi
+      if [ "$HOOK_REFUSAL" != 1 ]; then
+        [ "$phase" = pending ] || return 3
+        if [ "$EVENT" = stop-failure ] && [ "$hold" != - ]; then return 0; fi
+        write_claude_turn "$candidate" settled -
+        return $?
+      fi
+      [ "$phase" = pending ] || [ "$hold" = "$candidate" ] || return 3
+      if [ "$phase" = pending ]; then
+        write_claude_turn "$candidate" settled "$candidate" || return 1
+      fi
+      if ! key=$(fm_busy_claude_safeguard_key "$GEN" "$HOOK_TURN") || ! at=$(date +%s); then
+        printf 'error: could not format safeguard decision for %s; native hold retained\n' "$ID" >&2
+        return 1
+      fi
+      log="$STATE/$ID.status"
+      [ ! -L "$log" ] || return 1
+      if [ -e "$log" ]; then
+        [ -f "$log" ] || return 1
+        if [ -s "$log" ]; then
+          last=$(tail -c 1 -- "$log" && printf '.') || return 1
+          [ "$last" = $'\n.' ] || printf '\n' >> "$log" || return 1
+        fi
+        awk -v tag="[key=$key]:" -v note="$note" '
+          $2 ~ /^\[at=[0-9]+\]$/ && $0 == ("needs-decision " $2 " " tag " " note) { found=1 }
+          END { exit !found }' "$log" || rc=$?
+        case "$rc" in 0) return 0 ;; 1) ;; *) return 1 ;; esac
+      fi
+      printf 'needs-decision [at=%s] [key=%s]: %s\n' "$at" "$key" "$note" >> "$log"
+      ;;
+  esac
 }
 
 old_umask=$(umask)
@@ -226,7 +331,7 @@ if [ "$CMD" = arm ]; then
   lock_acquire || exit 1
   {
     printf '%s\n' "$GEN" > "$GEN_FILE.tmp.$$" && mv -f "$GEN_FILE.tmp.$$" "$GEN_FILE" \
-      && write_record "$GEN" 1 && rm -f "$STATE/$ID.progress" && clear_stream_incarnation
+      && write_record "$GEN" 1 && rm -f "$STATE/$ID.progress" && clear_incarnation_evidence
   } || { lock_release; umask "$old_umask"; echo "error: arm failed for $ID" >&2; exit 1; }
   lock_release
   umask "$old_umask"
@@ -249,7 +354,7 @@ fi
 lock_acquire || { umask "$old_umask"; exit 1; }
 CURRENT=$(fm_busy_current_gen "$STATE" "$ID") || {
   if [ "$CMD" = retire ] && [ ! -e "$GEN_FILE" ] && [ ! -L "$GEN_FILE" ]; then
-    if ! { rm -f "$REC" "$STATE/$ID.progress" && clear_stream_incarnation; }; then
+    if ! { rm -f "$REC" "$STATE/$ID.progress" && clear_incarnation_evidence; }; then
       lock_release
       umask "$old_umask"
       echo "error: busy-state retirement failed for $ID" >&2
@@ -274,7 +379,7 @@ if [ "$GEN" != "$CURRENT" ]; then
   exit 1
 fi
 if [ "$CMD" = retire ]; then
-  if ! { rm -f "$GEN_FILE" "$REC" "$STATE/$ID.progress" && clear_stream_incarnation; }; then
+  if ! { rm -f "$GEN_FILE" "$REC" "$STATE/$ID.progress" && clear_incarnation_evidence; }; then
     lock_release
     umask "$old_umask"
     echo "error: busy-state retirement failed for $ID" >&2
@@ -283,6 +388,16 @@ if [ "$CMD" = retire ]; then
   lock_release
   umask "$old_umask"
   exit 0
+fi
+if [ "$CMD" = release-claude-hold ]; then
+  rc=0
+  if IFS= read -r expected_hold && [ -n "$expected_hold" ] && [ "$expected_hold" != - ] &&
+      turn=$(fm_busy_claude_turn_read "$STATE" "$ID") && [ "${turn##* }" = "$expected_hold" ]; then
+    read -r candidate phase _ <<< "$turn"
+    write_claude_turn "$candidate" "$phase" - || rc=1
+  fi
+  lock_release
+  exit "$rc"
 fi
 if [ "$CMD" = progress ]; then
   touch "$STATE/$ID.progress" || { lock_release; umask "$old_umask"; exit 1; }
@@ -352,6 +467,15 @@ if [ -n "$EXPECTED_SEQ" ] && [ "$OLD_SEQ" != "$EXPECTED_SEQ" ]; then
   umask "$old_umask"
   echo "error: busy-state sequence changed for $ID (event rejected)" >&2
   exit 1
+fi
+if [ "$CLAUDE_TURN_HOOK" = 1 ]; then
+  turn_rc=0
+  apply_claude_turn || turn_rc=$?
+  case "$turn_rc" in
+    0) ;;
+    3) lock_release; exit 0 ;;
+    *) lock_release; echo "error: Claude turn evidence write failed for $ID" >&2; exit 1 ;;
+  esac
 fi
 write_record "$GEN" $((OLD_SEQ + 1)) || {
   lock_release

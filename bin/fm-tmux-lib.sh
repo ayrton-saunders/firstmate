@@ -319,9 +319,25 @@ fm_pane_is_busy() {  # <target> [harness]
 # core passes polytoken for a pane whose composer identity is polytoken (its
 # `Running for` row is outside the harness-less union) and nothing otherwise.
 fm_tmux_submit_enter_core() {  # <target> <retries> <enter-sleep> [baseline-idle] [busy-harness]
-  local target=$1 retries=$2 sleep_s=$3 baseline_idle=${4:-} busy_harness=${5:-} i=0 j state busy_state
+  local target=$1 retries=$2 sleep_s=$3 baseline_idle=${4:-} busy_harness=${5:-} i=0 j state busy_state enter_sent=0
   while :; do
-    tmux send-keys -t "$target" Enter 2>/dev/null || true
+    fm_composer_submit_held && return 4
+    fm_composer_submit_input_owned || { fm_composer_submit_interrupted "$enter_sent"; return 0; }
+    if tmux send-keys -t "$target" Enter 2>/dev/null; then
+      enter_sent=1
+    else
+      i=$((i + 1))
+      if [ "$i" -ge "$retries" ]; then
+        if [ "${FM_COMPOSER_SUBMIT_MODE:-}" = pending-doorbell ]; then
+          fm_composer_submit_interrupted "$enter_sent"
+        else
+          printf 'pending'
+        fi
+        return 0
+      fi
+      sleep "$sleep_s"
+      continue
+    fi
     sleep "$sleep_s"
     state=$(fm_tmux_composer_state "$target")
     # The first Enter can open a picker. A later Enter would confirm it.
@@ -332,11 +348,11 @@ fm_tmux_submit_enter_core() {  # <target> <retries> <enter-sleep> [baseline-idle
     case "$state" in
       pending|pending-unproven) ;;
       unknown)
-        if [ "$baseline_idle" = 1 ]; then
+        if [ "$enter_sent" = 1 ] && [ "$baseline_idle" = 1 ]; then
           j=0
           while [ "$j" -lt "$retries" ]; do
             if fm_pane_is_busy "$target" "$busy_harness"; then
-              printf 'empty'
+              fm_composer_submit_started
               return 0
             fi
             j=$((j + 1))
@@ -381,11 +397,14 @@ fm_tmux_submit_core() {  # <target> <text> <retries> <enter-sleep> <settle>
   [ "$baseline_state" = idle ] && baseline_idle=1
   # A failed literal send replays tmux's stderr (for example "command too
   # long") so the caller can log why nothing was typed.
-  if ! err=$(tmux send-keys -t "$target" -l "$text" 2>&1 >/dev/null); then
-    [ -z "$err" ] || printf '%s\n' "$err" >&2
-    printf 'send-failed'
-    return 0
+  fm_composer_submit_held && return 4
+  if [ "${FM_COMPOSER_SUBMIT_MODE:-}" != pending-doorbell ]; then
+    if ! err=$(tmux send-keys -t "$target" -l "$text" 2>&1 >/dev/null); then
+      [ -z "$err" ] || printf '%s\n' "$err" >&2
+      printf 'send-failed'
+      return 0
+    fi
+    sleep "$settle"
   fi
-  sleep "$settle"
   fm_tmux_submit_enter_core "$target" "$retries" "$sleep_s" "$baseline_idle" "$busy_harness"
 }

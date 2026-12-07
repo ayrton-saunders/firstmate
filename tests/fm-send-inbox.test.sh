@@ -55,23 +55,40 @@ case "${1:-}" in
   send-keys)
     [ "${FM_FAKE_TMUX_SEND_FAIL:-0}" = 1 ] && exit 1
     shift
-    literal=0
+    literal=0 target=
     while [ $# -gt 0 ]; do
       case "$1" in
-        -t) shift 2 ;;
+        -t) target=$2; shift 2 ;;
         -l) literal=1; shift ;;
         *) break ;;
       esac
     done
+    if [ "${1:-}" = Enter ] && [ "$literal" = 0 ] && [ -n "${FM_FAKE_ENTER_LOG:-}" ]; then
+      printf '%s\n' "$target" >> "$FM_FAKE_ENTER_LOG"
+      [ "${FM_FAKE_REJECT_ALL_ENTERS:-0}" != 1 ] || exit 1
+      if [ "${FM_FAKE_REJECT_FIRST_ENTER:-0}" = 1 ] && [ "$(wc -l < "$FM_FAKE_ENTER_LOG")" -eq 1 ]; then exit 1; fi
+    fi
     if [ "$literal" = 1 ]; then
       printf '%s\n' "${1:-}" >> "$FM_SEND_LOG"
+    elif [ "${1:-}" = Enter ] && [ -n "${FM_FAKE_DRAFT:-}" ] && [ -s "$FM_FAKE_DRAFT" ]; then
+      : > "$FM_FAKE_DRAFT"
+      if [ -n "${FM_FAKE_START_MARKER:-}" ]; then : > "$FM_FAKE_START_MARKER"; fi
+    elif [ "${1:-}" = Enter ] && [ -n "${FM_FAKE_START_MARKER:-}" ] && [ -s "$FM_SEND_LOG" ]; then
+      : > "$FM_FAKE_START_MARKER"
     fi
     exit 0 ;;
   display-message)
-    for a in "$@"; do case "$a" in *cursor_y*) printf '1\n'; exit 0 ;; esac; done
+    case "$*" in *cursor_y*) printf '1\n'; exit 0 ;; esac
     printf 'fakepane\n'; exit 0 ;;
   capture-pane)
-    if [ "${FM_FAKE_TMUX_COMPOSER:-}" = pending ]; then
+    draft=${FM_FAKE_DRAFT:-}
+    if [ -n "${FM_FAKE_START_MARKER:-}" ] && [ -f "$FM_FAKE_START_MARKER" ]; then
+      printf 'work in progress\nesc to interrupt\n'
+    elif [ -n "$draft" ] && [ -s "$draft" ]; then
+      printf '────────────────────────\n'
+      fold -w 60 "$draft" | awk 'NR == 1 { print "❯ " $0; next } { print "  " $0 }'
+      printf '────────────────────────\n'
+    elif [ "${FM_FAKE_TMUX_COMPOSER:-}" = pending ]; then
       printf '╭──────────────╮\n│ leftover txt │\n╰──────────────╯\n'
     else
       printf '╭────╮\n│    │\n╰────╯\n'
@@ -114,6 +131,78 @@ run_send() { # <case-dir> <err-file> [env...] -- <fm-send args...>
     FM_SEND_SETTLE=0 ${envs[@]+"${envs[@]}"} \
     "$SEND" "$@" >/dev/null 2>"$err"
 }
+
+test_explicit_send_releases_only_on_verified_start() {
+  local dir state err gen hook out text mode
+  for mode in fresh pending typed; do
+    text='please continue'
+    [ "$mode" != typed ] || text=/review
+    dir=$(setup_case "explicit-hold-$mode")
+    state="$dir/home/state"; err="$dir/send.err"
+    gen=$("$ROOT/bin/fm-busy-event.sh" arm "$state" t1) || fail 'arm failed'
+    hook='{"session_id":"fecb5854-1922-4a66-ab21-cf24cd4552ca","prompt_id":"ff3efde5-3ae4-4890-994e-7a317de3af61"}'
+    jq -c '. + {hook_event_name:"UserPromptSubmit"}' <<< "$hook" | \
+      "$ROOT/bin/fm-busy-event.sh" apply "$state" t1 busy --gen "$gen" --source claude-hook --event user-prompt-submit --claude-turn-hook \
+      || fail 'submit replay failed'
+    jq -c --arg message "API Error: Claude can't help with this. Start a new session to continue. https://www.anthropic.com/legal/aup" \
+      '. + {hook_event_name:"StopFailure",last_assistant_message:$message}' <<< "$hook" | \
+      "$ROOT/bin/fm-busy-event.sh" apply "$state" t1 idle --gen "$gen" --source claude-hook --event stop-failure --claude-turn-hook \
+      || fail 'refusal replay failed'
+    run_send "$dir" "$err" -- t1 --key Enter || fail 'explicit key failed'
+    out=$(claude_busy_verdict "$state")
+    [ "$out" = 'unknown safeguard-pause' ] || fail "key receipt released the native hold: $out"
+    run_send "$dir" "$err" -- t1 "$text" || fail "empty-composer send failed: $(<"$err")"
+    [ -s "$dir/send.log" ] || fail 'explicit send did not type'
+    out=$(claude_busy_verdict "$state")
+    [ "$out" = 'unknown safeguard-pause' ] || fail "empty read-back released the native hold: $out"
+    if [ "$mode" = pending ]; then
+      cp "$dir/send.log" "$dir/doorbell"
+      cp "$dir/doorbell" "$dir/draft"
+      run_send "$dir" "$err" FM_FAKE_DRAFT="$dir/draft" -- t1 "$text" || fail 'pending doorbell submit failed'
+      [ ! -s "$dir/send.log" ] && [ ! -s "$dir/draft" ] || fail 'pending doorbell was retyped or not submitted'
+      out=$(claude_busy_verdict "$state")
+      [ "$out" = 'unknown safeguard-pause' ] || fail "vanished pending doorbell released the hold: $out"
+      cp "$dir/doorbell" "$dir/draft"
+      run_send "$dir" "$err" FM_FAKE_DRAFT="$dir/draft" FM_FAKE_ENTER_LOG="$dir/rejected-enters" \
+        FM_FAKE_REJECT_ALL_ENTERS=1 FM_FAKE_START_MARKER="$dir/started" -- t1 "$text" || fail 'durable enqueue failed'
+      [ "$(wc -l < "$dir/rejected-enters" | tr -d ' ')" = 2 ] || fail 'rejected Enter should exhaust the existing retry budget'
+      [ ! -e "$dir/started" ] && [ -s "$dir/draft" ] || fail 'a rejected Enter changed the draft'
+      assert_contains "$(<"$err")" 'doorbell did not reach' 'no accepted Enter must report a failed ring'
+      out=$(claude_busy_verdict "$state")
+      [ "$out" = 'unknown safeguard-pause' ] || fail "rejected Enter released the native hold: $out"
+      run_send "$dir" "$err" FM_FAKE_DRAFT="$dir/draft" FM_FAKE_START_MARKER="$dir/started" \
+        FM_FAKE_ENTER_LOG="$dir/retry-enters" FM_FAKE_REJECT_FIRST_ENTER=1 -- t1 "$text" \
+        || fail 'verified pending doorbell submit failed'
+      [ "$(wc -l < "$dir/retry-enters" | tr -d ' ')" = 2 ] || fail 'pending submit must retry its rejected Enter'
+      [ ! -s "$dir/send.log" ] && [ -f "$dir/started" ] || fail 'pending doorbell did not start without retyping'
+      out=$(claude_busy_verdict "$state")
+      [ "$out" = 'idle claude-hook' ] || fail "verified pending doorbell start did not release the hold: $out"
+      continue
+    fi
+    if [ "$mode" = typed ]; then
+      local rc=0
+      run_send "$dir" "$err" FM_FAKE_REJECT_ALL_ENTERS=1 FM_FAKE_ENTER_LOG="$dir/fresh-enters" \
+        -- t1 "$text" || rc=$?
+      [ "$rc" = 3 ] && [ -s "$dir/send.log" ] || fail 'a fresh paste with rejected Enters must remain unconfirmed'
+      out=$(claude_busy_verdict "$state")
+      [ "$out" = 'unknown safeguard-pause' ] || fail 'rejected Enters released the hold on the fresh route'
+    fi
+    run_send "$dir" "$err" FM_FAKE_START_MARKER="$dir/started" -- t1 "$text" \
+      || fail "verified explicit send failed: $(<"$err")"
+    [ -f "$dir/started" ] || fail 'the backend fixture did not observe a typed submit'
+    out=$(claude_busy_verdict "$state")
+    [ "$out" = 'idle claude-hook' ] || fail "verified explicit send did not release the native hold: $out"
+  done
+  pass 'fm-send inbox and typed commands release a native hold only on verified start'
+}
+
+claude_busy_verdict() (
+  # shellcheck source=/dev/null
+  . "$ROOT/bin/fm-backend.sh"
+  # shellcheck source=/dev/null
+  . "$ROOT/bin/fm-busy-lib.sh"
+  fm_busy_classify tmux sess:fm-t1 claude t1 "$1" ''
+)
 
 record_body() { # <record>
   bash -c '. "$1"; fm_task_inbox_body "$2"' _ "$ROOT/bin/fm-task-inbox-lib.sh" "$2"
@@ -542,6 +631,7 @@ test_empty_message_refused() {
   pass "fm-send: an empty or whitespace-only text steer refuses before marking, recording, or typing"
 }
 
+test_explicit_send_releases_only_on_verified_start
 test_text_steer_rides_inbox
 test_deep_home_doorbell_stays_short
 test_multiline_steer_is_legal

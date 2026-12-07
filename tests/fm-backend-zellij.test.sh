@@ -1038,6 +1038,42 @@ test_send_text_submit_rejects_unobserved_paste() {
   pass "fm_backend_zellij_send_text_submit: refuses confirmation when paste exits successfully without typing"
 }
 
+test_automatic_ring_defers_on_refusal_during_proof() {
+  local mode dir fb rec refusal rc log n
+  refusal="⏺ API Error: Claude can't help with this. Start a new session to continue. https://www.anthropic.com/legal/aup"
+  for mode in pending append; do
+    dir="$TMP_ROOT/ring-refusal-$mode"
+    mkdir -p "$dir/responses" "$dir/state/task.inbox"
+    rec="$dir/state/task.inbox/001.msg"
+    printf 'kind=ship\nharness=claude\n' > "$dir/state/task.meta"
+    printf 'review the result\n' > "$rec"
+    for n in 1 3 5 7 9 11 13 15; do zellij_pane_response "$dir" "$n"; done
+    printf 'transcript line\n❯ \n' > "$dir/responses/4.out"
+    if [ "$mode" = append ]; then
+      for n in 2 6 8 10; do cp "$dir/responses/4.out" "$dir/responses/$n.out"; done
+      printf '%s\n❯ \n' "$refusal" > "$dir/responses/14.out"
+      cp "$dir/responses/14.out" "$dir/responses/16.out"
+    else
+      printf '────────────────────────\n❯ waiting text\n────────────────────────\n' > "$dir/responses/2.out"
+      printf '%s\n❯ \n' "$refusal" > "$dir/responses/6.out"
+      cp "$dir/responses/6.out" "$dir/responses/8.out"
+    fi
+    fb=$(make_zellij_fakebin "$dir")
+    rc=0
+    PATH="$fb:$PATH" FM_ZELLIJ_LOG="$dir/log" FM_ZELLIJ_RESPONSES="$dir/responses" FM_ZELLIJ_SESSION_LIST=firstmate \
+      bash -c '. "$0/bin/fm-task-inbox-lib.sh"; fm_task_inbox_ring zellij firstmate:7 "$1"' "$ROOT" "$rec" || rc=$?
+    log=$(<"$dir/log")
+    [ "$rc" = 4 ] || fail "$mode proof failure with a current refusal should defer, got $rc: $log"
+    assert_not_contains "$log" $'\x1f''send-keys' 'a refusal must prevent Enter without relaxing the proof'
+    if [ "$mode" = append ]; then
+      assert_contains "$log" $'\x1f''paste' 'append proof must see the refusal after typing'
+    else
+      assert_not_contains "$log" $'\x1f''paste' 'a pending draft must not be retyped'
+    fi
+  done
+  pass 'zellij automatic ring defers when a refusal interrupts ownership or append proof'
+}
+
 test_send_text_submit_rejects_transcript_echo_with_unrelated_draft() {
   local dir fb out
   dir="$TMP_ROOT/submit-transcript-echo"; mkdir -p "$dir/responses"
@@ -1368,6 +1404,7 @@ test_send_text_submit_detects_landed_send
 test_send_text_submit_detects_swallowed_enter
 test_send_text_submit_unrelated_change_is_not_delivery
 test_send_text_submit_rejects_unobserved_paste
+test_automatic_ring_defers_on_refusal_during_proof
 test_send_text_submit_rejects_transcript_echo_with_unrelated_draft
 test_send_text_submit_rejects_existing_intended_text_after_noop_paste
 test_send_text_submit_rejects_furniture_match_after_noop_paste

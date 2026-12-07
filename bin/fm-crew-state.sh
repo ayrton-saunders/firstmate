@@ -10,8 +10,9 @@
 # current state from a tail of the log: it reads the authoritative source (a
 # no-mistakes run-step attributed under bin/fm-nm-run-lib.sh's contract, else
 # the pane busy-signature) and reconciles the possibly-stale log against it.
-# A current verified model-refusal banner overrides a working verdict, including
-# a retained running run record; terminal delivery outcomes keep precedence.
+# A Claude safeguard stop (see fm_busy_safeguard_stopped) overrides a working
+# verdict, including a retained running run record; terminal delivery outcomes
+# keep precedence.
 # A ship `done:` is current-state done only when bin/fm-dod-lib.sh accepts the
 # named head as reachable outside the worker's disposable copy; otherwise blocked.
 #
@@ -294,7 +295,7 @@ emit_run() {  # <state> <detail> [pr]
   # Preserve the run detail, but do not describe that worker as still working.
   # Terminal delivery results remain authoritative over historical pane text.
   if [ "$1" = working ] && crew_pane_safeguard_pause; then
-    emit parked pane "model safeguard stopped worker; decision required${SEP}$detail"
+    emit parked pane "$(crew_safeguard_note)${SEP}$detail"
   fi
   case "$1" in
     done|failed) [ -z "${3:-}" ] || detail="$detail${SEP}pr=$3" ;;
@@ -379,7 +380,16 @@ map_log_state() {  # <line>
   esac
 }
 
-LOG_LINE=$(status_current_line "$LOG" "$KIND")
+# shellcheck disable=SC2329 # Predicate invoked by status_current_line and last_status_line.
+crew_status_is_safeguard() {
+  local key
+  case "$1" in *model-safeguard-*) ;; *) return 1 ;; esac
+  [ "$(status_line_verb "$1")" = needs-decision ] || return 1
+  key=$(_fm_decision_key "$1" '') || return 1
+  [ "$key" = "model-safeguard-$ID" ] || [[ "$key" =~ ^model-safeguard-[0-9a-f]{64}$ ]]
+}
+
+LOG_LINE=$(status_current_line "$LOG" "$KIND" crew_status_is_safeguard)
 LOG_VERB=$(status_line_verb "$LOG_LINE")
 
 # --- remote secondmate: the true source is the remote endpoint ---------------
@@ -458,12 +468,41 @@ crew_busy_verdict() {  # <target>
   fm_busy_classify "$TASK_BACKEND" "$1" "$HARNESS" "$ID" "$STATE" "$tail40"
 }
 
+crew_native_safeguard_state() {
+  [ -n "$BACKEND_TARGET" ] || return 0
+  fm_busy_safeguard_stopped "$TASK_BACKEND" "$HARNESS" "$ID" "$STATE" '' || return 0
+  case "$(fm_backend_agent_state "$TASK_BACKEND" "$BACKEND_TARGET")" in
+    missing) printf 'missing' ;;
+    dead) printf 'dead' ;;
+    *) printf 'held' ;;
+  esac
+}
+
 crew_pane_safeguard_pause() {
   local tail40
-  case "$HARNESS" in claude|claude-*) ;; *) return 1 ;; esac
+  fm_busy_safeguard_adapter "$TASK_BACKEND" "$HARNESS" "$ID" "$STATE" || return 1
   [ -n "$BACKEND_TARGET" ] || return 1
+  case "$(crew_native_safeguard_state)" in
+    held) return 0 ;;
+    dead|missing) return 1 ;;
+  esac
   tail40=$(fm_backend_capture "$TASK_BACKEND" "$BACKEND_TARGET" 40 "$EXPECTED_LABEL" 2>/dev/null) || return 1
   fm_busy_safeguard_pause "$HARNESS" "$tail40"
+}
+
+crew_safeguard_note() {
+  local turn gen key
+  if fm_busy_safeguard_adapter "$TASK_BACKEND" "$HARNESS" "$ID" "$STATE" &&
+    turn=$(fm_busy_claude_turn_read "$STATE" "$ID") && [ "${turn##* }" != - ]; then
+    printf 'model safeguard stopped worker; automatic delivery held'
+    if gen=$(fm_busy_current_gen "$STATE" "$ID") &&
+      key=$(fm_busy_claude_safeguard_key "$gen" "${turn##* }") &&
+      [ "$(status_key_closing_verb "$LOG" "$key")" = "${FM_CLASSIFY_CAPTAIN_HELD_VERB:-$FM_CLASSIFY_CAPTAIN_HELD_VERB_DEFAULT}" ]; then
+      printf '%sdecision transferred to captain' "$SEP"
+    fi
+  else
+    printf 'model safeguard stopped worker; no keyed decision without native turn evidence'
+  fi
 }
 
 # --- no-mistakes run lookup (authoritative when a run matches this branch) --
@@ -1486,7 +1525,7 @@ if [ "$HAVE_RUN" = 1 ]; then
   # without touching the shared daemon.
   case "$LOG_VERB" in
     needs-decision|blocked)
-      LOG_LATEST=$(last_status_line "$LOG")
+      LOG_LATEST=$(last_status_line "$LOG" '' crew_status_is_safeguard)
       if [ "$LOG_VERB" = blocked ] \
         && [ "$(status_line_verb "$LOG_LATEST")" = blocked ] \
         && log_reports_daemon_socket_down "$LOG_LATEST"; then
@@ -1564,7 +1603,14 @@ fi
 # verdict reports unknown rather than trusting a possibly-stale status log as
 # the current state.
 [ -n "$BACKEND_TARGET" ] || emit unknown none "no backend target recorded"
-if ! pane_readable "$BACKEND_TARGET"; then
+PANE_READABLE=0
+pane_readable "$BACKEND_TARGET" && PANE_READABLE=1
+case "$(crew_native_safeguard_state)" in
+  held) emit parked pane "$(crew_safeguard_note)" ;;
+  missing) emit unknown none "backend target gone: $BACKEND_TARGET" ;;
+  dead) emit unknown none "backend target gone: $BACKEND_TARGET (agent gone, pane shell remains)" ;;
+esac
+if [ "$PANE_READABLE" = 0 ]; then
   # A failed probe is not itself evidence the pane is gone: the herdr CLI can
   # error or stall under load, and tmux can fail to be executed at all (a
   # trimmed PATH) or answer non-definitively, while the pane is alive - a busy
@@ -1596,22 +1642,13 @@ if ! pane_readable "$BACKEND_TARGET"; then
   # keep their historical capture-failure-means-gone reading. The
   # state-verified capability (fm_backend_capability) names the classifier-backed
   # backends.
-  if ! fm_backend_capable "$TASK_BACKEND" state-verified; then
-    emit unknown none "backend target gone: $BACKEND_TARGET"
-  fi
+  fm_backend_capable "$TASK_BACKEND" state-verified || emit unknown none "backend target gone: $BACKEND_TARGET"
   AGENT_STATE=$(fm_backend_agent_state "$TASK_BACKEND" "$BACKEND_TARGET")
   case "$AGENT_STATE" in
-    alive)
-      ;;
-    missing)
-      emit unknown none "backend target gone: $BACKEND_TARGET"
-      ;;
-    dead)
-      emit unknown none "backend target gone: $BACKEND_TARGET (agent gone, pane shell remains)"
-      ;;
-    *)
-      emit unknown none "backend unreachable ($TASK_BACKEND endpoint state: $AGENT_STATE)"
-      ;;
+    alive) ;;
+    missing) emit unknown none "backend target gone: $BACKEND_TARGET" ;;
+    dead) emit unknown none "backend target gone: $BACKEND_TARGET (agent gone, pane shell remains)" ;;
+    *) emit unknown none "backend unreachable ($TASK_BACKEND endpoint state: $AGENT_STATE)" ;;
   esac
 fi
 
@@ -1623,7 +1660,7 @@ fi
 if [ "$KIND" != secondmate ]; then
   BUSY_VERDICT=$(crew_busy_verdict "$BACKEND_TARGET")
   if [ "$BUSY_VERDICT" = 'unknown safeguard-pause' ]; then
-    emit parked pane "model safeguard stopped worker; decision required"
+    emit parked pane "$(crew_safeguard_note)"
   fi
   case "${BUSY_VERDICT%% *}" in
     busy) emit working pane "harness busy (${BUSY_VERDICT#* })" ;;

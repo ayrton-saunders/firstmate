@@ -29,13 +29,13 @@ new_state_dir() {  # <name>
 # --- writer: arm and apply ---------------------------------------------------
 
 test_safeguard_pause_beats_retained_busy() {
-  local state gen out backend harness banner tail refusal split
+  local state out backend harness banner tail refusal split opening closing wrapped
   state=$(new_state_dir safeguard)
-  gen=$("$EV" arm "$state" t1)
-  "$EV" apply "$state" t1 busy --gen "$gen" --source claude-hook --event user-prompt-submit
   banner="API Error: Sonnet 4.6's safeguards flagged this message. Our intentionally broad safeguards allow us to deliver more capabilities faster, but can sometimes flag legitimate cybersecurity work. Learn more: https://support.claude.com/en/articles/14604842-real-time-cyber-safeguards-on-claude"
-  for backend in tmux herdr rex tern t3code zellij cmux paseo hc orca; do
-    out=$(fm_busy_classify "$backend" w1 claude t1 "$state" "$banner")
+  "$EV" arm "$state" t1 >/dev/null
+  "$EV" apply "$state" t1 busy --current-gen --source claude-hook --event user-prompt-submit
+  for backend in tmux herdr rex tern zellij cmux paseo hc orca; do
+    out=$(fm_busy_classify "$backend" w1 claude t1 "$state" "⏺ $banner")
     [ "$out" = 'unknown safeguard-pause' ] || fail "$backend: refusal was reported as $out"
   done
   # Keep the two signals apart: neither a vendor URL alone nor a quoted
@@ -46,14 +46,28 @@ test_safeguard_pause_beats_retained_busy() {
     'API Error: network unreachable; see https://www.anthropic.com/legal/aup' \
     "Reviewing how safeguards flagged this message; https://www.anthropic.com/legal/aup" \
     "Sonnet 4.6's safeguards stopped the response above · continuing once with that noted" \
-    "$banner"$'\n● Continuing the review now.' \
-    "$banner"$'\n⏺ Continuing the review now.' \
-    "$banner"$'\nSonnet 4.6\047s safeguards stopped the response above · continuing once with that noted' \
-    "$banner"$'\n❯ Continue the review'; do
+    "⏺ $banner"$'\n● Continuing the review now.' \
+    "⏺ $banner"$'\n⏺ Continuing the review now.' \
+    "⏺ $banner"$'\nSonnet 4.6\047s safeguards stopped the response above · continuing once with that noted' \
+    "⏺ $banner"$'\n❯ Continue the review' \
+    $'❯ Explain this quote\n'"$banner" \
+    $'❯ Explain this fenced quote\n```text\n⏺ '"$banner" \
+    $'❯ Explain this multiline quote\n```\n  ❯ Example\n  ⏺ '"$banner" \
+    $'truncated old output\n```\n⏺ '"$banner" \
+    $'```\n❯ Example\n⏺ '"$banner"$'\n────────────────────────\n❯ \n────────────────────────' \
+    $'❯ ```text\n  ⏺ '"$banner" \
+    $'❯ ~~~\n  ⏺ '"$banner" \
+    "⏺ ${banner}evil" \
+    "⏺ ${banner}/extra" \
+    "⏺ ${banner}.evil" \
+    "⏺ ${banner%https:*}https://support.claude.com/en/articles/14604842" \
+    "⏺ ${banner%https:*}https://support.claude.com/en/articles/15363606" \
+    "⏺ ${banner%https:*}https://support.claude.com/en/articles/8106465" \
+    "⏺ API Error: Claude can't help with this. Start a new session to continue. https://www.anthropic.com/legal/aupevil"; do
     out=$(fm_busy_classify tmux w1 claude t1 "$state" "$tail")
-    [ "$out" = 'busy claude-hook' ] || fail "ordinary or historical output classified as $out: $tail"
+    [ "$out" = 'busy claude-hook' ] || fail "ordinary or historical output misclassified: $tail"
   done
-  tail=$(printf '\140\140\140\n%s\n\140\140\140\n' "$banner")
+  tail=$(printf '\140\140\140\n⏺ %s\n\140\140\140\n' "$banner")
   out=$(fm_busy_classify tmux w1 claude t1 "$state" "$tail")
   [ "$out" = 'busy claude-hook' ] || fail 'a quoted banner in a code block was treated as a stop'
   for tail in \
@@ -64,33 +78,96 @@ test_safeguard_pause_beats_retained_busy() {
   done
   for refusal in \
     "$banner" \
-    "API Error: Claude can't help with this. Start a new session to continue. https://www.anthropic.com/legal/aup/" \
-    "API Error: Claude's safeguards flagged this message. https://support.claude.com/en/articles/15363606" \
-    "API Error: Claude's safeguards flagged this message. https://support.claude.com/en/articles/8106465"; do
+    "API Error: Claude can't help with this. Start a new session to continue. https://www.anthropic.com/legal/aup"; do
+    fm_busy_claude_failure_refusal "$refusal" || fail 'bare native refusal was missed'
+    for opening in '<' '(' '"'; do
+      case "$opening" in '<') closing='>' ;; '(') closing=')' ;; *) closing='"' ;; esac
+      for tail in '' "$closing"; do
+        wrapped="${refusal%https:*}${opening}https:${refusal##*https:}$tail"
+        if fm_busy_safeguard_pause claude "⏺ $wrapped" || fm_busy_claude_failure_refusal "$wrapped"; then
+          fail "unobserved URL wrapper was accepted: $wrapped"
+        fi
+      done
+    done
+    for tail in '/extra' '.extra' 'extra' '?extra' '(extra)' "'extra" ')extra'; do
+      if fm_busy_safeguard_pause claude "⏺ $refusal"$'\n    '"$tail"; then
+        fail "wrapped URL extension was accepted: $tail"
+      fi
+    done
+    fm_busy_safeguard_pause claude $'```text\nold output\n```\n❯ New turn\n⏺ '"$refusal" \
+      || fail 'a proven closing fence hid the next refusal'
     for ((split=11; split<${#refusal}; split++)); do
       tail="⏺ ${refusal:0:split}"$'\n    '"${refusal:split}"
       fm_busy_safeguard_pause claude "$tail" || fail "refusal lost at wrap column $split: $tail"
     done
     for tail in \
-      $'truncated tool output\n```\n⏺ '"$refusal" \
-      $'truncated tool output\n```\n● New response\n  ⎿  '"$refusal" \
-      $'truncated tool output\n```\n❯ Retry\n  ⎿  '"$refusal"; do
-      out=$(fm_busy_classify tmux w1 claude t1 "$state" "$tail")
-      [ "$out" = 'unknown safeguard-pause' ] || fail "truncated fence hid refusal: $out"
+      "⏺ $refusal"$'\n╭───────────────────────────╮\n│ ❯                         │\n╰───────────────────────────╯' \
+      "⏺ $refusal"$'\n────────────────────────\n❯ Unsent wording\n────────────────────────' \
+      "⏺ $refusal"$'\n──────── Named session ─\n❯ Unsent wording\n────────────────────────' \
+      "⏺ $refusal"$'\n──────── Named session ─\n❯ /\n────────────────────────\n  ❯ /exit   Exit Claude' \
+      "⏺ $refusal"$'\n────────────────────────\n❯ /\n────────────────────────\n  ❯ /exit   Exit Claude'; do
+      fm_busy_safeguard_pause claude "$tail" || fail 'composer hid refusal'
     done
   done
-  # Renderer wrapping, ANSI styling and the actual error tree prefix survive.
-  tail=$(printf '\033[31m  ⎿  %s\033[0m\n' "$banner" | fold -s -w 100)
+  # Renderer wrapping, ANSI styling and the actual error bullet survive.
+  tail=$(printf '\033[31m⏺ %s\033[0m\n' "$banner" | fold -s -w 100)
   fm_busy_safeguard_pause claude "$tail" || fail 'styled/wrapped refusal was missed'
   fm_busy_safeguard_pause claude "⏺ $banner" || fail 'the observed interactive Claude error prefix was missed'
   tail=$(printf '⏺ %s\n%160s● high · /effort\n❯\302\240\n' "$banner" '')
   fm_busy_safeguard_pause claude "$tail" || fail 'the right-aligned effort footer was mistaken for a newer assistant turn'
   for harness in codex opencode pi pi-signed grok kimi cursor omp agy muse gemini rovo devin commandcode polytoken cortex kiro hermes; do
-    if fm_busy_safeguard_pause "$harness" "$banner"; then
+    if fm_busy_safeguard_pause "$harness" "⏺ $banner"; then
       fail "unverified $harness rendering was classified as a Claude refusal"
     fi
   done
+  tail="⏺ $banner"$'\n──────── Named session ─\n❯ First paragraph\n\n  Second paragraph\n────────────────────────'
+  out=$(fm_busy_classify tmux w1 claude t1 "$state" "$tail")
+  [ "$out" = 'unknown safeguard-pause' ] || fail 'a blank paragraph in a titled draft hid the refusal'
+  out=$(fm_busy_classify tmux w1 claude t1 "$state" '● Continuing the review now.')
+  [ "$out" = 'busy claude-hook' ] || fail 'a pane-only refusal survived redraw'
+  [ ! -e "$state/t1.claude-turn" ] && [ ! -e "$state/t1.status" ] || fail 'pane samples wrote durable stop evidence'
   pass 'only current verified Claude refusal banners override retained busy evidence across backends'
+}
+
+test_claude_composer_box_family_boundary() (
+  # shellcheck source=/dev/null
+  . "$ROOT/bin/fm-composer-lib.sh"
+  local_tail=$'transcript\n╭───────────────────────────╮\n│ ❯                         │\n╰───────────────────────────╯'
+  [ "$(fm_composer_claude_top_row "$local_tail")" = 2 ] || fail 'rounded composer did not report its opening row'
+  for local_tail in \
+    $'transcript\n┌───────────────────────────┐\n│ ❯                         │\n└───────────────────────────┘' \
+    $'transcript\n┏━━━━━━━━━━━━━━━━━━━━━━━━━━━┓\n┃ ❯                         ┃\n┗━━━━━━━━━━━━━━━━━━━━━━━━━━━┛' \
+    $'transcript\n╔═══════════════════════════╗\n║ ❯                         ║\n╚═══════════════════════════╝' \
+    $'transcript\n+---------------------------+\n| ❯                         |\n+---------------------------+'; do
+    if fm_composer_claude_top_row "$local_tail"; then
+      fail "unsupported box reported a Claude composer boundary: $local_tail"
+    fi
+  done
+  pass 'only the rounded box family can bound the Claude composer scan'
+)
+
+test_native_safeguard_hold_survives_digest_failure() {
+  local state gen fakebin identity message out
+  state=$(new_state_dir failed-safeguard-digest)
+  gen=$("$EV" arm "$state" t1) || fail 'arm failed'
+  fakebin=${state%/*}/bin
+  mkdir -p "$fakebin"
+  printf '#!/bin/sh\nexit 1\n' > "$fakebin/shasum"
+  chmod +x "$fakebin/shasum"
+  identity='{"session_id":"fecb5854-1922-4a66-ab21-cf24cd4552ca","prompt_id":"ff3efde5-3ae4-4890-994e-7a317de3af61"}'
+  jq -c '. + {hook_event_name:"UserPromptSubmit"}' <<< "$identity" | \
+    "$EV" apply "$state" t1 busy --gen "$gen" --source claude-hook --event user-prompt-submit --claude-turn-hook \
+    || fail 'submit replay failed'
+  message="API Error: Claude can't help with this. Start a new session to continue. https://www.anthropic.com/legal/aup"
+  if out=$(jq -c --arg message "$message" '. + {hook_event_name:"StopFailure",last_assistant_message:$message}' <<< "$identity" | \
+      PATH="$fakebin:$PATH" "$EV" apply "$state" t1 idle --gen "$gen" --source claude-hook --event stop-failure --claude-turn-hook 2>&1); then
+    fail 'formatting failure was not reported'
+  fi
+  case "$out" in *'could not format safeguard decision'*) ;; *) fail "missing formatting diagnostic: $out" ;; esac
+  out=$(fm_busy_classify tmux w1 claude t1 "$state" '')
+  [ "$out" = 'unknown safeguard-pause' ] && [ ! -e "$state/t1.status" ] \
+    || fail 'formatting failure lost the native hold or published a decision'
+  pass 'a refusal retains its native hold when decision formatting fails'
 }
 
 test_arm_seeds_busy_spawn() {
@@ -953,6 +1030,8 @@ test_progress_is_generation_bound_and_not_semantic_state
 test_turn_ended_notification_is_generation_bound
 
 test_safeguard_pause_beats_retained_busy
+test_claude_composer_box_family_boundary
+test_native_safeguard_hold_survives_digest_failure
 test_arm_seeds_busy_spawn
 test_apply_advances_seq_and_source
 test_conditional_apply_checks_sequence_under_writer_lock

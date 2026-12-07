@@ -380,6 +380,7 @@ fm_backend_hc_send_text_submit() {  # <target> <text> <retries> <enter-sleep> <s
   fm_backend_hc_target_ready "$target" "$expected" || { printf 'send-failed'; return 0; }
   wait_secs=$(awk -v r="$retries" -v s="$sleep_s" 'BEGIN { v = r * s; if (v < 1) v = 1; printf "%d", (v == int(v) ? v : int(v) + 1) }' 2>/dev/null)
   case "$wait_secs" in ''|*[!0-9]*|0) wait_secs=1 ;; esac
+  fm_composer_submit_held && return 4
   out=$(fm_backend_hc_cli "$FM_BACKEND_HC_SESSION" send --json "$FM_BACKEND_HC_ADDRESS" \
     --wait --timeout "$wait_secs" -- "$text" 2>&1)
   rc=$?
@@ -395,7 +396,7 @@ fm_backend_hc_send_text_submit() {  # <target> <text> <retries> <enter-sleep> <s
   started=$(printf '%s' "$out" | jq -r '.started // empty' 2>/dev/null)
   wait_status=$(printf '%s' "$out" | jq -r '.wait.status // empty' 2>/dev/null)
   if [ "$started" = true ] || [ "$wait_status" = working ]; then
-    printf 'empty'
+    fm_composer_submit_started
     return 0
   fi
   [ "$settle" = 0 ] || sleep "$settle"

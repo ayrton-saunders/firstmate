@@ -62,6 +62,12 @@
 # Fire-and-forget retries remain outside escalation. A positively
 # dead or missing endpoint skips delivery and the ladder and escalates directly.
 # This library owns the schedule, durable budgets, and escalation marker.
+# A Claude safeguard deferral is not a spent ring attempt and does not escalate
+# for an unread instruction.
+# Automatic submit checks before typing and before each Enter, or once before
+# hc's combined paste-and-submit command and again before any separate retry.
+# Those checks are not atomic with input: a refusal can arrive between them,
+# including inside hc's combined command.
 # If delivery-attempt or busy-deferral bookkeeping fails while the record remains unhandled,
 # the caller surfaces that failure instead of retrying silently; a concurrently
 # removed inbox is a quiet no-op. Escalation deliberately queues the wake before
@@ -74,10 +80,10 @@
 # fm-send's ring at enqueue did not land
 # (fm_task_inbox_ring returned 1 or 2) it marks the record, and one grace later
 # the due action is `retry`: once the worker has no open decision of its own,
-# the watcher rings once more and spends the mark
-# whatever the result, so the record never rings a third time and never
-# escalates. A waiting worker does not poll its inbox (bin/fm-brief.sh), so
-# without this retry the record could sit unread until a checkpoint. A pending ordinary record's
+# the watcher rings once more and spends the mark, so the record never rings
+# a third time and never escalates.
+# A waiting worker does not poll its inbox (bin/fm-brief.sh), so without this
+# retry the record could sit unread until a checkpoint. A pending ordinary record's
 # ladder rings the same inbox, so the retry waits behind it, and an
 # acknowledged record drops its mark. The remote steer leg has no watcher
 # ladder and owes no retry.
@@ -95,13 +101,17 @@
 #   FM_TASK_INBOX_BUSY_MAX     default 2; consecutive busy-deferred due polls before escalation
 
 _FM_TASK_INBOX_LIB_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-# Both dependencies are canonical lint roots in their own right. Keep them as
+# These dependencies are canonical lint roots in their own right. Keep them as
 # analysis boundaries here so ShellCheck's external-source traversal does not
 # recursively duplicate the full backend graph for every inbox consumer.
 # shellcheck source=/dev/null
 . "$_FM_TASK_INBOX_LIB_DIR/fm-wake-lib.sh"
 # shellcheck source=/dev/null
 . "$_FM_TASK_INBOX_LIB_DIR/fm-backend.sh"
+# shellcheck source=/dev/null
+. "$_FM_TASK_INBOX_LIB_DIR/fm-busy-lib.sh"
+# shellcheck source=/dev/null
+. "$_FM_TASK_INBOX_LIB_DIR/fm-composer-lib.sh"
 
 FM_TASK_INBOX_SCHEMA='fm-task-inbox.v1'
 FM_TASK_INBOX_GRACE_DEFAULT=90
@@ -373,13 +383,45 @@ fm_task_inbox_doorbell_line() {  # <record-path>
     "$quoted"
 }
 
+_fm_task_inbox_safeguard_context() {  # <backend> <record-path>
+  local dir=${2%/*} state task harness
+  case "$dir" in */*.inbox) ;; *) return 1 ;; esac
+  state=${dir%/*}
+  task=${dir##*/}; task=${task%.inbox}
+  case "$task" in ''|*[!A-Za-z0-9._-]*) return 1 ;; esac
+  harness=$(fm_meta_get "$state/$task.meta" harness)
+  fm_busy_safeguard_adapter "$1" "$harness" "$task" "$state" || return 1
+  printf '%s\n%s\n%s' "$harness" "$task" "$state"
+}
+
+_FM_TASK_INBOX_SAFEGUARD_CAPTURE_LINES=40
+
+fm_task_inbox_safeguard_held() {  # <backend> <target> <record-path> [expected-label] [pane-tail]
+  local context harness task state tail
+  context=$(_fm_task_inbox_safeguard_context "$1" "$3") || return 1
+  { read -r harness; read -r task; IFS= read -r state; } <<< "$context"
+  if [ "$#" -ge 5 ]; then
+    tail=$5
+  else
+    if fm_busy_safeguard_stopped "$1" "$harness" "$task" "$state" ''; then return 0; fi
+    tail=$(fm_backend_capture "$1" "$2" "$_FM_TASK_INBOX_SAFEGUARD_CAPTURE_LINES" "${4:-}" 2>/dev/null) || tail=
+  fi
+  fm_busy_safeguard_stopped "$1" "$harness" "$task" "$state" "$tail"
+}
+
+_fm_task_inbox_submit_held() {
+  fm_task_inbox_safeguard_held "$inbox_backend" "$inbox_target" "$inbox_rec" "$inbox_label"
+}
+
 # Ring the doorbell, best-effort: one endpoint-liveness pre-check, one advisory
 # composer pre-check, then the backend's submit machinery with a minimal retry
-# budget, verdict discarded.
+# budget. Only an explicit ring can report a verified start, and that is not
+# acknowledgement of the inbox record.
 # Returns 0 rang, 1 skipped because the composer PROVENLY holds pending text
 # other than our own doorbell (the watcher re-rings later), 2 the backend send
 # failed, 3 skipped because the endpoint is positively dead or missing (nothing
-# typed; recovery owns the record). No return value is delivery proof; the
+# typed; recovery owns the record), 4 automatic delivery deferred on a model
+# safeguard stop (no attempt spent). No return value is delivery proof; the
 # acknowledgement move is the only delivery signal.
 # The skip is deliberately narrow: only an exact `pending` verdict can defer,
 # because there our Enter could submit someone's real half-typed content.
@@ -391,8 +433,11 @@ fm_task_inbox_doorbell_line() {  # <record-path>
 # whose Enter never landed, so on an agent not reported busy it is submitted
 # rather than skipped; skipping it would block every later ring. On both paths
 # a lost first Enter gets one confirmed retry.
-fm_task_inbox_ring() {  # <backend> <target> <record-path> [expected-label]
-  local backend=$1 target=$2 rec=$3 label=${4:-} line cstate verdict
+fm_task_inbox_ring() {  # <backend> <target> <record-path> [expected-label] [explicit]
+  local backend=$1 target=$2 rec=$3 label=${4:-} delivery=${5-} line cstate verdict rc=0
+  local inbox_backend=$1 inbox_target=$2 inbox_rec=$3 inbox_label=${4:-} FM_COMPOSER_SUBMIT_HOLD=
+  case $#:$delivery in 3:|4:|5:explicit) ;; *) return 2 ;; esac
+  case "${rec%/*}" in */*.inbox) ;; *) return 2 ;; esac
   case "$(fm_backend_agent_state "$backend" "$target" 2>/dev/null || true)" in
     dead|missing) return 3 ;;
   esac
@@ -400,15 +445,37 @@ fm_task_inbox_ring() {  # <backend> <target> <record-path> [expected-label]
     return 2
   fi
   cstate=$(fm_backend_composer_state "$backend" "$target" "$label" 2>/dev/null) || cstate=unknown
+  if [ -z "$delivery" ] && _fm_task_inbox_safeguard_context "$backend" "$rec" >/dev/null; then
+    # Dynamically scoped to fm_composer_submit_held across the backend callbacks.
+    # shellcheck disable=SC2034
+    FM_COMPOSER_SUBMIT_HOLD=1
+    _fm_task_inbox_submit_held && return 4
+  fi
   case "$cstate" in
     pending)
-      fm_task_inbox_composer_holds "$backend" "$target" "$line" "$label" \
-        && [ "$(fm_backend_busy_state "$backend" "$target" 2>/dev/null)" != busy ] \
-        || return 1
-      fm_backend_send_key "$backend" "$target" Enter "$label" >/dev/null 2>&1 || return 2
+      [ "$(fm_backend_busy_state "$backend" "$target" 2>/dev/null)" != busy ] \
+        || { fm_composer_submit_held && return 4; return 1; }
+      _fm_task_inbox_pending_owned || {
+        { [ "$?" = 4 ] || fm_composer_submit_held; } && return 4
+        return 1
+      }
+      case "$delivery:${FM_COMPOSER_REPORT_START:-0}:$backend" in
+        explicit:1:tmux|explicit:1:herdr|explicit:1:rex|explicit:1:tern)
+          verdict=$(fm_backend_send_text_submit "$backend" "$target" "$line" 2 0.4 0 "$label" \
+            pending-doorbell 2>/dev/null) || rc=$?
+          [ "$rc" = 0 ] && [ "$verdict" != send-failed ] || return 2
+          [ "$verdict" != started ] || printf 'started'
+          return 0 ;;
+      esac
+      fm_backend_send_key "$backend" "$target" Enter "$label" >/dev/null 2>&1 \
+        || { fm_composer_submit_held && return 4; return 2; }
       sleep 0.3
-      fm_task_inbox_composer_holds "$backend" "$target" "$line" "$label" || return 0
-      fm_backend_send_key "$backend" "$target" Enter "$label" >/dev/null 2>&1 || return 2
+      _fm_task_inbox_pending_owned || {
+        { [ "$?" = 4 ] || fm_composer_submit_held; } && return 4
+        return 0
+      }
+      fm_backend_send_key "$backend" "$target" Enter "$label" >/dev/null 2>&1 \
+        || { fm_composer_submit_held && return 4; return 2; }
       return 0
       ;;
   esac
@@ -416,22 +483,26 @@ fm_task_inbox_ring() {  # <backend> <target> <record-path> [expected-label]
   # steps, so an agent exiting after the liveness check could leave a bare
   # shell only a suffix; the `: ` prefix protects complete lines only. Do not
   # add process-bound atomic delivery here unless an incident reopens this.
-  if ! verdict=$(fm_backend_send_text_submit "$backend" "$target" "$line" 2 0.4 0.3 "$label" 2>/dev/null); then
-    return 2
-  fi
-  # The verdict is read only to report a failed keystroke; every other value
-  # (empty, pending, unknown, ...) is deliberately ignored, never proof.
-  [ "$verdict" != send-failed ] || return 2
+  verdict=$(fm_backend_send_text_submit "$backend" "$target" "$line" 2 0.4 0.3 "$label" 2>/dev/null) || rc=$?
+  [ "$rc" != 4 ] || return 4
+  [ "$rc" = 0 ] && [ "$verdict" != send-failed ] \
+    || { fm_composer_submit_held && return 4; return 2; }
+  # Report an explicit verified start, which does not acknowledge the inbox record.
+  [ "$delivery:$verdict" != explicit:started ] || printf 'started'
   return 0
 }
 
-# Whether the composer's content, ignoring line wrapping, is exactly <line>.
-fm_task_inbox_composer_holds() {  # <backend> <target> <line> [expected-label]
-  local cap held
-  fm_backend_source "$1" || return 1
-  cap=$(fm_backend_capture "$1" "$2" "$FM_COMPOSER_CAPTURE_LINES" "${4:-}" 2>/dev/null) || return 1
+_fm_task_inbox_pending_owned() {
+  local cap held lines=$FM_COMPOSER_CAPTURE_LINES
+  [ "${FM_COMPOSER_SUBMIT_HOLD:-0}" != 1 ] || lines=$_FM_TASK_INBOX_SAFEGUARD_CAPTURE_LINES
+  fm_backend_source "$inbox_backend" || return 1
+  cap=$(fm_backend_capture "$inbox_backend" "$inbox_target" "$lines" "$inbox_label" 2>/dev/null) || return 1
+  if [ "${FM_COMPOSER_SUBMIT_HOLD:-0}" = 1 ] &&
+     fm_task_inbox_safeguard_held "$inbox_backend" "$inbox_target" "$inbox_rec" "$inbox_label" "$cap"; then
+    return 4
+  fi
   held=$(fm_composer_extract_selected_content styled=0 "$cap") || return 1
-  [ -n "$held" ] && [ "$(printf '%s' "$held" | tr -d '[:space:]')" = "$(printf '%s' "$3" | tr -d '[:space:]')" ]
+  [ -n "$held" ] && [ "$(printf '%s' "$held" | tr -d '[:space:]')" = "$(printf '%s' "$line" | tr -d '[:space:]')" ]
 }
 
 fm_task_inbox_is_fire_and_forget() {  # <record-path>

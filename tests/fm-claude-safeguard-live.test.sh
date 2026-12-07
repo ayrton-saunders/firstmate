@@ -2,8 +2,8 @@
 # Token-free vendor-rendering guard: the installed Claude Code receives a
 # synthetic refusal from loopback for 'say hi'. No login or model call occurs.
 # Other harnesses have no verified safeguard banner and are not classified.
-# The CLI runs in print mode and an interactive private tmux server, never a
-# shared server. Its own rendered error prefix must survive pane classification.
+# The CLI runs interactively in a private tmux server, never a shared server.
+# Its own rendered error prefix must survive pane classification.
 # FM_CLAUDE_SAFEGUARD_LIVE=1 (or FM_LIVE=1) requires Claude, python3, and tmux;
 # =0 skips. A changed Claude renderer fails with its version, never silently.
 set -eu
@@ -12,8 +12,6 @@ set -eu
 fm_live_gate default-on FM_CLAUDE_SAFEGUARD_LIVE claude python3 tmux
 # shellcheck source=bin/fm-busy-lib.sh
 . "$ROOT/bin/fm-busy-lib.sh"
-# shellcheck source=bin/fm-timeout-lib.sh
-. "$ROOT/bin/fm-timeout-lib.sh"
 TMP_ROOT=$(fm_test_tmproot fm-s) || fail 'cannot allocate fixture scratch'
 version=$(claude --version 2>/dev/null | head -n 1)
 server_pid=''
@@ -43,25 +41,6 @@ for category in cyber none; do
   done
   [ -s "$TMP_ROOT/$category.port" ] || fail "Claude $version: loopback refusal server did not start"
   port=$(cat "$TMP_ROOT/$category.port")
-  rc=0
-  (
-    cd "$TMP_ROOT" || exit 1
-    fm_run_timed 40 env -i PATH="$PATH" HOME="$TMP_ROOT/home-$category" TERM=dumb \
-      CLAUDE_CONFIG_DIR="$TMP_ROOT/config-$category" \
-      ANTHROPIC_API_KEY=sk-ant-synthetic-loopback-only \
-      ANTHROPIC_BASE_URL="http://127.0.0.1:$port" \
-      DISABLE_AUTOUPDATER=1 CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1 \
-      claude -p 'say hi' --model claude-sonnet-4-6 --max-turns 1 \
-        --setting-sources '' --strict-mcp-config
-  ) > "$TMP_ROOT/$category.out" 2> "$TMP_ROOT/$category.err" || rc=$?
-  [ "$rc" = 1 ] || fail "Claude $version: expected terminal refusal exit 1, got $rc ($category)"
-  rendered=$(cat "$TMP_ROOT/$category.out")
-  fm_busy_safeguard_pause claude "$rendered" \
-    || fail "Claude $version: unrecognized $category refusal rendering: $rendered"
-  # Each independent vendor recovery form must work without the other one.
-  printf '%s\n' "$rendered" | grep -q '^API Error:' \
-    || fail "Claude $version: refusal was not emitted as an API error"
-  pass "Claude Code $version: $category refusal renders a recognized terminal safeguard stop"
   # Pre-approve only this disposable test directory and the synthetic key, so
   # onboarding cannot mask the vendor refusal. Nothing reads a real account.
   python3 -I - "$TMP_ROOT" "$category" <<'PY'

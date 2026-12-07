@@ -21,12 +21,9 @@
 #   signal: <file>...      status/turn-end signals, surfaced when a listed status
 #                          span has a captain-relevant event OR a no-verb signal lacks
 #                          positive execution evidence, unless afk is active
-#   stale: <window>        a stable verified model refusal instead opens a keyed
-#                          model-safeguard decision and surfaces once per visible
-#                          stop and busy generation, in every posture. The shared
-#                          fm_busy_safeguard_pause matcher owns vendor signatures;
-#                          no retry or relaunch is attempted. Other provably-working
-#                          stale panes are absorbed (with a wedge
+#   stale: <window>        a Claude safeguard stop is parked, not escalated as a
+#                          wedge. Its native hook publishes a keyed status signal.
+#                          Provably-working stale panes are absorbed (with a wedge
 #                          timer) regardless of what the status log says - an active
 #                          run-step or busy pane outranks even a captain-relevant log
 #                          line, since the crew's own log gets no new entry once
@@ -547,14 +544,14 @@ hash_pane() {
 # busy fallbacks and the launch-prompt backstop that keeps a launch pinned at
 # its fm-spawn seed from reading as provably working.
 window_is_busy() {  # <window> <tail40>
-  local w=$1 tail40=$2 task meta verdict
+  local w=$1 tail40=$2 scope=${3:-} task meta verdict
   task=$(window_to_task "$w" "$STATE")
   meta="$STATE/$task.meta"
   if [ -n "$task" ] && [ -f "$meta" ]; then
-    verdict=$(fm_busy_classify_meta "$meta" "$task" "$STATE" "$tail40")
+    verdict=$(fm_busy_classify_meta "$meta" "$task" "$STATE" "$tail40" "$scope")
   else
     verdict=$(fm_busy_classify "$(window_backend "$w")" "$w" "$(window_harness "$w")" \
-      "${task:-unknown}" "$STATE" "$tail40")
+      "${task:-unknown}" "$STATE" "$tail40" "$scope")
   fi
   case "$verdict" in
     busy\ *) return 0 ;;
@@ -704,6 +701,7 @@ inbox_steer_check() {  # <window> <task>
       ring_rc=0
       FM_COMPOSER_HARNESS=$(window_harness "$w") \
         fm_task_inbox_ring "$backend" "$w" "$rec" "$(window_label "$w")" || ring_rc=$?
+      [ "$ring_rc" -ne 4 ] || return 0
       if [ "$ring_rc" -eq 3 ]; then
         inbox_steer_escalate_unavailable "$w" "$task" "$rec"
         return 0
@@ -733,6 +731,8 @@ inbox_steer_check() {  # <window> <task>
       triage_log "steer-inbox retry ring: $task ${rec##*/} result=$ring_rc"
       ;;
     escalate)
+      FM_COMPOSER_HARNESS=$(window_harness "$w") \
+        fm_task_inbox_safeguard_held "$backend" "$w" "$rec" "$(window_label "$w")" && return 0
       reason=${reason:-"stale: $w (unread firstmate instruction: $rec still unhandled after $count doorbell delivery attempts with an idle pane; inspect the worker)"}
       if [ ! -d "${rec%/*}" ] || [ ! -f "$rec" ]; then
         fm_task_inbox_due_action "$STATE" "$task" >/dev/null || true
@@ -815,7 +815,7 @@ signal_turnend_panes_churned() {  # <file> ...
     base=${f##*/}
     case "$base" in
       *.status)     return 1 ;;
-      *.turn-ended) task=${base%.turn-ended}; kind=turn-ended ;;
+      *.turn-ended) task=${base%.turn-ended}; kind='turn-ended' ;;
       *)            return 1 ;;
     esac
     [ -n "$task" ] || return 1
@@ -1017,7 +1017,7 @@ secondmate_in_active_turn() {  # <window> <idle>
   [ "$idle" -lt "$BUSY_TURN_MAX_SECS" ] || return 1
   watcher_capture "$(window_backend "$w")" "$w" 40 "$(window_label "$w")" || return 1
   tail40=$WATCHER_CAPTURE
-  window_is_busy "$w" "$tail40"
+  window_is_busy "$w" "$tail40" secondmate-drain
 }
 
 # Set SECONDMATE_BUSY_CLASS to the first token of the semantic busy
@@ -1036,7 +1036,7 @@ secondmate_busy_class() {  # <window>
   fi
   watcher_capture "$(window_backend "$w")" "$w" 40 "$(window_label "$w")" || return 0
   tail40=$WATCHER_CAPTURE
-  verdict=$(fm_busy_classify_meta "$meta" "$task" "$STATE" "$tail40")
+  verdict=$(fm_busy_classify_meta "$meta" "$task" "$STATE" "$tail40" secondmate-drain)
   SECONDMATE_BUSY_CLASS=${verdict%% *}
 }
 
@@ -4798,36 +4798,11 @@ EOF
     ewf="$STATE/.wedge-escalations-$key"
     pf="$STATE/.paused-$key"   # flag: this key's stale is using the bounded pause cadence
     prev=$(cat "$hf" 2>/dev/null || true)
-    # A stable vendor refusal is a stopped turn, even if its lifecycle record
-    # still says busy. Keep one durable decision and one notification per
-    # visible stop episode, independent of incidental pane hash changes. Queue
-    # before recording suppression so interruption cannot lose the notification.
-    if fm_busy_safeguard_pause "$(window_harness "$w")" "$tail40"; then
-      safeguard_scope="$task:$(cat "$STATE/$task.busy-gen" 2>/dev/null || true)"
-      if [ "$(cat "$STATE/.safeguard-$key" 2>/dev/null || true)" != "$safeguard_scope" ]; then
-        if [ "$h" != "$prev" ]; then
-          printf '%s' "$h" > "$hf"
-          printf '1\n' > "$cf"
-          continue
-        fi
-        safeguard_line="needs-decision [at=$(date +%s)] [key=model-safeguard-$task]: model safeguard stopped worker; decision required"
-        if ! status_open_decisions "$STATE/$task.status" | cut -f1 | grep -Fxq "model-safeguard-$task"; then
-          # The worker may not have emitted any status yet. Establish an
-          # empty log so the self-announced append can own its initial range
-          # rather than surfacing our own decision again on the next poll.
-          touch "$STATE/$task.status" || exit 1
-          safeguard_rc=0
-          fm_wake_status_append_self_announced "$STATE" "$STATE/$task.status" "$safeguard_line" || safeguard_rc=$?
-          [ "$safeguard_rc" -le 1 ] || exit 1
-        fi
-        safeguard_reason="stale: $w (model safeguard stopped worker; decision required)"
-        fm_wake_append stale "$w" "$safeguard_reason" || exit 1
-        printf '%s\n' "$safeguard_scope" > "$STATE/.safeguard-$key" || exit 1
-        wake "$safeguard_reason"
-      fi
+    # Pane evidence can park a worker but cannot identify its turn. Its native
+    # StopFailure hook is the only producer of the decision-owned status signal.
+    if fm_busy_safeguard_stopped "$(window_backend "$w")" "$(window_harness "$w")" "$task" "$STATE" "$tail40"; then
       continue
     fi
-    rm -f "$STATE/.safeguard-$key"
     # Busy match: a backend's native semantic state when available (herdr, rex), else
     # the last 6 non-blank lines only (the TUI footer area, where every verified
     # harness renders its busy indicator) so busy-looking strings in displayed

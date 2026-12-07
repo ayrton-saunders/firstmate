@@ -68,8 +68,9 @@
 # Classification (fm_busy_classify): busy | idle | unknown | dead, always
 # with the producing source as the second token. Precedence:
 #   1. dead endpoint (fm_busy_classify_live only) -> dead endpoint-gone;
-#      otherwise a verified terminal model refusal in the supplied capture
-#      outranks every busy source below -> unknown safeguard-pause
+#      otherwise fm_busy_safeguard_stopped outranks every busy source below
+#      -> unknown safeguard-pause. Secondmate drain keeps its legacy pane
+#      matcher rather than consuming the worker safeguard verdict.
 #   2. a t3code task: the T3 server's busy, idle, or unknown verdict
 #      (the provider reports it for claude and codex alike, and no
 #      shell sits in front of the agent)
@@ -1131,13 +1132,26 @@ fm_busy_launch_prompt_parked() {  # <harness>
   esac
 }
 
-# fm_busy_safeguard_pause: a terminal Claude refusal banner, not prose about
-# safeguards. The API-error heading and vendor recovery URL are independent
-# rendered signals; neither alone establishes a stop. Claude's automatic retry
-# notice deliberately does not match. A later user/assistant turn cancels an
-# older banner still visible in scrollback. Refresh vendor evidence with
-# tests/fm-claude-safeguard-live.test.sh; other harnesses have no verified banner.
+# Claude Code stop evidence. Only a native, generation-bound StopFailure can
+# open a keyed decision. The pane fallback can park a worker and protect its
+# inbox, but cannot assign the error to a turn or open a decision. Truncated
+# fences and ambiguous wrapped URL boundaries can cause missed or brief holds:
+# don't treat a bare fence as a proven close or a row break as a URL terminator
+# when the next row could extend the link.
 fm_busy_safeguard_pause() {  # <harness> <pane-tail>
+  case "$1" in claude|claude-*) ;; *) return 1 ;; esac
+  local boundary=
+  _fm_busy_claude_refusal heading "$2" || return 1
+  if ! declare -F fm_composer_claude_top_row >/dev/null; then
+    # The composer library is linted as its own root.
+    # shellcheck source=/dev/null
+    . "${BASH_SOURCE[0]%/*}/fm-composer-lib.sh"
+  fi
+  boundary=$(fm_composer_claude_top_row "$2") || boundary=
+  _fm_busy_claude_refusal pane "$2" "$boundary"
+}
+
+fm_busy_secondmate_safeguard_pause() {
   case "$1" in claude|claude-*) ;; *) return 1 ;; esac
   printf '%s\n' "$2" | awk '
     BEGIN { esc = sprintf("%c", 27) }
@@ -1177,6 +1191,125 @@ fm_busy_safeguard_pause() {  # <harness> <pane-tail>
   '
 }
 
+fm_busy_claude_failure_refusal() {  # <StopFailure.last_assistant_message>
+  _fm_busy_claude_refusal hook "$1"
+}
+
+_fm_busy_claude_refusal() {  # <pane|hook> <text>
+  printf '%s\n' "$2" | awk -v mode="$1" -v boundary="${3:-}" '
+    # Allow renderer line breaks inside the exact URL, never same-row spaces.
+    function wrapped_url(url,    i,c,re) {
+      for (i = 1; i <= length(url); i++) {
+        c = substr(url,i,1)
+        if (i > 1 && mode == "pane") re = re "(\n[ \t]*)?"
+        re = re (c == "." ? "[.]" : c)
+      }
+      return "(^|[[:space:]])" re
+    }
+    function pane_heading(row) {
+      return row ~ /^ ? ?⏺[[:space:]]+API Error: /
+    }
+    function exact_url(text, re,    rest) {
+      if (!match(text, re)) return 0
+      rest = substr(text, RSTART + RLENGTH)
+      sub(/^[.]/, "", rest)
+      return rest ~ /^($|[[:space:]])/ && !(mode == "pane" && rest ~ /^[ \t]*\n[ \t]*[^ \t\n]/)
+    }
+    function refusal(text,    words) {
+      words = text
+      gsub(/[[:space:]]/, "", words)
+      return (words ~ /^APIError:[A-Za-z0-9._-]+\047ssafeguardsflaggedthismessage[.(]/ && exact_url(text, cyber)) ||
+             (words ~ /^APIError:[A-Za-z0-9._-]+can\047thelpwiththis\.Startanewsessiontocontinue\./ && exact_url(text, aup))
+    }
+    BEGIN {
+      esc = sprintf("%c", 27)
+      cyber = wrapped_url("https://support.claude.com/en/articles/14604842-real-time-cyber-safeguards-on-claude")
+      aup = wrapped_url("https://www.anthropic.com/legal/aup")
+    }
+    {
+      gsub(esc "\\[[0-?]*[ -/]*[@-~]", "")
+      sub(/\r$/, "")
+      if (mode == "heading") {
+        if (pane_heading($0)) { found = 1; exit }
+      } else rows[NR] = $0
+    }
+    END {
+      if (mode == "heading") exit !found
+      if (mode == "hook") {
+        if (rows[1] !~ /^API Error: /) exit 1
+        for (i = 1; i <= NR; i++) banner = banner (i == 1 ? "" : "\n") rows[i]
+        exit !refusal(banner)
+      }
+      end = boundary ? boundary - 1 : NR
+      for (i = 1; i <= end; i++) {
+        row = rows[i]
+        prompt = (row ~ /^ ? ?❯[[:space:]]+[^[:space:]]/)
+        fence_row = row
+        if (prompt && !fence) sub(/^ ? ?❯[[:space:]]+/, "", fence_row)
+        sub(/^[[:space:]]*/, "", fence_row)
+        if (match(fence_row, /^(```+|~~~+)/)) {
+          ch = substr(fence_row, 1, 1)
+          bare = (substr(fence_row, RLENGTH + 1) ~ /^[[:space:]]*$/)
+          if (!fence) { fence = RLENGTH; fence_char = ch }
+          else if (ch == fence_char && RLENGTH >= fence && bare) fence = 0
+          banner = ""
+          refused = 0
+          continue
+        }
+        if (fence) continue
+        if (row ~ /^ ? ?(●|⏺|❯)[[:space:]]+[^[:space:]]/ ||
+            row ~ /safeguards stopped the response above .*continuing once with that noted/) {
+          banner = ""
+          refused = 0
+        }
+        if (pane_heading(row)) {
+          sub(/^ ? ?⏺[[:space:]]+/, "", row)
+          banner = row
+        } else if (row ~ /^[[:space:]]*$/ || row ~ /^[[:space:]]*───/ ||
+                   row ~ /^ +● (low|medium|high|max) · \/effort[[:space:]]*$/ || row ~ /^ ? ?❯[[:space:] ]*$/) {
+          banner = ""
+        } else if (banner != "") {
+          banner = banner "\n" row
+        }
+        if (banner != "") refused = refusal(banner)
+      }
+      exit !refused
+    }
+  '
+}
+
+# <id>.claude-turn: v2 GEN CANDIDATE pending|settled HOLD. fm-busy-event.sh
+# owns writes under the busy lock; arm and retire remove the record.
+fm_busy_claude_turn_read() {  # <state-dir> <id>
+  local file="$1/$2.claude-turn" version gen turn phase hold extra
+  [ -f "$file" ] && [ ! -L "$file" ] || return 1
+  read -r version gen turn phase hold extra < "$file" || return 1
+  [ "$version" = v2 ] && [ -n "$hold" ] && [ -z "$extra" ] && [ "$gen" = "$(fm_busy_current_gen "$1" "$2")" ] || return 1
+  case "$phase" in pending|settled) ;; *) return 1 ;; esac
+  [ "$hold" = - ] || [[ "$hold" =~ ^[0-9a-f-]{36}\.[0-9a-f-]{36}$ ]] || hold=-
+  printf '%s %s %s\n' "$turn" "$phase" "$hold"
+}
+
+fm_busy_claude_safeguard_key() {  # <generation> <turn>
+  local digest
+  digest=$(printf '%s\n' "$1" "$2" | fm_role_sha256_stdin) || return 1
+  [[ "$digest" =~ ^[0-9a-f]{64}$ ]] || return 1
+  printf 'model-safeguard-%s' "$digest"
+}
+
+fm_busy_safeguard_adapter() {  # <backend> <harness> <id> <state-dir>
+  [ "$1" != t3code ] || return 1
+  case "$2" in claude|claude-*) ;; *) return 1 ;; esac
+  [ ! -f "$4/$3.meta" ] || [ "$(fm_meta_get "$4/$3.meta" kind)" != secondmate ]
+}
+
+fm_busy_safeguard_stopped() {  # <backend> <harness> <id> <state-dir> <pane-tail>
+  local turn
+  fm_busy_safeguard_adapter "$1" "$2" "$3" "$4" || return 1
+  if turn=$(fm_busy_claude_turn_read "$4" "$3") && [ "${turn##* }" != - ]; then return 0; fi
+  [ -n "$5" ] && fm_busy_safeguard_pause "$2" "$5"
+}
+
 # fm_busy_classify: semantic classification for a task whose endpoint the
 # caller has already established as present. Prints "<verdict> <source>":
 # busy|idle|unknown plus the producing source (see header). Never probes
@@ -1188,8 +1321,9 @@ fm_busy_safeguard_pause() {  # <harness> <pane-tail>
 fm_busy_classify() {  # <backend> <target> <harness> <id> <state-dir> [tail40]
   local backend=$1 target=$2 harness=$3 id=$4 state=$5 tail40=${6-}
   local out rc r_state r_source native log
-  # A rendered terminal refusal outranks even a retained busy lifecycle record.
-  if [ -n "$tail40" ] && fm_busy_safeguard_pause "$harness" "$tail40"; then
+  # A native or visible refusal outranks even a retained busy lifecycle record.
+  if { [ "${7:-}" = secondmate-drain ] && fm_busy_secondmate_safeguard_pause "$harness" "$tail40"; } ||
+      { [ "${7:-}" != secondmate-drain ] && fm_busy_safeguard_stopped "$backend" "$harness" "$id" "$state" "$tail40"; }; then
     printf 'unknown safeguard-pause'
     return 0
   fi
@@ -1393,7 +1527,7 @@ fm_busy_classify_meta() {  # <meta-file> <id> <state-dir> [tail40]
     printf 'unknown no-target'
     return 0
   fi
-  fm_busy_classify "$backend" "$target" "$harness" "$id" "$state" "$tail40"
+  fm_busy_classify "$backend" "$target" "$harness" "$id" "$state" "$tail40" "${5:-}"
 }
 
 # fm_busy_is_busy: boolean activity guard. T3 native uncertainty returns 0

@@ -913,6 +913,22 @@ fm_send_feed_resolved_holds() { # <answer-text>
 # send implementation. A failed backend send is still surfaced below as a hard
 # error with the attempted resolution attached.
 
+fm_send_native_hold() {
+  local gen turn
+  [ -n "$1" ] && fm_busy_safeguard_adapter "$TARGET_BACKEND" "$TARGET_HARNESS" "$1" "$STATE" || return 1
+  gen=$(fm_busy_current_gen "$STATE" "$1") || return 1
+  turn=$(fm_busy_claude_turn_read "$STATE" "$1") || return 1
+  [ "${turn##* }" != - ] || return 1
+  printf '%s %s\n' "$gen" "${turn##* }"
+}
+
+fm_send_release_native_hold() {
+  local gen hold
+  [ -n "$2" ] || return 0
+  read -r gen hold <<< "$2"
+  "$SCRIPT_DIR/fm-busy-event.sh" release-claude-hold "$STATE" "$1" --gen "$gen" <<< "$hold" || true
+}
+
 if [ "${1:-}" = "--key" ]; then
   [ -z "$FIRE_AND_FORGET_ID" ] ||
     {
@@ -1280,7 +1296,14 @@ else
     # because the watcher owns loss detection from here, either through its
     # bounded re-ring ladder or direct unavailable-endpoint recovery.
     ring_rc=0
-    fm_task_inbox_ring "$TARGET_BACKEND" "$T" "$INBOX_RECORD" "$EXPECTED_LABEL" || ring_rc=$?
+    prior_hold=$(fm_send_native_hold "$INBOX_TASK_ID") || prior_hold=
+    report_start=0
+    [ -z "$prior_hold" ] || report_start=1
+    ring_verdict=$(FM_COMPOSER_REPORT_START="$report_start" \
+      fm_task_inbox_ring "$TARGET_BACKEND" "$T" "$INBOX_RECORD" "$EXPECTED_LABEL" explicit) || ring_rc=$?
+    if [ "$ring_rc:$ring_verdict" = 0:started ]; then
+      fm_send_release_native_hold "$INBOX_TASK_ID" "$prior_hold"
+    fi
     ring_retry="the watcher will re-ring"
     if [ -n "$FIRE_AND_FORGET_ID" ] \
       && [ -e "${FM_CONFIG_OVERRIDE:-$FM_HOME/config}/wait-no-turns" ]; then
@@ -1337,7 +1360,11 @@ else
   # block: remote text rides the inbox leg above, and remote --key exits
   # earlier.
   send_rc=0
-  if verdict=$(fm_backend_send_text_submit "$TARGET_BACKEND" "$T" "$MESSAGE" "$retries" "$sleep_s" "$settle" "$EXPECTED_LABEL"); then
+  prior_hold=$(fm_send_native_hold "${LEASE_GUARD_TASK:-}") || prior_hold=
+  report_start=0
+  [ -z "$prior_hold" ] || report_start=1
+  if verdict=$(FM_COMPOSER_REPORT_START="$report_start" \
+    fm_backend_send_text_submit "$TARGET_BACKEND" "$T" "$MESSAGE" "$retries" "$sleep_s" "$settle" "$EXPECTED_LABEL"); then
     :
   else
     send_rc=$?
@@ -1349,6 +1376,9 @@ else
     exit 1
   fi
   case "$verdict" in
+  started)
+    fm_send_release_native_hold "${LEASE_GUARD_TASK:-}" "$prior_hold"
+    ;;
   empty)
     ;;
   send-failed)

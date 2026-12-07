@@ -303,6 +303,9 @@ test_send_text_submit_confirms_through_send_wait() {
   log=$(grep $'\x1fsend\x1f' "$D/log")
   assert_contains "$log" $'--wait\x1f--timeout\x1f' "submit must confirm through send --wait"
   assert_contains "$log" $'\x1f--\x1fdeploy now' "the text must arrive after the -- delimiter"
+  printf '{"wait":{"status":"working"}}\n' > "$D/send.json"
+  out=$(hc_shell 'FM_COMPOSER_REPORT_START=1 fm_backend_hc_send_text_submit fmtest:t1 "deploy now" 3 0.4 0 fm-a1')
+  assert_equals "$out" started 'working without started:true is still native start evidence'
   printf '9\n' > "$D/send.exit"
   printf 'blocked\n' > "$D/send.kind"
   out=$(hc_shell 'fm_backend_hc_send_text_submit fmtest:t1 "deploy now" 3 0.4 0 fm-a1' 2>&1)

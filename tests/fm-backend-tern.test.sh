@@ -1186,6 +1186,61 @@ test_send_text_submit_counts_waiting_input_as_landed() {
   pass "fm_backend_tern_send_text_submit: waiting_input after Enter counts as a landed submit"
 }
 
+run_pending_submit() {
+  FM_BACKEND_TERN_SUBMIT_POLLS=2 FM_BACKEND_TERN_SUBMIT_MIN_SLEEP=0 \
+    run_tern "$1" '. "$0/bin/fm-task-inbox-lib.sh"
+      inbox_backend=tern inbox_target=$1 inbox_label= line="hello captain"
+      FM_COMPOSER_REPORT_START=1 fm_backend_send_text_submit tern "$1" "$line" 2 0.01 0 "" pending-doorbell' "$TARGET"
+}
+
+test_pending_submit_waits_for_native_waiting_input() {
+  local dir out
+  dir=$(new_case submit-pending-native-waiting)
+  ls_with_block "$dir" 1
+  capture_ok "$dir" 2 "$screen_pending"
+  ctl_pair "$dir" 3 idle
+  ls_with_block "$dir" 5
+  capture_ok "$dir" 6 "$screen_pending"
+  ls_with_block "$dir" 7
+  ctl_pair "$dir" 9 idle
+  ctl_pair "$dir" 11 waiting_input
+  out=$(run_pending_submit "$dir")
+  [ "$out" = started ] || fail "an owned pending turn that reached waiting_input within the confirmation window must report started, got '$out'"
+  assert_not_contains "$(<"$dir/log")" "${US}text${US}hello captain" 'the pending text must not be retyped'
+  assert_equals 1 "$(grep -c "${US}keys${US}enter" "$dir/log")" 'native confirmation needs only one Enter'
+  pass 'tern confirms a pending submit through the same bounded native proof as a fresh submit'
+}
+
+test_pending_submit_reports_failure_without_an_enter() {
+  local dir out
+  dir=$(new_case submit-pending-replaced)
+  ls_with_block "$dir" 1
+  capture_ok "$dir" 2 "$screen_pending"
+  ctl_pair "$dir" 3 idle
+  ls_with_block "$dir" 5
+  capture_ok "$dir" 6 "${screen_pending/hello captain/another draft}"
+  out=$(run_pending_submit "$dir")
+  assert_equals send-failed "$out" 'replaced draft before Enter must fail the ring'
+  assert_not_contains "$(<"$dir/log")" "${US}keys${US}enter" 'the replacement must not receive Enter'
+
+  dir=$(new_case submit-pending-keys-fail)
+  ls_with_block "$dir" 1
+  capture_ok "$dir" 2 "$screen_pending"
+  ctl_down "$dir" 3
+  ls_with_block "$dir" 4
+  capture_ok "$dir" 5 "$screen_pending"
+  ls_with_block "$dir" 6
+  printf '1\n' > "$dir/responses/7.exit"
+  ls_with_block "$dir" 8
+  capture_ok "$dir" 9 "$screen_pending"
+  ls_with_block "$dir" 10
+  printf '1\n' > "$dir/responses/11.exit"
+  out=$(run_pending_submit "$dir")
+  assert_equals send-failed "$out" 'two rejected Enters without native state must fail the ring'
+  assert_equals 2 "$(grep -c "${US}keys${US}enter" "$dir/log")" 'both failed Enter attempts must reach the transport'
+  pass 'tern pending submit fails on lost ownership or no accepted Enter'
+}
+
 test_send_text_submit_idle_agent_falls_through_to_composer_and_retries_enter_only() {
   local dir out
   dir=$(new_case submit-native-idle-pending)
@@ -1746,6 +1801,8 @@ test_dispatch_target_exists_routes_tern
 test_dispatch_send_key_capture_and_kill_route_tern
 test_send_text_submit_confirms_idle_to_working_transition
 test_send_text_submit_counts_waiting_input_as_landed
+test_pending_submit_waits_for_native_waiting_input
+test_pending_submit_reports_failure_without_an_enter
 test_send_text_submit_idle_agent_falls_through_to_composer_and_retries_enter_only
 test_send_text_submit_busy_agent_queued_enter_is_delivered
 test_send_text_submit_without_native_state_uses_the_composer_loop

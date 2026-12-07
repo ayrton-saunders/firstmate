@@ -2724,7 +2724,7 @@ test_no_run_safeguard_pause() {
   FM_FAKE_AXI_STATUS=''
   FM_FAKE_RUNS_LIST=''
   FM_FAKE_BUSY=1
-  FM_FAKE_BUSY_TEXT="API Error: Sonnet 4.6's safeguards flagged this message. Our intentionally broad safeguards allow us to deliver more capabilities faster, but can sometimes flag legitimate cybersecurity work. Learn more: https://support.claude.com/en/articles/14604842-real-time-cyber-safeguards-on-claude"
+  FM_FAKE_BUSY_TEXT="⏺ API Error: Sonnet 4.6's safeguards flagged this message. Our intentionally broad safeguards allow us to deliver more capabilities faster, but can sometimes flag legitimate cybersecurity work. Learn more: https://support.claude.com/en/articles/14604842-real-time-cyber-safeguards-on-claude"
   export FM_FAKE_BUSY_TEXT
   gen=$("$ROOT/bin/fm-busy-event.sh" arm "$d/state" refused)
   "$ROOT/bin/fm-busy-event.sh" apply "$d/state" refused busy --gen "$gen" \
@@ -2733,18 +2733,129 @@ test_no_run_safeguard_pause() {
   out=$(run_crew_state "$d" refused)
   assert_contains "$out" 'state: parked' 'a model safeguard stop needs a decision, not a working verdict'
   assert_contains "$out" 'source: pane' 'the observed safeguard stop is attributed to its pane'
-  assert_contains "$out" 'model safeguard stopped worker; decision required' 'the stopped-turn reason is explicit'
+  assert_contains "$out" 'model safeguard stopped worker; no keyed decision without native turn evidence' 'the pane-only coverage gap is explicit'
   # A persisted running validation record must not conceal this positive stop.
   FM_FAKE_AXI_STATUS="$(run_running fm/refused)"
   out=$(run_crew_state "$d" refused)
   assert_contains "$out" 'state: parked' 'a running run record cannot absorb a current model stop'
   assert_contains "$out" 'validating (running)' 'the underlying run evidence remains visible'
-  FM_FAKE_BUSY_TEXT+=$'\n● Continuing the review now.'
+  FM_FAKE_BUSY_TEXT='● Continuing the review now.'
   out=$(run_crew_state "$d" refused)
-  assert_contains "$out" 'state: working' 'a resumed turn cancels the historical refusal'
-  assert_contains "$out" 'source: run-step' 'a resumed turn restores run precedence'
+  assert_contains "$out" 'state: working' 'a pane-only stop is no longer reported after redraw'
+  assert_contains "$out" 'source: run-step' 'run precedence is restored without current stop evidence'
+  FM_FAKE_AXI_STATUS=''
+  FM_FAKE_BUSY=0
+  "$ROOT/bin/fm-busy-event.sh" apply "$d/state" refused idle --gen "$gen" --source claude-hook --event stop \
+    || fail 'could not record idle worker after redraw'
+  local safeguard_key digest_key
+  printf -v digest_key 'model-safeguard-%064d' 0
+  for safeguard_key in "$digest_key" model-safeguard-refused; do
+    {
+      printf 'needs-decision [key=model-safeguard-refused-review]: choose a review option\n'
+      printf 'needs-decision [key=%s]: model safeguard stopped worker; decision required\n' "$safeguard_key"
+    } > "$d/state/refused.status"
+    out=$(run_crew_state "$d" refused)
+    assert_contains "$out" 'state: parked' 'the earlier ordinary decision still parks an idle worker'
+    assert_contains "$out" 'choose a review option' "$safeguard_key cannot shadow the ordinary decision"
+    assert_not_contains "$out" 'safeguard stopped' "$safeguard_key is not current stop evidence"
+    printf 'resolved [key=model-safeguard-refused-review]: option chosen\n' >> "$d/state/refused.status"
+    out=$(run_crew_state "$d" refused)
+    assert_contains "$out" 'state: unknown' "$safeguard_key alone does not park a resumed idle worker"
+    {
+      printf 'working: reviewing the follow-up\n'
+      printf 'needs-decision [key=%s]: model safeguard stopped worker; decision required\n' "$safeguard_key"
+    } > "$d/state/refused.status"
+    out=$(run_crew_state "$d" refused)
+    assert_contains "$out" 'state: working' "$safeguard_key cannot shadow a normal declaration"
+    assert_contains "$out" 'reviewing the follow-up' 'the status fallback exposes the applicable declaration'
+    printf 'captain-held [key=%s]: tracked by captain-call-1\n' "$safeguard_key" >> "$d/state/refused.status"
+    out=$(run_crew_state "$d" refused)
+    assert_not_contains "$out" 'state: paused' 'a transfer without an active native hold does not change general state mapping'
+    assert_not_contains "$out" 'decision transferred to captain' 'a historical decision transfer is not current hold detail'
+  done
   unset FM_FAKE_BUSY_TEXT
   pass 'crew-state reports a safeguard-stopped worker as parked despite retained busy evidence'
+}
+
+test_no_run_native_safeguard_survives_capture_failure() {
+  reset_fakes
+  local d gen hook out backend target key
+  d=$(new_case safeguard-unreadable)
+  make_repo_on_branch "$d/wt" fm/held-unreadable
+  make_fakebin "$d" >/dev/null
+  fm_write_meta "$d/state/held.meta" 'window=fm:7' "worktree=$d/wt" 'kind=ship' 'backend=zellij' 'harness=claude'
+  FM_FAKE_AXI_STATUS=''
+  FM_FAKE_RUNS_LIST=''
+  cat > "$d/fakebin/zellij" <<'SH'
+#!/usr/bin/env bash
+case "$*" in
+  list-sessions*) printf 'fm\n' ;;
+  *'action list-panes'*) printf '[{"id":7,"tab_id":3,"is_plugin":false}]\n' ;;
+  *'action list-tabs'*) printf '[{"tab_id":3,"name":"fm-held"}]\n' ;;
+  *'action dump-screen'*) : > "$FM_FAKE_CAPTURE_MARKER"; exit 1 ;;
+  *) exit 1 ;;
+esac
+SH
+  chmod +x "$d/fakebin/zellij"
+  gen=$("$ROOT/bin/fm-busy-event.sh" arm "$d/state" held) || fail 'arm failed'
+  hook='{"session_id":"fecb5854-1922-4a66-ab21-cf24cd4552ca","prompt_id":"ff3efde5-3ae4-4890-994e-7a317de3af61"}'
+  jq -c '. + {hook_event_name:"UserPromptSubmit"}' <<< "$hook" | \
+    "$ROOT/bin/fm-busy-event.sh" apply "$d/state" held busy --gen "$gen" --source claude-hook --event user-prompt-submit --claude-turn-hook \
+    || fail 'submit replay failed'
+  jq -c --arg message "API Error: Claude can't help with this. Start a new session to continue. https://www.anthropic.com/legal/aup" \
+    '. + {hook_event_name:"StopFailure",last_assistant_message:$message}' <<< "$hook" | \
+    "$ROOT/bin/fm-busy-event.sh" apply "$d/state" held idle --gen "$gen" --source claude-hook --event stop-failure --claude-turn-hook \
+    || fail 'refusal replay failed'
+  out=$(FM_FAKE_CAPTURE_MARKER="$d/capture-failed" run_crew_state "$d" held)
+  [ -f "$d/capture-failed" ] || fail 'the fixture did not reach the failed pane read'
+  assert_contains "$out" 'state: parked' 'a failed pane read cannot mask a native hold'
+  assert_contains "$out" 'automatic delivery held' 'the hold is attributed to native evidence'
+  printf 'needs-decision [key=older]: earlier decision\ncaptain-held [key=older]: tracked by earlier-call\n' >> "$d/state/held.status"
+  out=$(run_crew_state "$d" held)
+  assert_not_contains "$out" 'decision transferred to captain' 'an unrelated transfer is not attributed to the active hold'
+  key=$(cut -f1 <<< "$(status_open_decisions "$d/state/held.status")")
+  [ -n "$key" ] || fail 'the native refusal did not open a decision'
+  printf 'captain-held [key=%s]: tracked by captain-call-1\n' "$key" >> "$d/state/held.status"
+  for FM_FAKE_AXI_STATUS in '' "$(run_running fm/held-unreadable)"; do
+    out=$(run_crew_state "$d" held)
+    assert_contains "$out" 'state: parked' 'a transfer does not release the native hold'
+    assert_contains "$out" 'automatic delivery held' 'the transferred stop still holds delivery'
+    assert_contains "$out" 'decision transferred to captain' 'the parked report includes the current decision transfer'
+  done
+  FM_FAKE_AXI_STATUS=''
+  # shellcheck disable=SC2016 # The generated stub expands its own environment.
+  printf '%s\n' '#!/usr/bin/env bash' '[ "${FM_FAKE_ENDPOINT_ABSENT:-0}" = 1 ] && exit 3' 'exit 1' > "$d/fakebin/hc"
+  # shellcheck disable=SC2016 # The generated stub expands its own environment.
+  printf '%s\n' '#!/usr/bin/env bash' '[ "${FM_FAKE_ENDPOINT_ABSENT:-0}" = 1 ] || exit 1' \
+    'case "$*" in "ls --json") printf "{\"sessions\":[]}\n" ;; *) exit 1 ;; esac' > "$d/fakebin/tern"
+  chmod +x "$d/fakebin/hc" "$d/fakebin/tern"
+  for backend in hc tern; do
+    case "$backend" in hc) target=fm:t1 ;; tern) target=1:7 ;; esac
+    fm_write_meta "$d/state/held.meta" "window=$target" "worktree=$d/wt" 'kind=ship' "backend=$backend" 'harness=claude'
+    out=$(FM_HC_BIN="$d/fakebin/hc" run_crew_state "$d" held)
+    assert_contains "$out" 'state: parked' "$backend: an inconclusive read must not mask the hold"
+    out=$(FM_HC_BIN="$d/fakebin/hc" FM_FAKE_ENDPOINT_ABSENT=1 run_crew_state "$d" held)
+    assert_contains "$out" 'backend target gone' "$backend: a removed endpoint takes precedence over the hold"
+    assert_not_contains "$out" 'state: parked' "$backend: a missing endpoint is not parked"
+    FM_FAKE_AXI_STATUS=$(run_running fm/held-unreadable)
+    out=$(FM_HC_BIN="$d/fakebin/hc" FM_FAKE_ENDPOINT_ABSENT=1 run_crew_state "$d" held)
+    assert_contains "$out" 'state: working' "$backend: a missing endpoint cannot let a stale hold override a running run"
+    assert_contains "$out" 'source: run-step' "$backend: the attributed run stays authoritative"
+    FM_FAKE_AXI_STATUS=''
+  done
+  fm_write_meta "$d/state/held.meta" 'window=fm:fm-held' "worktree=$d/wt" 'kind=ship' 'backend=tmux' 'harness=claude'
+  FM_FAKE_TMUX_MISSING=1
+  out=$(run_crew_state "$d" held)
+  assert_contains "$out" 'backend target gone' 'positive endpoint death still takes precedence over a native hold'
+  assert_not_contains "$out" 'state: parked' 'a missing endpoint is not parked'
+  "$ROOT/bin/fm-busy-event.sh" arm "$d/state" held >/dev/null || fail 'rearm failed'
+  for backend in hc tern; do
+    case "$backend" in hc) target=fm:t1 ;; tern) target=1:7 ;; esac
+    fm_write_meta "$d/state/held.meta" "window=$target" "worktree=$d/wt" 'kind=ship' "backend=$backend" 'harness=codex'
+    out=$(FM_HC_BIN="$d/fakebin/hc" run_crew_state "$d" held)
+    assert_contains "$out" 'backend target gone' "$backend: workers without a hold retain their ordinary failed-capture fallback"
+  done
+  pass 'crew-state retains a native hold after capture failure but not after positive endpoint death'
 }
 
 test_no_run_busy_pane() {
@@ -6946,6 +7057,7 @@ test_no_mistakes_prevalidation_done_stays_done
 test_moved_remote_branch_without_named_head_is_blocked
 test_external_review_done_reads_ready
 test_no_run_safeguard_pause
+test_no_run_native_safeguard_survives_capture_failure
 test_no_run_busy_pane
 test_no_run_overview_zero_branch_falls_through
 test_no_run_launch_prompt_parked_is_not_working

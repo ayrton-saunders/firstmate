@@ -1061,12 +1061,17 @@ fm_backend_rex_send_text_submit() {  # <target> <text> <retries> <enter-sleep> <
   identity=$(fm_backend_rex_composer_identity "$target") || identity=
   [ "${identity%%$'\t'*}" != polytoken ] || busy_harness=polytoken
   baseline=$(fm_backend_rex_delivery_busy "$target" "$busy_harness")
-  fm_backend_rex_send_literal "$target" "$text" "$expected_label" || {
-    printf 'send-failed'
-    return 0
-  }
-  sleep "$settle"
+  fm_composer_submit_held && return 4
+  if [ "${FM_COMPOSER_SUBMIT_MODE:-}" != pending-doorbell ]; then
+    fm_backend_rex_send_literal "$target" "$text" "$expected_label" || {
+      printf 'send-failed'
+      return 0
+    }
+    sleep "$settle"
+  fi
   while :; do
+    fm_composer_submit_held && return 4
+    fm_composer_submit_input_owned || { fm_composer_submit_interrupted "$enter_sent"; return 0; }
     if fm_backend_rex_send_key "$target" Enter "$expected_label"; then
       enter_sent=1
     elif [ "$enter_sent" -eq 0 ]; then
@@ -1093,7 +1098,7 @@ fm_backend_rex_send_text_submit() {  # <target> <text> <retries> <enter-sleep> <
               return 0
             fi
             if [ "$(fm_backend_rex_delivery_busy "$target" "$busy_harness")" = busy ]; then
-              printf 'empty'
+              fm_composer_submit_started
               return 0
             fi
             j=$((j + 1))

@@ -95,8 +95,9 @@ The supervisor guard selects only the detected primary harness's signature rathe
 It types a message once and retries Enter only until the composer clears.
 Only a proven empty composer is a positive delivery acknowledgement.
 Text left in established structure remains `pending`, text in ambiguous structure remains unproven, and unreadable or unsafe state remains unknown.
-An ordinary local `fm-send.sh` text steer and every remote text steer no longer ride this verified submit at all: they become durable steering-inbox records plus best-effort constant doorbell lines (`bin/fm-task-inbox-lib.sh`).
-The verdicts above are delivery-critical only for the local typed plane - harness-native invocations and explicit backend targets - where `fm-send.sh` still never retypes or assumes a confirmed submit for an unconfirmed verdict; its header owns the distinct delivered-unconfirmed exit status and operator response.
+Ordinary local `fm-send.sh` text steers and remote text steers deliver the message through a durable steering-inbox record; only the best-effort doorbell goes through the submit machinery.
+A submit verdict does not acknowledge the inbox record; see the [Claude safeguard contract](watcher-continuity.md#claude-worker-safeguard-stops) for when an explicit send can release a hold.
+For direct typed sends, `fm-send.sh` does not retype or assume a confirmed submit on an unconfirmed verdict; its header owns the distinct delivered-unconfirmed exit status and operator response.
 
 OpenCode has one busy-queue exception.
 While OpenCode is mid-turn, Enter queues the message but leaves its text visible until the turn completes.

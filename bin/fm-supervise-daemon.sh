@@ -800,7 +800,8 @@ task_window_harness() {  # <window> <state>
 
 # stale_window_is_busy: 0 when the semantic busy-state contract
 # (bin/fm-busy-lib.sh) reports busy, 2 when the endpoint is gone, 3 for T3
-# native uncertainty, and 1 otherwise. Uncertainty cannot prove work resumed.
+# native uncertainty, 4 for a safeguard stop, and 1 otherwise. Uncertainty
+# cannot prove work resumed.
 # A T3 thread is gone only when the adapter reads it missing (archived or 404);
 # its verdict is native, so a failed transcript read is uncertainty, not removal.
 # Other backends treat a failed capture as gone.
@@ -819,8 +820,19 @@ stale_window_is_busy() {  # <window> <state>
   case "$verdict" in
     busy\ *) return 0 ;;
     unknown\ t3code-native) return 3 ;;
+    unknown\ safeguard-pause) return 4 ;;
     *) return 1 ;;
   esac
+}
+
+stale_window_has_safeguard() {  # <window> <state> <task>
+  local win=$1 state=$2 task=$3 backend harness tail40
+  backend=$(fm_backend_of_meta "$state/$task.meta")
+  harness=$(fm_meta_get "$state/$task.meta" harness)
+  fm_busy_safeguard_adapter "$backend" "$harness" "$task" "$state" || return 1
+  fm_busy_safeguard_stopped "$backend" "$harness" "$task" "$state" '' && return 0
+  tail40=$(fm_backend_capture "$backend" "$win" 40 "fm-$task" 2>/dev/null) || return 1
+  fm_busy_safeguard_stopped "$backend" "$harness" "$task" "$state" "$tail40"
 }
 
 idle_handoff_silences_window() {  # <window> <state>
@@ -1496,7 +1508,7 @@ housekeeping() {  # <state>
     [ "$age" -ge "${FM_STALE_ESCALATE_SECS:-$STALE_ESCALATE_SECS_DEFAULT}" ] || continue
     stale_window_is_busy "$win" "$state"
     case "$?" in
-      0|2) stale_marker_remove_key "$key" "$state" ;;
+      0|2|4) stale_marker_remove_key "$key" "$state" ;;
       3) if [ ! -e "$state/.subsuper-reported-stale-$key" ] \
            && escalate_add "$state" "stale persisted ${age}s (possible wedge): $win"; then
            _now > "$state/.subsuper-reported-stale-$key"
@@ -1873,7 +1885,7 @@ is_wake_reason() {  # <reason>
 handle_wake() {  # <reason> <state>
   local reason=$1 state=$2 decision action distilled task last stale_detail dialog_name=''
   local capture="$state/.subsuper-classified-end.$$" span_record='' span_rc='' endpoint ident rest sig marker
-  local kind="" arg="" classification_failed=0 span_failure_repeat=0
+  local kind="" arg="" classification_failed=0 span_failure_repeat=0 safeguard_stop=0
   : > "$capture" || return 1
   if should_force_self "$reason"; then
     log "wake force-self (FM_INJECT_SKIP): $reason"
@@ -1896,9 +1908,9 @@ handle_wake() {  # <reason> <state>
               task=$(window_to_task "$arg" "$state")
               if [ -n "$task" ]; then
                 reconcile_overdue_pause "$state" "$task" || true
-                span_record=$(status_span_first_actionable_record "$state/$task.status" \
-                  "$(status_seen_offset "$state" "$task")" '' '' \
-                  "$(overdue_delivered_key "$state" "$task")")
+                status_span_first_actionable_record "$state/$task.status" \
+                  "$(status_seen_offset "$state" "$task")" span_record '' \
+                  "$(overdue_delivered_key "$state" "$task")"
                 span_rc=$?
                 case "$span_rc" in
                   0|1)
@@ -1941,10 +1953,16 @@ handle_wake() {  # <reason> <state>
                 *) case "$stale_detail" in
                      idle\ *s,\ possible\ wedge,\ escalation\ *)
                        last=$(status_declared_wait_line "$state/$task.status")
-                       status_is_paused_or_captain_held "$last" \
-                         || { [ -e "${FM_CONFIG_OVERRIDE:-$FM_HOME/config}/wedge-defer-worker-wait" ] \
-                                && status_worker_wait_verb "$state/$task.status" >/dev/null; } \
-                         || decision="escalate|${reason#stale: }"
+                       if ! status_is_paused_or_captain_held "$last" \
+                         && ! { [ -e "${FM_CONFIG_OVERRIDE:-$FM_HOME/config}/wedge-defer-worker-wait" ] \
+                                && status_worker_wait_verb "$state/$task.status" >/dev/null; }; then
+                         if stale_window_has_safeguard "$arg" "$state" "$task"; then
+                           safeguard_stop=1
+                         else
+                           decision="escalate|${reason#stale: }"
+                           : > "$capture" || return 1
+                         fi
+                       fi
                        ;;
                    esac ;;
               esac ;;
@@ -2015,7 +2033,7 @@ handle_wake() {  # <reason> <state>
             esac
           fi
         fi
-        if [ "$_clear_wedge" = 1 ]; then
+        if [ "$_clear_wedge" = 1 ] || [ "$safeguard_stop" -eq 1 ]; then
           stale_marker_remove "$arg" "$state"
         else
           pause_marker_remove "$arg" "$state"
