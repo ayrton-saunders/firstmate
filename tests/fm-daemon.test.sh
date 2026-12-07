@@ -1989,7 +1989,6 @@ test_queued_wedge_surfaces_later_native_decision() (
   printf 'working: reviewing\n' > "$status"
   reason="stale: $win (idle 250s, possible wedge, escalation 2)"
   fm_wake_append stale "$win" "$reason" || fail 'could not queue the older wedge'
-  fm_wake_append stale "$win" "stale: $win (idle 280s, possible wedge, escalation 3)" || fail 'could not queue the second older wedge'
   gen=$("$ROOT/bin/fm-busy-event.sh" arm "$state" "$task") || fail 'arm failed'
   hook='{"session_id":"fecb5854-1922-4a66-ab21-cf24cd4552ca","prompt_id":"ff3efde5-3ae4-4890-994e-7a317de3af61"}'
   jq -c '. + {hook_event_name:"UserPromptSubmit"}' <<< "$hook" | \
@@ -2001,14 +2000,19 @@ test_queued_wedge_surfaces_later_native_decision() (
     || fail 'refusal replay failed'
   key=$(status_open_decisions "$status" | cut -f1)
   [ -n "$key" ] || fail 'native refusal did not produce a decision'
-  fm_backend_capture() { printf 'capture\n' >> "$dir/probes"; return 1; }
-  handle_durable_wakes 'heartbeat' "$state" || fail 'could not drain the older wedges'
-  [ ! -e "$dir/probes" ] || fail 'the already-presented native hold should not require pane capture'
+  handle_durable_wakes 'heartbeat' "$state" || fail 'could not drain the decision-bearing wedge'
   assert_contains "$(<"$buffer")" "[key=$key]: model safeguard stopped worker; decision required" 'queued wedge must present the later native decision'
   assert_not_contains "$(<"$buffer")" 'possible wedge' 'the older wedge must not replace the decision'
   [ "$(status_seen_offset "$state" "$task")" = "$(log_size "$status")" ] || fail 'the presented decision did not advance its cursor'
   handle_wake "needs-decision: $status" "$state" || fail 'decision signal failed'
   [ "$(wc -l < "$buffer" | tr -d ' ')" = 1 ] || fail 'the decision signal presented the same decision twice'
+  fm_backend_capture() { printf 'capture\n' >> "$dir/probes"; return 1; }
+  fm_wake_append stale "$win" "stale: $win (idle 280s, possible wedge, escalation 3)" || fail 'could not queue the separate stale wake'
+  handle_durable_wakes 'heartbeat' "$state" || fail 'could not drain the separate stale wake'
+  [ ! -s "$FM_WAKE_QUEUE" ] || fail 'the separate stale wake was not acknowledged'
+  [ ! -e "$dir/probes" ] || fail 'the already-presented native hold should not require pane capture'
+  assert_not_contains "$(<"$buffer")" 'possible wedge' 'the already-presented native hold must suppress a stale wedge alert'
+  [ "$(wc -l < "$buffer" | tr -d ' ')" = 1 ] || fail 'the separate stale wake presented the same decision twice'
   pass 'a queued wedge presents a later native safeguard decision exactly once'
 )
 
