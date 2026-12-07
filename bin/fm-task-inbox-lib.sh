@@ -483,7 +483,7 @@ fm_task_inbox_ring() {  # <backend> <target> <record-path> [expected-label] [exp
 }
 
 _fm_task_inbox_pending_owned() {
-  fm_task_inbox_composer_holds "$inbox_backend" "$inbox_target" "$line" "$inbox_label"
+  fm_task_inbox_composer_holds "$inbox_backend" "${1:-$inbox_target}" "$line" "$inbox_label"
 }
 
 # Whether the composer's content, ignoring line wrapping, is exactly <line>.

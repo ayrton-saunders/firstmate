@@ -55,14 +55,19 @@ case "${1:-}" in
   send-keys)
     [ "${FM_FAKE_TMUX_SEND_FAIL:-0}" = 1 ] && exit 1
     shift
-    literal=0
+    literal=0 target=
     while [ $# -gt 0 ]; do
       case "$1" in
-        -t) shift 2 ;;
+        -t) target=$2; shift 2 ;;
         -l) literal=1; shift ;;
         *) break ;;
       esac
     done
+    if [ "${1:-}" = Enter ] && [ "$literal" = 0 ] && [ -n "${FM_FAKE_ENTER_LOG:-}" ]; then
+      printf '%s\n' "$target" >> "$FM_FAKE_ENTER_LOG"
+      [ "$target" != %7 ] || [ "${FM_FAKE_PANE_GONE:-0}" = 0 ] || exit 1
+      if [ "${FM_FAKE_REJECT_FIRST_ENTER:-0}" = 1 ] && [ "$(wc -l < "$FM_FAKE_ENTER_LOG")" -eq 1 ]; then exit 1; fi
+    fi
     if [ "$literal" = 1 ]; then
       printf '%s\n' "${1:-}" >> "$FM_SEND_LOG"
     elif [ "${1:-}" = Enter ] && [ -n "${FM_FAKE_DRAFT:-}" ] && [ -s "$FM_FAKE_DRAFT" ]; then
@@ -73,7 +78,7 @@ case "${1:-}" in
     fi
     exit 0 ;;
   display-message)
-    for a in "$@"; do case "$a" in *cursor_y*) printf '1\n'; exit 0 ;; esac; done
+    for a in "$@"; do case "$a" in *cursor_y*) printf '1\n'; exit 0 ;; '#{pane_id}') printf '%%7\n'; exit 0 ;; esac; done
     printf 'fakepane\n'; exit 0 ;;
   capture-pane)
     if [ -n "${FM_FAKE_START_MARKER:-}" ] && [ -f "$FM_FAKE_START_MARKER" ]; then
@@ -88,7 +93,12 @@ case "${1:-}" in
       printf '╭────╮\n│    │\n╰────╯\n'
     fi
     exit 0 ;;
-  list-windows) printf 'fm-t1\nwin\n'; exit 0 ;;
+  list-windows)
+    case "$*" in
+      *'#{window_id}|#{window_index}|#{window_name}'*) printf '@4|1|fm-t1\n@5|2|fm-t1-neighbor\n' ;;
+      *) printf 'fm-t1\nwin\n' ;;
+    esac
+    exit 0 ;;
 esac
 exit 0
 SH
@@ -157,8 +167,17 @@ test_explicit_send_releases_only_on_verified_start() {
       out=$(claude_busy_verdict "$state")
       [ "$out" = 'unknown safeguard-pause' ] || fail "vanished pending doorbell released the hold: $out"
       cp "$dir/doorbell" "$dir/draft"
-      run_send "$dir" "$err" FM_FAKE_DRAFT="$dir/draft" FM_FAKE_START_MARKER="$dir/started" -- t1 "$text" \
+      run_send "$dir" "$err" FM_FAKE_DRAFT="$dir/draft" FM_FAKE_ENTER_LOG="$dir/gone-enters" \
+        FM_FAKE_PANE_GONE=1 FM_FAKE_START_MARKER="$dir/started" -- t1 "$text" || fail 'durable enqueue failed'
+      [ "$(<"$dir/gone-enters")" = $'%7\n%7' ] || fail 'a departing pane must not redirect either Enter to the neighboring window'
+      [ ! -e "$dir/started" ] && [ -s "$dir/draft" ] || fail 'the wrong window received Enter'
+      assert_contains "$(<"$err")" 'doorbell did not reach' 'no accepted Enter must report a failed ring'
+      out=$(claude_busy_verdict "$state")
+      [ "$out" = 'unknown safeguard-pause' ] || fail "rejected Enter released the native hold: $out"
+      run_send "$dir" "$err" FM_FAKE_DRAFT="$dir/draft" FM_FAKE_START_MARKER="$dir/started" \
+        FM_FAKE_ENTER_LOG="$dir/retry-enters" FM_FAKE_REJECT_FIRST_ENTER=1 -- t1 "$text" \
         || fail 'verified pending doorbell submit failed'
+      [ "$(<"$dir/retry-enters")" = $'%7\n%7' ] || fail 'pending submit must retry its rejected Enter on the same pane'
       [ ! -s "$dir/send.log" ] && [ -f "$dir/started" ] || fail 'pending doorbell did not start without retyping'
       out=$(claude_busy_verdict "$state")
       [ "$out" = 'idle claude-hook' ] || fail "verified pending doorbell start did not release the hold: $out"

@@ -1584,6 +1584,11 @@ fm_backend_send_text_submit() {  # <backend> <target> <text> <retries> <enter-sl
     *) return 1 ;;
   esac
   fm_backend_source "$backend" || return 1
+  if [ "$backend" = tmux ] && { [ "$FM_COMPOSER_SUBMIT_MODE" = pending-doorbell ] || [ "${FM_COMPOSER_REPORT_START:-0}" = 1 ]; }; then
+    target=$(fm_backend_tmux_submit_pane "$target") || { printf 'send-failed'; return 0; }
+    shift
+    set -- "$target" "$@"
+  fi
   # Every Enter loop below reads the dialog sink, so it must exist before
   # any adapter types: a sink that fails here leaves the composer untouched.
   fm_composer_dialog_sink_prepare || {

@@ -255,6 +255,37 @@ fm_backend_tmux_target_exists() {  # <target>
   esac
 }
 
+fm_backend_tmux_submit_pane() {
+  local target=$1 session selector window_id pane
+  case "$target" in
+    %*|@*) [[ "$target" =~ ^[%@][0-9]+$ ]] || return 1 ;;
+    *:*:*) return 1 ;;
+    *:*)
+      session=${target%%:*}; session=${session#=}
+      selector=${target#*:}; selector=${selector#=}
+      [ -n "$session" ] && [ -n "$selector" ] || return 1
+      if window_id=$(fm_backend_tmux_window_id "$session" "$selector"); then
+        target=$window_id
+      elif [[ "$selector" =~ ^[0-9]+\.[0-9]+$ ]]; then
+        window_id=$(fm_backend_tmux_window_id "$session" "${selector%.*}") || return 1
+        pane=$(tmux list-panes -t "$window_id" -F '#{pane_index}|#{pane_id}' 2>/dev/null) || return 1
+        pane=$(printf '%s\n' "$pane" | awk -F '|' -v idx="${selector##*.}" '$1 == idx { print $2; exit }')
+        [[ "$pane" =~ ^%[0-9]+$ ]] || return 1
+        printf '%s\n' "$pane"
+        return 0
+      else
+        return 1
+      fi ;;
+    *)
+      session=${target#=}
+      [ -n "$session" ] || return 1
+      target="=$session:" ;;
+  esac
+  pane=$(tmux display-message -p -t "$target" '#{pane_id}' 2>/dev/null) || return 1
+  [[ "$pane" =~ ^%[0-9]+$ ]] || return 1
+  printf '%s\n' "$pane"
+}
+
 # fm_backend_tmux_kill: remove one explicitly named task window.
 # Empty, omitted, and malformed targets return nonzero before invoking tmux so
 # tmux can never interpret an empty target as the caller's current window.
