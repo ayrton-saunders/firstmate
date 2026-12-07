@@ -353,9 +353,16 @@ case "${1:-}" in
           printf '%s\n' "$count" > "$FM_FAKE_GUARD_COUNT"
           [ "$count" != "$FM_FAKE_REPLACE_ON_GUARD" ] || printf 'operator draft' > "$FM_FAKE_COMPOSER"
         fi ;;
+      *' -S -20 '*)
+        if [ -n "${FM_FAKE_REFUSAL_ON_RETRY_READ:-}" ] && [ "$(<"$FM_FAKE_DROP_ENTERS")" = 0 ]; then
+          printf 'operator draft' > "$FM_FAKE_COMPOSER"
+        fi ;;
     esac
     rule=$(printf '─%.0s' $(seq 64))
     transcript=${FM_FAKE_TRANSCRIPT:-● done}
+    if [ -n "${FM_FAKE_REFUSAL_ON_RETRY_READ:-}" ] && [ "$(<"$FM_FAKE_COMPOSER")" = 'operator draft' ]; then
+      transcript=$FM_FAKE_REFUSAL_ON_RETRY_READ
+    fi
     if [ -n "${FM_FAKE_AFTER_TYPE:-}" ] && [ -s "$FM_FAKE_COMPOSER" ]; then
       transcript=$FM_FAKE_AFTER_TYPE
     fi
@@ -436,6 +443,10 @@ test_ring_submits_its_own_stuck_doorbell() {
       || fail "Enter attempt $((guard - 1)) did not leave the replacement draft alone (rc=$rc)"
   done
   local refusal="⏺ API Error: Claude can't help with this. Start a new session to continue. https://www.anthropic.com/legal/aup"
+  : > "$log"; printf '%s' "$doorbell" > "$composer"; printf '1\n' > "$drops"
+  rc=0; FM_FAKE_REFUSAL_ON_RETRY_READ="$refusal" ring || rc=$?
+  [ "$rc" = 4 ] && [ "$(<"$drops")" = 0 ] && [ ! -s "$log" ] && [ "$(<"$composer")" = 'operator draft' ] \
+    || fail "a refusal during the retry ownership read must defer without submitting the draft (rc=$rc)"
   : > "$log"; : > "$composer"
   rc=0; FM_FAKE_TRANSCRIPT="$refusal" ring || rc=$?
   [ "$rc" = 4 ] && [ ! -s "$log" ] && [ ! -s "$composer" ] || fail 'automatic ring typed into a refusal'

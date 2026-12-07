@@ -3718,10 +3718,10 @@ fm_backend_herdr_send_text_submit() {  # <target> <text> <retries> <enter-sleep>
       if [ "$verdict" = pending ] && [ "$raw_status" != working ] \
         && [ "$footer_baseline" = idle ] \
         && [ "$(fm_backend_herdr_rendered_busy_state "$target" "$busy_harness")" = busy ]; then
-        verdict=busy
+        printf 'empty'
+        return 0
       fi
       case "$verdict" in
-        busy) fm_composer_submit_started; return 0 ;;
         empty) printf 'empty'; return 0 ;;
         unknown) printf 'unknown'; return 0 ;;
       esac

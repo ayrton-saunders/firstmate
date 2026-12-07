@@ -463,7 +463,7 @@ fm_task_inbox_ring() {  # <backend> <target> <record-path> [expected-label] [exp
         || { fm_composer_submit_held && return 4; return 2; }
       sleep 0.3
       fm_composer_submit_held && return 4
-      _fm_task_inbox_pending_owned || return 0
+      _fm_task_inbox_pending_owned || { fm_composer_submit_held && return 4; return 0; }
       fm_backend_send_key "$backend" "$target" Enter "$label" >/dev/null 2>&1 \
         || { fm_composer_submit_held && return 4; return 2; }
       return 0
