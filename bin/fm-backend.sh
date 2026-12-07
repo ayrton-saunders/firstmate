@@ -1578,9 +1578,9 @@ fm_backend_send_text_submit() {  # <backend> <target> <text> <retries> <enter-sl
   shift
   target=$1
   label=${6:-}
-  local FM_COMPOSER_PENDING_CHECK=${7:-}
-  case "$backend:$FM_COMPOSER_PENDING_CHECK" in
-    *:|tmux:*|herdr:*|rex:*|tern:*) ;;
+  local FM_COMPOSER_SUBMIT_MODE=${7:-}
+  case "$backend:$FM_COMPOSER_SUBMIT_MODE" in
+    *:|tmux:pending-doorbell|herdr:pending-doorbell|rex:pending-doorbell|tern:pending-doorbell) ;;
     *) return 1 ;;
   esac
   fm_backend_source "$backend" || return 1

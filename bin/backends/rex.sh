@@ -1062,7 +1062,7 @@ fm_backend_rex_send_text_submit() {  # <target> <text> <retries> <enter-sleep> <
   [ "${identity%%$'\t'*}" != polytoken ] || busy_harness=polytoken
   baseline=$(fm_backend_rex_delivery_busy "$target" "$busy_harness")
   fm_composer_submit_held && return 4
-  if [ -z "${FM_COMPOSER_PENDING_CHECK:-}" ]; then
+  if [ "${FM_COMPOSER_SUBMIT_MODE:-}" != pending-doorbell ]; then
     fm_backend_rex_send_literal "$target" "$text" "$expected_label" || {
       printf 'send-failed'
       return 0
@@ -1071,7 +1071,7 @@ fm_backend_rex_send_text_submit() {  # <target> <text> <retries> <enter-sleep> <
   fi
   while :; do
     fm_composer_submit_held && return 4
-    fm_composer_submit_input_owned || { printf 'unknown'; return 0; }
+    fm_composer_submit_input_owned || { fm_composer_submit_interrupted "$enter_sent"; return 0; }
     if fm_backend_rex_send_key "$target" Enter "$expected_label"; then
       enter_sent=1
     elif [ "$enter_sent" -eq 0 ]; then

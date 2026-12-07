@@ -2502,7 +2502,11 @@ EOF
 }
 
 fm_composer_submit_input_owned() {
-  [ -z "${FM_COMPOSER_PENDING_CHECK:-}" ] || "$FM_COMPOSER_PENDING_CHECK"
+  [ "${FM_COMPOSER_SUBMIT_MODE:-}" != pending-doorbell ] || _fm_task_inbox_pending_owned
+}
+
+fm_composer_submit_interrupted() {
+  if [ "$1" = 0 ]; then printf 'send-failed'; else printf 'unknown'; fi
 }
 
 fm_composer_submit_started() {
@@ -2525,11 +2529,18 @@ fm_composer_submit_held() {
 # tmux and herdr keep richer cores that consume this same shared verdict plus
 # fm_composer_queued_enter_verdict; no shape knowledge lives in any loop.
 fm_composer_submit_retry_core() {  # <send-key-fn> <state-fn> <target> <retries> <enter-sleep> [expected-label]
-  local send_key_fn=$1 state_fn=$2 target=$3 retries=$4 sleep_s=$5 expected_label=${6:-} i=0 state
+  local send_key_fn=$1 state_fn=$2 target=$3 retries=$4 sleep_s=$5 expected_label=${6:-} i=0 state enter_sent=0
   while :; do
     fm_composer_submit_held && return 4
-    fm_composer_submit_input_owned || { printf 'unknown'; return 0; }
-    "$send_key_fn" "$target" Enter "$expected_label" || true
+    fm_composer_submit_input_owned || { fm_composer_submit_interrupted "$enter_sent"; return 0; }
+    if "$send_key_fn" "$target" Enter "$expected_label"; then
+      enter_sent=1
+    elif [ "${FM_COMPOSER_SUBMIT_MODE:-}" = pending-doorbell ]; then
+      i=$((i + 1))
+      [ "$i" -lt "$retries" ] || { fm_composer_submit_interrupted "$enter_sent"; return 0; }
+      sleep "$sleep_s"
+      continue
+    fi
     sleep "$sleep_s"
     state=$("$state_fn" "$target" "$expected_label")
     # The first Enter can open a picker. A later Enter would confirm it.

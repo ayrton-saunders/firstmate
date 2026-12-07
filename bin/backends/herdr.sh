@@ -3641,14 +3641,14 @@ fm_backend_herdr_send_text_submit() {  # <target> <text> <retries> <enter-sleep>
   # unproven type-then-Enter path.
   identity=$(fm_backend_herdr_agent_identity_raw "$FM_BACKEND_HERDR_SESSION" "$FM_BACKEND_HERDR_PANE") || identity=
   [ "${identity%%$'\t'*}" != polytoken ] || busy_harness=polytoken
-  if [ -z "${FM_COMPOSER_PENDING_CHECK:-}" ] && [ "${identity%%$'\t'*}" = claude ]; then
+  if [ "${FM_COMPOSER_SUBMIT_MODE:-}" != pending-doorbell ] && [ "${identity%%$'\t'*}" = claude ]; then
     proof=1
     content=$(fm_backend_herdr_composer_content "$target") \
       || { printf 'send-failed'; return 0; }
     [ -z "${content//[$' \t\r\n\v\f']/}" ] || { printf 'send-failed'; return 0; }
   fi
   fm_composer_submit_held && return 4
-  if [ -z "${FM_COMPOSER_PENDING_CHECK:-}" ]; then
+  if [ "${FM_COMPOSER_SUBMIT_MODE:-}" != pending-doorbell ]; then
     fm_backend_herdr_send_literal "$target" "$text" || { printf 'send-failed'; return 0; }
     sleep "$settle"
   fi
@@ -3676,7 +3676,7 @@ fm_backend_herdr_send_text_submit() {  # <target> <text> <retries> <enter-sleep>
   fi
   while :; do
     fm_composer_submit_held && return 4
-    fm_composer_submit_input_owned || { printf 'unknown'; return 0; }
+    fm_composer_submit_input_owned || { fm_composer_submit_interrupted "$enter_sent"; return 0; }
     if fm_backend_herdr_send_key "$target" Enter; then
       enter_sent=1
     elif [ "$enter_sent" -eq 0 ]; then

@@ -453,7 +453,7 @@ fm_task_inbox_ring() {  # <backend> <target> <record-path> [expected-label] [exp
       case "$delivery:${FM_COMPOSER_REPORT_START:-0}:$backend" in
         explicit:1:tmux|explicit:1:herdr|explicit:1:rex|explicit:1:tern)
           verdict=$(fm_backend_send_text_submit "$backend" "$target" "$line" 2 0.4 0 "$label" \
-            _fm_task_inbox_pending_owned 2>/dev/null) || rc=$?
+            pending-doorbell 2>/dev/null) || rc=$?
           [ "$rc" = 0 ] && [ "$verdict" != send-failed ] || return 2
           [ "$verdict" != started ] || printf 'started'
           return 0 ;;
