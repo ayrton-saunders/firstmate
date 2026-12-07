@@ -322,7 +322,7 @@ fm_tmux_submit_enter_core() {  # <target> <retries> <enter-sleep> [baseline-idle
   local target=$1 retries=$2 sleep_s=$3 baseline_idle=${4:-} busy_harness=${5:-} i=0 j state busy_state enter_sent=0
   while :; do
     fm_composer_submit_held && return 4
-    fm_composer_submit_input_owned "$target" || { fm_composer_submit_interrupted "$enter_sent"; return 0; }
+    fm_composer_submit_input_owned || { fm_composer_submit_interrupted "$enter_sent"; return 0; }
     if tmux send-keys -t "$target" Enter 2>/dev/null; then
       enter_sent=1
     else

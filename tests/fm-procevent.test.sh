@@ -1311,7 +1311,6 @@ case "${1:-}" in
     for a in "$@"; do
       case "$a" in
         *cursor_y*) printf '1\n'; exit 0 ;;
-        '#{pane_id}') printf '%%7\n'; exit 0 ;;
       esac
     done
     printf 'fakepane\n'; exit 0 ;;
@@ -1324,10 +1323,7 @@ case "${1:-}" in
       printf '╭────╮\n│    │\n╰────╯\n'
     fi
     exit 0 ;;
-  list-windows)
-    case "$*" in *'#{window_id}|#{window_index}|#{window_name}'*) printf '@4|1|fm-worker-6\n' ;; *) printf 'fm-worker-6\n' ;; esac
-    exit 0 ;;
-  list-panes) printf '%%7\n'; exit 0 ;;
+  list-windows) printf 'fm-worker-6\n'; exit 0 ;;
 esac
 exit 0
 SH

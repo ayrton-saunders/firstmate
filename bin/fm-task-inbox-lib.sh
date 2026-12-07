@@ -435,11 +435,6 @@ fm_task_inbox_ring() {  # <backend> <target> <record-path> [expected-label] [exp
   case "$(fm_backend_agent_state "$backend" "$target" 2>/dev/null || true)" in
     dead|missing) return 3 ;;
   esac
-  if [ "$backend" = tmux ]; then
-    fm_backend_source tmux || return 2
-    target=$(fm_backend_tmux_submit_pane "$target") || return 2
-    inbox_target=$target
-  fi
   if ! line=$(fm_task_inbox_doorbell_line "$rec"); then
     return 2
   fi
@@ -452,9 +447,10 @@ fm_task_inbox_ring() {  # <backend> <target> <record-path> [expected-label] [exp
   fi
   case "$cstate" in
     pending)
-      fm_task_inbox_composer_holds "$backend" "$target" "$line" "$label" \
-        && [ "$(fm_backend_busy_state "$backend" "$target" 2>/dev/null)" != busy ] \
+      [ "$(fm_backend_busy_state "$backend" "$target" 2>/dev/null)" != busy ] \
         || { fm_composer_submit_held && return 4; return 1; }
+      fm_composer_submit_held && return 4
+      _fm_task_inbox_pending_owned || { fm_composer_submit_held && return 4; return 1; }
       case "$delivery:${FM_COMPOSER_REPORT_START:-0}:$backend" in
         explicit:1:tmux|explicit:1:herdr|explicit:1:rex|explicit:1:tern)
           verdict=$(fm_backend_send_text_submit "$backend" "$target" "$line" 2 0.4 0 "$label" \
@@ -463,12 +459,11 @@ fm_task_inbox_ring() {  # <backend> <target> <record-path> [expected-label] [exp
           [ "$verdict" != started ] || printf 'started'
           return 0 ;;
       esac
-      fm_composer_submit_held && return 4
       fm_backend_send_key "$backend" "$target" Enter "$label" >/dev/null 2>&1 \
         || { fm_composer_submit_held && return 4; return 2; }
       sleep 0.3
-      fm_task_inbox_composer_holds "$backend" "$target" "$line" "$label" || return 0
       fm_composer_submit_held && return 4
+      _fm_task_inbox_pending_owned || return 0
       fm_backend_send_key "$backend" "$target" Enter "$label" >/dev/null 2>&1 \
         || { fm_composer_submit_held && return 4; return 2; }
       return 0
@@ -488,7 +483,7 @@ fm_task_inbox_ring() {  # <backend> <target> <record-path> [expected-label] [exp
 }
 
 _fm_task_inbox_pending_owned() {
-  fm_task_inbox_composer_holds "$inbox_backend" "${1:-$inbox_target}" "$line" "$inbox_label"
+  fm_task_inbox_composer_holds "$inbox_backend" "$inbox_target" "$line" "$inbox_label"
 }
 
 # Whether the composer's content, ignoring line wrapping, is exactly <line>.

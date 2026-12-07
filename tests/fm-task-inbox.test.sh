@@ -96,7 +96,6 @@ case "${1:-}" in
     for a in "$@"; do
       case "$a" in
         *cursor_y*) printf '1\n'; exit 0 ;;
-        '#{pane_id}') printf '%%7\n'; exit 0 ;;
         *pane_current_command*) [ -z "${FM_FAKE_TMUX_AGENT:-}" ] || { printf '%s\n' "$FM_FAKE_TMUX_AGENT"; exit 0; } ;;
         *pane_tty*) [ -z "${FM_FAKE_TMUX_AGENT:-}" ] || { printf '\n'; exit 0; } ;;
       esac
@@ -109,11 +108,7 @@ case "${1:-}" in
       printf '╭────╮\n│    │\n╰────╯\n'
     fi
     exit 0 ;;
-  list-windows)
-    [ "${FM_FAKE_TMUX_MISSING:-0}" != 1 ] || exit 0
-    case "$*" in *'#{window_id}|#{window_index}|#{window_name}'*) printf '@4|1|fm-t1\n' ;; *) printf 'fm-t1\n' ;; esac
-    exit 0 ;;
-  list-panes) printf '%%7\n'; exit 0 ;;
+  list-windows) [ "${FM_FAKE_TMUX_MISSING:-0}" = 1 ] || printf 'fm-t1\n'; exit 0 ;;
 esac
 exit 0
 SH
@@ -347,9 +342,18 @@ case "${1:-}" in
     fi
     exit 0 ;;
   display-message)
-    case "$*" in *cursor_y*) printf '2\n'; exit 0 ;; *'#{pane_id}'*) printf '%%7\n'; exit 0 ;; esac
+    case "$*" in *cursor_y*) printf '2\n'; exit 0 ;; esac
     printf 'fakepane\n'; exit 0 ;;
   capture-pane)
+    case " $* " in
+      *' -S -40 '*)
+        if [ -n "${FM_FAKE_REPLACE_ON_GUARD:-}" ]; then
+          count=$(cat "$FM_FAKE_GUARD_COUNT" 2>/dev/null || echo 0)
+          count=$((count + 1))
+          printf '%s\n' "$count" > "$FM_FAKE_GUARD_COUNT"
+          [ "$count" != "$FM_FAKE_REPLACE_ON_GUARD" ] || printf 'operator draft' > "$FM_FAKE_COMPOSER"
+        fi ;;
+    esac
     rule=$(printf '─%.0s' $(seq 64))
     transcript=${FM_FAKE_TRANSCRIPT:-● done}
     if [ -n "${FM_FAKE_AFTER_TYPE:-}" ] && [ -s "$FM_FAKE_COMPOSER" ]; then
@@ -363,10 +367,7 @@ case "${1:-}" in
     fi
     printf '%s\n  ? for shortcuts\n' "$rule"
     exit 0 ;;
-  list-windows)
-    case "$*" in *'#{window_id}|#{window_index}|#{window_name}'*) printf '@4|1|fm-t1\n' ;; *) printf 'fm-t1\n' ;; esac
-    exit 0 ;;
-  list-panes) printf '%%7\n'; exit 0 ;;
+  list-windows) printf 'fm-t1\n'; exit 0 ;;
 esac
 exit 0
 SH
@@ -424,6 +425,16 @@ test_ring_submits_its_own_stuck_doorbell() {
   # Both automatic entry branches guard the pane, even when the producer
   # omits the harness hint. An explicit send is still available to the owner.
   printf 'kind=ship\nharness=claude\n' > "$state/t1.meta"
+  local guard
+  for guard in 2 3; do
+    : > "$log"; printf '%s' "$doorbell" > "$composer"
+    printf '0\n' > "$dir/guard-count"
+    printf '%s\n' "$((guard - 2))" > "$drops"
+    rc=0
+    FM_FAKE_REPLACE_ON_GUARD="$guard" FM_FAKE_GUARD_COUNT="$dir/guard-count" ring || rc=$?
+    [ "$rc" = "$((3 - guard))" ] && [ ! -s "$log" ] && [ "$(<"$composer")" = 'operator draft' ] \
+      || fail "Enter attempt $((guard - 1)) did not leave the replacement draft alone (rc=$rc)"
+  done
   local refusal="⏺ API Error: Claude can't help with this. Start a new session to continue. https://www.anthropic.com/legal/aup"
   : > "$log"; : > "$composer"
   rc=0; FM_FAKE_TRANSCRIPT="$refusal" ring || rc=$?

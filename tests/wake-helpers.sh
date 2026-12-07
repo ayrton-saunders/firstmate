@@ -76,12 +76,11 @@ make_case() {
 #!/usr/bin/env bash
 set -u
 if [ "${1:-}" = "list-windows" ]; then
-  window=${FM_FAKE_TMUX_WINDOW:-}
-  windows=${FM_FAKE_TMUX_WINDOWS:-${window#*:}}
-  case "$*" in
-    *'#{window_id}|#{window_index}|#{window_name}'*) printf '%s\n' "$windows" | awk 'NF { printf "@%d|%d|%s\n", NR, NR, $0 }' ;;
-    *) [ -z "$windows" ] || printf '%s\n' "$windows" ;;
-  esac
+  if [ -n "${FM_FAKE_TMUX_WINDOWS:-}" ]; then
+    printf '%s\n' "$FM_FAKE_TMUX_WINDOWS"
+  elif [ -n "${FM_FAKE_TMUX_WINDOW:-}" ]; then
+    printf '%s\n' "${FM_FAKE_TMUX_WINDOW#*:}"
+  fi
   exit 0
 fi
 if [ "${1:-}" = "capture-pane" ]; then
@@ -110,7 +109,6 @@ fi
 if [ "${1:-}" = "display-message" ]; then
   case "$*" in
     *pane_current_command*) printf '%s\n' "${FM_FAKE_TMUX_CURRENT_COMMAND:-}"; exit 0 ;;
-    *'#{pane_id}'*) printf '%%7\n'; exit 0 ;;
   esac
 fi
 exit 1

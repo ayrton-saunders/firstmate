@@ -2502,7 +2502,7 @@ EOF
 }
 
 fm_composer_submit_input_owned() {
-  [ "${FM_COMPOSER_SUBMIT_MODE:-}" != pending-doorbell ] || _fm_task_inbox_pending_owned "$@"
+  [ "${FM_COMPOSER_SUBMIT_MODE:-}" != pending-doorbell ] || _fm_task_inbox_pending_owned
 }
 
 fm_composer_submit_interrupted() {
