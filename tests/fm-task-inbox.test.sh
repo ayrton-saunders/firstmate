@@ -345,37 +345,30 @@ case "${1:-}" in
     case "$*" in *cursor_y*) printf '2\n'; exit 0 ;; esac
     printf 'fakepane\n'; exit 0 ;;
   capture-pane)
-    depth=40 count=0
-    case " $* " in *' -S -20 '*) depth=20 ;; esac
-    if [ -n "${FM_FAKE_GUARD_COUNT:-}" ] && { [[ " $* " == *' -S -40 '* ]] || { [ "$depth" = 20 ] && [ -s "$FM_FAKE_GUARD_COUNT" ]; }; }; then
+    count=0
+    if [ -n "${FM_FAKE_GUARD_COUNT:-}" ] && [[ " $* " == *' -S -40 '* ]]; then
       count=$(<"$FM_FAKE_GUARD_COUNT")
       count=$((${count:-0} + 1))
       printf '%s\n' "$count" > "$FM_FAKE_GUARD_COUNT"
-      if [ "$count" = "${FM_FAKE_REPLACE_ON_GUARD:-}" ] || { [ "$count" = 5 ] && [ -n "${FM_FAKE_REFUSAL_ON_RETRY_READ:-}" ]; }; then
+      if [ "$count" = "${FM_FAKE_REPLACE_ON_GUARD:-}" ] || { [ "$count" = 3 ] && [ -n "${FM_FAKE_REFUSAL_AFTER_RETRY_READ:-}" ]; }; then
         printf 'operator draft' > "$FM_FAKE_COMPOSER"
       fi
     fi
     rule=$(printf '─%.0s' $(seq 64))
     transcript=${FM_FAKE_TRANSCRIPT:-● done}
-    if [ "$count" = "${FM_FAKE_REFUSAL_ON_OWNERSHIP:-}" ]; then
-      transcript=$FM_FAKE_OWNERSHIP_REFUSAL
-      for ((i=0; i<21; i++)); do transcript+=$'\n'; done
-    fi
-    if [ -n "${FM_FAKE_REFUSAL_ON_RETRY_READ:-}" ] && [ "$(<"$FM_FAKE_COMPOSER")" = 'operator draft' ]; then
-      transcript=$FM_FAKE_REFUSAL_ON_RETRY_READ
+    if [ "$count" -ge 4 ] && [ -n "${FM_FAKE_REFUSAL_AFTER_RETRY_READ:-}" ]; then
+      transcript=$FM_FAKE_REFUSAL_AFTER_RETRY_READ
     fi
     if [ -n "${FM_FAKE_AFTER_TYPE:-}" ] && [ -s "$FM_FAKE_COMPOSER" ]; then
       transcript=$FM_FAKE_AFTER_TYPE
     fi
-    {
-      printf '%s\n%s\n' "$transcript" "${FM_FAKE_TOP_RULE:-$rule}"
-      if [ -s "$FM_FAKE_COMPOSER" ]; then
-        fold -w 60 "$FM_FAKE_COMPOSER" | awk 'NR == 1 { print "❯ " $0; next } { print "  " $0 }'
-      else
-        printf '❯ \n'
-      fi
-      printf '%s\n  ? for shortcuts\n' "$rule"
-    } | tail -n "$depth"
+    printf '%s\n%s\n' "$transcript" "${FM_FAKE_TOP_RULE:-$rule}"
+    if [ -s "$FM_FAKE_COMPOSER" ]; then
+      fold -w 60 "$FM_FAKE_COMPOSER" | awk 'NR == 1 { print "❯ " $0; next } { print "  " $0 }'
+    else
+      printf '❯ \n'
+    fi
+    printf '%s\n  ? for shortcuts\n' "$rule"
     exit 0 ;;
   list-windows) printf 'fm-t1\n'; exit 0 ;;
 esac
@@ -436,28 +429,19 @@ test_ring_submits_its_own_stuck_doorbell() {
   # omits the harness hint. An explicit send is still available to the owner.
   printf 'kind=ship\nharness=claude\n' > "$state/t1.meta"
   local guard
-  for guard in 2 4; do
+  for guard in 2 3; do
     : > "$log"; printf '%s' "$doorbell" > "$composer"
     : > "$dir/guard-count"
-    printf '%s\n' "$((guard / 2 - 1))" > "$drops"
+    printf '%s\n' "$((guard - 2))" > "$drops"
     rc=0
     FM_FAKE_REPLACE_ON_GUARD="$guard" FM_FAKE_GUARD_COUNT="$dir/guard-count" ring || rc=$?
-    [ "$rc" = "$((2 - guard / 2))" ] && [ ! -s "$log" ] && [ "$(<"$composer")" = 'operator draft' ] \
-      || fail "Enter attempt $((guard / 2)) did not leave the replacement draft alone (rc=$rc)"
+    [ "$rc" = "$((3 - guard))" ] && [ ! -s "$log" ] && [ "$(<"$composer")" = 'operator draft' ] \
+      || fail "Enter attempt $((guard - 1)) did not leave the replacement draft alone (rc=$rc)"
   done
   local refusal="⏺ API Error: Claude can't help with this. Start a new session to continue. https://www.anthropic.com/legal/aup"
-  for guard in 3 5; do
-    : > "$log"; printf '%s' "$doorbell" > "$composer"
-    : > "$dir/guard-count"
-    printf '%s\n' "$((guard / 2 - 1))" > "$drops"
-    rc=0
-    FM_FAKE_REFUSAL_ON_OWNERSHIP="$guard" FM_FAKE_OWNERSHIP_REFUSAL="$refusal" FM_FAKE_GUARD_COUNT="$dir/guard-count" ring || rc=$?
-    [ "$rc" = 4 ] && [ "$(<"$drops")" = 0 ] && [ ! -s "$log" ] && [ "$(<"$composer")" = "$doorbell" ] \
-      || fail "Enter attempt $((guard / 2)) must defer when its deeper snapshot shows a refusal (rc=$rc)"
-  done
   : > "$log"; printf '%s' "$doorbell" > "$composer"; printf '1\n' > "$drops"
   : > "$dir/guard-count"
-  rc=0; FM_FAKE_REFUSAL_ON_RETRY_READ="$refusal" FM_FAKE_GUARD_COUNT="$dir/guard-count" ring || rc=$?
+  rc=0; FM_FAKE_REFUSAL_AFTER_RETRY_READ="$refusal" FM_FAKE_GUARD_COUNT="$dir/guard-count" ring || rc=$?
   [ "$rc" = 4 ] && [ "$(<"$drops")" = 0 ] && [ ! -s "$log" ] && [ "$(<"$composer")" = 'operator draft' ] \
     || fail "a refusal during the retry ownership read must defer without submitting the draft (rc=$rc)"
   : > "$log"; : > "$composer"
@@ -488,6 +472,59 @@ test_ring_submits_its_own_stuck_doorbell() {
   [ "$rc" = 4 ] && [ ! -s "$log" ] && [ "$(cat "$composer")" = "$doorbell" ] \
     || fail 'a refusal after typing did not prevent the first Enter'
   pass 'inbox: a visible safeguard blocks automatic typing and Enter, not a distinct explicit ring'
+}
+
+test_zellij_pending_ring_checks_full_refusal_tail() {
+  local dir="$TMP_ROOT/zellij-pending-tail" state rec doorbell rule i attempt rc
+  state="$dir/state"
+  mkdir -p "$state" "$dir/fakebin"
+  printf 'kind=ship\nharness=claude\n' > "$state/t1.meta"
+  rec=$(inbox_lib "$state" fm_task_inbox_write "$state" t1 'please continue')
+  doorbell=$(inbox_lib "$state" fm_task_inbox_doorbell_line "$rec")
+  rule=$(printf '─%.0s' $(seq 64))
+  {
+    printf '%s\n' "⏺ API Error: Claude can't help with this. Start a new session to continue. https://www.anthropic.com/legal/aup"
+    for ((i=0; i<21; i++)); do printf '\n'; done
+  } > "$dir/refused"
+  printf '● done\n' > "$dir/clear"
+  {
+    printf '%s\n' "$rule"
+    printf '%s\n' "$doorbell" | fold -w 60 | awk 'NR == 1 { print "❯ " $0; next } { print "  " $0 }'
+    printf '%s\n  ? for shortcuts\n' "$rule"
+  } > "$dir/composer"
+  cat > "$dir/fakebin/zellij" <<'SH'
+#!/usr/bin/env bash
+set -u
+case "$*" in
+  'list-sessions --short --no-formatting') printf 'fm\n' ;;
+  '--session fm action list-panes --json') printf '[{"id":7,"tab_id":3,"is_plugin":false}]\n' ;;
+  '--session fm action list-tabs --json') printf '[{"tab_id":3,"name":"fm-t1"}]\n' ;;
+  '--session fm action dump-screen --pane-id 7 --ansi') cat "$FM_FAKE_PANE/clear" "$FM_FAKE_PANE/composer" ;;
+  '--session fm action dump-screen --pane-id 7')
+    reads=$(<"$FM_FAKE_PANE/reads")
+    reads=$((reads + 1))
+    printf '%s\n' "$reads" > "$FM_FAKE_PANE/reads"
+    if [ "$reads" -eq "$FM_FAKE_REFUSAL_READ" ]; then
+      cat "$FM_FAKE_PANE/refused" "$FM_FAKE_PANE/composer"
+    else
+      cat "$FM_FAKE_PANE/clear" "$FM_FAKE_PANE/composer"
+    fi ;;
+  '--session fm action send-keys --pane-id 7 Enter') printf 'Enter\n' >> "$FM_FAKE_PANE/enters" ;;
+  *) exit 1 ;;
+esac
+SH
+  chmod +x "$dir/fakebin/zellij"
+  for attempt in 1 2; do
+    printf '0\n' > "$dir/reads"
+    : > "$dir/enters"
+    rc=0
+    PATH="$dir/fakebin:$PATH" FM_FAKE_PANE="$dir" FM_FAKE_REFUSAL_READ=$((attempt + 1)) FM_COMPOSER_CAPTURE_LINES=20 \
+      inbox_lib "$state" fm_task_inbox_ring zellij fm:7 "$rec" fm-t1 || rc=$?
+    [ "$rc" = 4 ] && [ "$(<"$dir/reads")" = "$((attempt + 1))" ] &&
+      [ "$(wc -l < "$dir/enters" | tr -d ' ')" = "$((attempt - 1))" ] \
+      || fail "Zellij Enter attempt $attempt did not defer from one ownership snapshot (rc=$rc)"
+  done
+  pass 'inbox: the real Zellij adapter retains a deep refusal in both pending Enter checks'
 }
 
 test_idempotent_write_dedups_exact_body() {
@@ -1457,6 +1494,7 @@ test_doorbell_is_a_shell_noop
 test_doorbell_rejects_terminal_controls
 test_ring_skips_dead_agent
 test_ring_submits_its_own_stuck_doorbell
+test_zellij_pending_ring_checks_full_refusal_tail
 test_idempotent_write_dedups_exact_body
 test_idempotent_write_prefilters_history
 test_idempotent_write_prefilter_preserves_exact_bodies

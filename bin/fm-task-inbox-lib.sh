@@ -455,7 +455,6 @@ fm_task_inbox_ring() {  # <backend> <target> <record-path> [expected-label] [exp
     pending)
       [ "$(fm_backend_busy_state "$backend" "$target" 2>/dev/null)" != busy ] \
         || { fm_composer_submit_held && return 4; return 1; }
-      fm_composer_submit_held && return 4
       _fm_task_inbox_pending_owned || {
         { [ "$?" = 4 ] || fm_composer_submit_held; } && return 4
         return 1
@@ -471,7 +470,6 @@ fm_task_inbox_ring() {  # <backend> <target> <record-path> [expected-label] [exp
       fm_backend_send_key "$backend" "$target" Enter "$label" >/dev/null 2>&1 \
         || { fm_composer_submit_held && return 4; return 2; }
       sleep 0.3
-      fm_composer_submit_held && return 4
       _fm_task_inbox_pending_owned || {
         { [ "$?" = 4 ] || fm_composer_submit_held; } && return 4
         return 0
